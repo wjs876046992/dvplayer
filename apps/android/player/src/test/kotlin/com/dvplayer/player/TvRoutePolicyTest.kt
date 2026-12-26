@@ -9,7 +9,7 @@ import org.junit.Test
 /**
  * TV 端解码器路由：自动（按设备能力：MKV → mpv 硬解 → Media3 硬解 → mpv 软解；
  * GL3 设备 embed 闸门关掉走 GL）、DV 规则（真 DV 设备 P5/P8 直出、无 DV 能力
- * 回落 mpv：P5 软解 / P7 P8 硬解）、原盘/代理留 mpv、手动解码方式。
+ * 回落 mpv：P5 满足 embed 条件走 embed 否则软解 / P7 P8 硬解）、原盘/代理留 mpv、手动解码方式。
  */
 class TvRoutePolicyTest {
 
@@ -89,15 +89,25 @@ class TvRoutePolicyTest {
     }
 
     @Test
-    fun `无 DV 能力时 P5 回落 mpv 软解 不交 Media3`() {
-        // 平台 MediaCodec 丢 DV 元数据，P5（IPTPQc2）直出发绿紫：无 DV 能力的
-        // 设备一律留 mpv 整形，P5 走软解。
-        val d = decide(dvProfile = 5, videoCodec = "HEVC")
+    fun `无 DV 能力时 P5 有 embed 走硬解 无 embed 回落软解 不交 Media3`() {
+        // 平台 MediaCodec 丢 DV 元数据直出偏色：无 DV 能力的设备不交 Media3。
+        // 支持 embed 硬解的设备（老盒子）P5 走 embed 满帧硬解；无 embed 设备走软解。
+        val embedD = decide(dvProfile = 5, device = hevcDevice, videoCodec = "HEVC")
+        assertEquals(EngineId.MPV, embedD.engine)
+        assertFalse(embedD.forceSoftDecode)
+        assertTrue(embedD.mpvEmbed)
+        assertEquals(DecodeMode.MPV_EMBED, embedD.mode)
+
+        val d = decide(dvProfile = 5, device = hevcDevice.copy(mpvEmbed = false), videoCodec = "HEVC")
         assertEquals(EngineId.MPV, d.engine)
         assertTrue(d.forceSoftDecode)
         assertFalse(d.mpvEmbed)
         assertEquals(DecodeMode.MPV_SOFT, d.mode)
-        assertNull(d.note)
+
+        // GL3 设备自动路由允许 embed 关闭，P5 仍软解保护。
+        val gl3 = decide(dvProfile = 5, device = hevcDevice.copy(glEs3 = true), videoCodec = "HEVC")
+        assertEquals(DecodeMode.MPV_SOFT, gl3.mode)
+        assertTrue(gl3.forceSoftDecode)
     }
 
     @Test
@@ -223,10 +233,11 @@ class TvRoutePolicyTest {
         )
         assertEquals(EngineId.MPV, unknownContainer.engine)
 
-        // P5 无 DV 能力时仍 mpv 软解（平台直出 P5 会发绿紫），不套 P7 例外。
+        // P5 无 DV 能力时不套 P7 字幕例外，走 mpv embed 硬解（不交 Media3）。
         val p5 = decide(dvProfile = 5, device = subDevice, videoCodec = "HEVC")
         assertEquals(EngineId.MPV, p5.engine)
-        assertTrue(p5.forceSoftDecode)
+        assertFalse(p5.forceSoftDecode)
+        assertTrue(p5.mpvEmbed)
 
         // P8 未纳入本次例外，维持原 mpv 路径。
         val p8 = decide(dvProfile = 8, device = subDevice, videoCodec = "HEVC")
@@ -629,15 +640,15 @@ class TvRoutePolicyTest {
         assertEquals(DecodeMode.MPV_HW, hdrOff.mode)
         assertEquals("手动：mpv 硬解（GL）", hdrOff.note)
 
-        // DV P5 / 缺硬解：落软解并写清原因。
+        // 手动 embed 档下 DV P5 也走 embed 硬解；缺硬解仍落软解并写清原因。
         val p5 = decide(
             dvProfile = 5, device = hwAll, videoCodec = "HEVC",
             preference = DecodePreference.MPV_EMBED,
         )
-        assertEquals(DecodeMode.MPV_SOFT, p5.mode)
-        assertTrue(p5.forceSoftDecode)
-        assertFalse(p5.mpvEmbed)
-        assertEquals("手动：mpv 软解（DV P5 需软解）", p5.note)
+        assertEquals(DecodeMode.MPV_EMBED, p5.mode)
+        assertFalse(p5.forceSoftDecode)
+        assertTrue(p5.mpvEmbed)
+        assertEquals("手动：mpv 硬解（embed）", p5.note)
 
         val noHw = decide(
             device = hevcDevice, videoCodec = "H264",

@@ -1583,8 +1583,8 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
         // TV 侧路由（2026-12 定，见 TvRoutePolicy；2026-12-21 起 AUTO 重建）：
         // - 设备真能输出 DV（显示端 DV + 平台 DV 解码器，无代理）且 HDR 直出开：
         //   P5 / P8 交 Media3 走 MediaCodec 直出 DV（mpv 的 EGL 路径写不了 DV 元数据）；
-        // - 无 DV 能力 / 关闭 HDR 直出：一律留 mpv 整形，P5 软解，P7 / P8 硬解优先
-        //   （非 GL3 且 embed 可用时走 embed 硬解直出，否则 GL + RPU 注入 SDR tone-map）；
+        // - 无 DV 能力 / 关闭 HDR 直出：一律留 mpv 整形；P5 在支持 embed 的设备上走
+        //   embed 硬解保帧率（直出偏色），GL3 / 关 HDR 直出时软解；P7 / P8 硬解优先；
         // - 带代理 / 原盘的源留 mpv（Media3 不走代理 / 不认识原盘结构）；
         // - 非 DV 的 MKV / 容器未知 / 关闭 HDR 直出或 HDR10+ 切 Media3 → mpv（embed
         //   能力优先）；其余编码有平台硬解时交 Media3 硬解，没硬解 mpv 软解兜底。
@@ -1736,8 +1736,8 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             sourceId = sourceId,
             play = play,
             engineId = engineId,
-            // 远端探测到的 profile 也传给会话：mpv 起播前就知道是 DV（P5 先切软解、
-            // P7/P8 按 SDR tone-map 呈现），不用等打开文件后补判闪一帧。
+            // 远端探测到的 profile 也传给会话：mpv 起播前就知道是 DV（非 embed 的 P5
+            // 先切软解、P7/P8 按 SDR tone-map 呈现），不用等打开文件后补判闪一帧。
             dvProfile = dvForRoute,
             proxy = cfg?.proxy.orEmpty(),
             allowSelfSigned = cfg?.allowSelfSigned ?: true,

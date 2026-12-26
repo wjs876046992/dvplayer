@@ -558,7 +558,7 @@ class MpvPlayer(
         // 恢复默认（否则 load 不会改回，界面显示硬解实际仍在软解）。
         // 默认值要和 native mpv_gl.cpp 的 create() 一致：Android 上先试 mediacodec
         // （aimagereader，直出 OES 纹理），不行再 auto-safe。
-        if (!forceSoftDecode && dvProfile != 5 && getProperty("hwdec") == "no") {
+        if (!forceSoftDecode && (dvProfile != 5 || embed) && getProperty("hwdec") == "no") {
             // embed VO 下 auto-safe 会把 mediacodec-copy 也当候选（RK 上必崩），只认 mediacodec。
             val err = setProperty("hwdec", if (embed) "mediacodec" else "mediacodec,auto-safe")
             Log.i(TAG, "硬解优先：恢复默认硬件解码 -> ${err ?: "ok"}")
@@ -568,9 +568,10 @@ class MpvPlayer(
             val err = setProperty("hwdec", "no")
             Log.i(TAG, "软解重试：起播前切软解 -> ${err ?: "ok"}")
         }
-        // 本地文件起播前就知道 profile：P5 直接软解，不用先闪一帧绿紫。
+        // 本地文件起播前就知道 profile：非 embed 路径 P5 直接软解，不用先闪一帧绿紫。
+        // embed 路径保留 P5 硬解直出以换取满帧率（代价是 MediaCodec 直出偏色）。
         // P7 / P8 保持硬解，颜色由静态元数据的修正保证（见 apply_static_hdr）。
-        if (dvProfile == 5 && getProperty("hwdec") != "no") {
+        if (dvProfile == 5 && !embed && getProperty("hwdec") != "no") {
             val err = setProperty("hwdec", "no")
             Log.i(TAG, "DV P5：切软解（IPTPQc2 少了 RPU 会发绿紫） -> ${err ?: "ok"}")
         }
@@ -685,6 +686,11 @@ class MpvPlayer(
         // ≥ 1000 nit 的设备上把 DV 翻回直出。
         setDolbyVisionProfile(profile)
         val hwdec = getProperty("hwdec")
+        if (embed && profile == 5 && !forceSoftDecode) {
+            // embed 硬解直出模式下 P5 不切软解（4K 软解帧率过低；直出偏色为已知取舍）。
+            Log.i(TAG, "DV P5：embed 模式保持硬解直出 · hwdec ${hwdec ?: "?"}")
+            return
+        }
         when (DvSupplement.decide(profile, hwdec)) {
             DvSupplement.Action.KEEP_HWDEC -> Log.i(
                 TAG,

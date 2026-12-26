@@ -24,12 +24,13 @@ package com.dvplayer.player
  * 2. **Media3**（[DecodeMode.MEDIA3]）：其余有平台硬解的非 DV 片源（MP4 / TS /
  *    其他容器且非 MKV / 非原盘 / 无代理），以及设备真能输出 DV 的 P5 / P8。
  *    无 DV 能力的设备不交 Media3：平台解码器丢 DV 元数据，直出正是紫图来源。
- * 3. **mpv 软解**（[DecodeMode.MPV_SOFT]）：DV P5（IPTPQc2 少了 RPU 硬解发绿紫，
- *    平台解码同样不行）、没平台硬解，或片源没有硬解能力（或关闭 HDR 直出时的
- *    HDR10+ SDR 需求）。软解是兜底，不参与 embed。
+ * 3. **mpv 软解**（[DecodeMode.MPV_SOFT]）：DV P5 在 GL 路径 / 关闭 HDR 直出时
+ *    （IPTPQc2 少了 RPU 硬解发绿紫，软解兜底；支持 embed 的设备 P5 走 embed 硬解
+ *    保帧率）、没平台硬解，或片源没有硬解能力（或关闭 HDR 直出时的 HDR10+ SDR
+ *    需求）。软解是兜底，不参与 embed。
  *
- * DV 回落：设备无 DV 能力（或关闭 HDR 直出）时 DV 一律留 mpv 整形——P5 软解、
- * P7 / P8 硬解（in-band RPU 已按 PTS 注入成 DOVI side data，libplacebo
+ * DV 回落：设备无 DV 能力（或关闭 HDR 直出）时 DV 一律留 mpv 整形——P5 优先
+ * embed 硬解（无 embed 或 GL3 时软解）、P7 / P8 硬解（in-band RPU 已按 PTS 注入成 DOVI side data，libplacebo
  * reshape 后走 SDR tone-map）。原盘、带代理的源也留 mpv（Media3 不认识
  * 盘结构 / 不走代理）。
  *
@@ -151,7 +152,8 @@ object TvRoutePolicy {
             }
             DecodePreference.MPV_EMBED -> {
                 // 用户显式要 mpv 硬解直出：优先 mpv embed；HDR 直出关闭时 embed 不能
-                // tone-map 到 SDR，退回 GL。DV P5 / 缺硬解仍落软解（note 写清原因）。
+                // tone-map 到 SDR，退回 GL。DV P5 满足 embed 硬解条件时同样走 embed，
+                // 不满足条件的 P5 / 缺硬解落软解（note 写清原因）。
                 val d = mpvDecision(
                     device, dvProfile, videoCodec = videoCodec, note = null,
                     allowEmbed = hdrEnabled,
@@ -208,8 +210,8 @@ object TvRoutePolicy {
         }
 
         // 2. DV：设备真能输出 DV 且 HDR 直出开启 → P5 / P8 交 Media3 直出。
-        //    其余（无 DV 能力、或关闭 HDR 直出）一律回落 mpv 整形：P5 软解
-        //    （IPTPQc2 少了 RPU 硬解 / 平台解码都发绿紫），P7 / P8 硬解
+        //    其余（无 DV 能力、或关闭 HDR 直出）一律回落 mpv：P5 在允许 embed
+        //    且有硬解时 embed 直出（保帧率但偏色），否则软解，P7 / P8 硬解
         //    （in-band RPU 已按 PTS 注入成 DOVI side data，libplacebo
         //    reshape 后走 SDR tone-map）。
         //    平台 MediaCodec 丢 DV 元数据直出正是紫图来源，
@@ -324,7 +326,7 @@ object TvRoutePolicy {
 
     /**
      * mpv 侧的决策：硬解优先；设备有 embed 能力且允许 embed 且硬解可用时用
-     * embed，否则面向 GL；DV P5 或明确缺该编码硬解时软解兜底。
+     * embed，否则面向 GL；DV P5 不满足 embed 条件（或缺该编码硬解）时软解兜底。
      */
     private fun mpvDecision(
         device: Device,
@@ -334,13 +336,16 @@ object TvRoutePolicy {
         videoCodec: String? = null,
         allowEmbed: Boolean = true,
     ): Decision {
-        // DV P5 走 mpv 软解（IPTPQc2 少了 RPU 会发绿紫）；其余硬解优先。
+        // DV P5：支持且允许 embed 硬解的设备走 vo=mediacodec_embed 硬解直出
+        // （RK3528 实测 4K P5 软解仅约 4fps 不可用、GL 硬解紫屏；embed 满帧但
+        // MediaCodec 直出丢 RPU 画面偏色）。GL 路径 / 关闭 HDR 直出 / 缺硬解仍软解。
         // 硬解能力未知（编码未知或 hardwareDecoders 空集 = 探测失败）时不武断软解，
         // 按硬解起播（软解只在明确探测到没有该编码硬解时兜底）。
         val codec = avCodecOf(videoCodec)
         val hwKnown = device.hardwareDecoders.isNotEmpty() && codec != null
         val hasHw = !hwKnown || codec!!.name in device.hardwareDecoders
-        if (dvProfile == 5 || !hasHw) {
+        val embedP5 = dvProfile == 5 && hasHw && allowEmbed && device.mpvEmbed
+        if ((dvProfile == 5 && !embedP5) || !hasHw) {
             val softDegradation = if (!hasHw) {
                 "${codec!!.label} 无平台硬解 → mpv 软解"
             } else {

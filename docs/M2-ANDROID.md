@@ -166,14 +166,17 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
   `VideoDecoderProbe.hardwareCodecs()` 探平台硬解，`mpvEmbed` 由设备能力决定）
   决定「引擎 + 解码方式 + mpv 是否 embed + 是否强制软解」：
   1. 原盘 / 带代理 → mpv（`hdrEnabled` 且 `mpvEmbed` 可用且该编码有硬解 →
-     `MPV_EMBED`，否则 `MPV_HW`；DV P5 或明确探测到该编码没硬解 → `MPV_SOFT`
-     兜底）；note `DV 原盘 → mpv 整形`；带代理 P5 标降级 `DV P5 → SDR（需代理）`。
+     `MPV_EMBED`，否则 `MPV_HW`；DV P5 同样按此条件走 `MPV_EMBED`（直出偏色），
+     不满足 embed 条件或明确探测到该编码没硬解 → `MPV_SOFT` 兜底）；note
+     `DV 原盘 → mpv 整形`；带代理 P5 标降级 `DV P5 → SDR（需代理）`。
      编码未知（如本地源 `media_info` 无编码元数据）或平台硬解集合为空（探测失败）
      算能力未知，不武断软解，按硬解起播。
   2. DV：真 DV 设备（`dvDisplay && dvDecoder` 且 `dvProfiles` 覆盖该 profile，
      空集 = 未知按旧口径）且「HDR 直出」开启 → P5 / P8 交 Media3；其余情况
-     （无 DV 能力 / 解码器不覆盖 profile / 「HDR 直出」关闭）一律留 mpv 整形：
-     P5 走 mpv 软解，P7 / P8 硬解优先；非 GL3 且 `mpvEmbed` 可用、「HDR 直出」开启
+     （无 DV 能力 / 解码器不覆盖 profile / 「HDR 直出」关闭）一律留 mpv：
+     P5 在非 GL3（自动档关 embed）以外的设备、`mpvEmbed` 可用、「HDR 直出」开启
+     且该编码有硬解时走 `MPV_EMBED` 硬解直出（满帧但 MediaCodec 丢 RPU 偏色），
+     否则走 mpv 软解；P7 / P8 硬解优先，非 GL3 且 `mpvEmbed` 可用、「HDR 直出」开启
      时走 `MPV_EMBED`（embed 不做 tone-map，只出 BL），否则走 mpv GL（RPU 注入 +
      libplacebo reshape 后 SDR tone-map）。关闭「HDR 直出」时一律不用 embed。
   3. 非 DV：MKV（`matroska=true`，例外见下）、容器探测失败 / 未知（`matroska=null`，
@@ -226,9 +229,10 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
     - `MPV_GL`：一律 mpv GL 硬解、不 embed；DV P5 或缺该编码硬解时落软解，
       note 写清原因（`手动：mpv 软解（DV P5 需软解）` / `手动：mpv 软解（<编码>
       无平台硬解）`）。
-    - `MPV_EMBED`：优先 mpv embed；无 embed 能力或「HDR 直出」关闭（embed 不能
+    - `MPV_EMBED`：优先 mpv embed（DV P5 在 `mpvEmbed` 可用、「HDR 直出」开启且
+      有该编码硬解时也走 embed 直出）；无 embed 能力或「HDR 直出」关闭（embed 不能
       tone-map 到 SDR）退回 GL，note 按实际 mode 写 `手动：mpv 硬解（embed）` /
-      `手动：mpv 硬解（GL）`；DV P5 / 缺硬解落软解并写原因。
+      `手动：mpv 硬解（GL）`；不满足 embed 条件的 DV P5 / 缺硬解落软解并写原因。
     - `MEDIA3`：非原盘、无代理且 `media3Seekable != false` 交 Media3（含可 seek
       的 MKV，note `手动：Media3 硬解`）；原盘 / 代理 / 确认无索引 MKV 退回
       mpv（note `原盘需 mpv 整形` / `代理仅 mpv 支持` / `MKV 无索引 → mpv
