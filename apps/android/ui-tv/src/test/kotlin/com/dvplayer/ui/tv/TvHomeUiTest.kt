@@ -617,6 +617,27 @@ class TvHomeUiTest : TvScreenTestBase() {
     }
 
     @Test
+    fun `recent row cards show watched badge per existing criteria`() {
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            markConnected("s1")
+            libraryResult = listOf(library())
+            itemsResult = Page(
+                items = listOf(
+                    mediaItem("s1:m1", "未看片"),
+                    mediaItem("s1:m2", "已看片").copy(isWatched = true),
+                    mediaItem("s1:m3", "看完进度片").copy(progress = 0.995),
+                ),
+            )
+        }
+        val feed = HomeFeed(repo)
+        runBlocking { feed.load() }
+        render(repo, feed)
+        // 口径同库列表 / 详情页选集卡：isWatched true 或进度 ≥ 0.995 出角标。
+        assertEquals(2, compose.onAllNodesWithText("已看").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun `recent row renders below resume row with focusable cards`() {
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "源一")

@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
 import com.dvplayer.core.MediaItem
 import com.dvplayer.data.HomeCard
+import com.dvplayer.design.DvColors
+import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvTheme
 
 /**
@@ -175,6 +177,8 @@ fun TvRowCard(
     var focused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val resume = card.remainingSeconds > 0
+    // 已看口径同库列表 / 详情页选集卡：isWatched 为 true 或进度 ≥ 0.995。
+    val watched = card.isWatched == true || card.progress >= EpisodeWatchedThreshold
     val width = if (resume) 160.dp else 96.dp
     val height = if (resume) 90.dp else 144.dp
     val shape = RoundedCornerShape(if (resume) 10.dp else 12.dp)
@@ -218,6 +222,28 @@ fun TvRowCard(
                 widthPx = if (resume) 320 else 192,
             )
             SourceBadge(card.sourceId, Modifier.align(Alignment.TopStart).padding(6.dp))
+            if (watched) {
+                // 「已看」角标：绿勾 + 「已看」，与库列表 / 详情页选集卡同形态
+                // （深色半透明底 + 固定亮绿，两主题下都够亮）。
+                Row(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    DvGlyph(DvGlyph.Check, tint = DvColors.Success, sizeDp = 10)
+                    Text(
+                        "已看",
+                        color = DvColors.Success,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
             // 进度条收进 thumbnail 内部底边：圆头细条、左右各内缩 8dp、
             // 底边离下沿 4dp，轨道与填充都按圆角裁切。原先贴底边整幅绘制
             // 且不裁切：方角端头探出图片圆角压在边框上，聚焦时又与 2dp

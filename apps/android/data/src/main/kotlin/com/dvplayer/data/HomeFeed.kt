@@ -23,6 +23,9 @@ data class HomeCard(
     val posterPath: String?,
     val sourceId: String,
     val progress: Double = 0.0,
+    /** 已看：服务端源透传列表的 `is_watched`（首页「最近添加」卡据此显示已看角标，
+     *  口径同库列表：`isWatched == true` 或 `progress >= 0.995`）。 */
+    val isWatched: Boolean? = null,
     /** 续播剩余秒数；0 表示不展示。 */
     val remainingSeconds: Long = 0,
     /** 点卡进详情的 id：续播卡取记录所属季 / 剧（见 [continueDetailId]），
@@ -253,6 +256,7 @@ class HomeFeed(
         posterPath = item.posterPath,
         sourceId = item.sourceId,
         progress = item.progress,
+        isWatched = item.isWatched,
     )
 
     private fun publish(resume: List<HomeCard>, bySource: Map<String, List<HomeCard>>) {
