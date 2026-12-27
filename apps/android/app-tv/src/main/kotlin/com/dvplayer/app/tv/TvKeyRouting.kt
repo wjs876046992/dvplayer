@@ -59,7 +59,8 @@ interface TvPlaybackControls {
  *   暂停时仅自动唤出的进度条（焦点未进标签/面板/抽屉）也直接 seek，不送焦点展开菜单；
  * - 物理媒体键始终有效（不让位 UI 状态）：播放 / 暂停、停止（= 退出播放）、
  *   下一集 / 上一集（无选集忽略不报错）。快进 / 快退不在这里：它们要吃
- *   DOWN / repeat / UP 三类事件做按住累计，单独走 [routeMediaSeekKey]；
+ *   DOWN / repeat / UP 三类事件（所有 UP 进合并窗口、期满单次合并提交），
+ *   单独走 [routeMediaSeekKey]；
  * - 原盘盘内菜单（[TvPlaybackUi.discMenuActive] 且控制层隐藏）：方向四向 + OK
  *   转发给 mpv 的 `discnav`（HDMV 按钮导航）；MENU 照常唤出控制层（标题面板
  *   是直达标题的出口），BACK / 媒体键保持原语义。
@@ -293,18 +294,26 @@ internal fun routeTvKey(
 /**
  * 快进 / 快退键的按住累计状态机（一个播放页一份，[TvPlaybackActivity] 持有）。
  *
- * 遥控器媒体键的口径是「按住累计、不按了之后单次跳」：首次按下（DOWN，
- * repeatCount=0）记基准位并计一步；系统重复（DOWN，repeatCount>0）每事件累计
- * ±一步；松开（UP）不立即 seek——进入一段短累计窗口（[commitWindowMs]）：窗口
- * 内没有新按下就在窗口期满合并执行一次 seek，窗口内又来按下则取消待提交、在
- * 未落地目标上继续累计。连续点按（间隔几百毫秒）因此合并成单次 seek，避免高频
- * seek 打爆引擎、也避免位置还没跟上时累加基准漂移。
+ * 遥控器媒体键的口径是「所有 UP 进合并窗口、期满单次合并提交」：
+ * - 首次按下（DOWN，repeatCount=0）记基准位并计一步，只出提示不 seek；
+ * - 系统重复（DOWN，repeatCount>0）每事件累计 ±一步；
+ * - 松开（UP）不立即 seek——进入合并窗口（[mergeWindowMs]），窗口期满合并
+ *   执行一次 seek；窗口内新按下取消待提交、在未落地目标上继续累计。单击与
+ *   连续点按 / 拆对按住因此统一为「按键动作期间不 seek、停按后单次跳转」，
+ *   单击也付出窗口延迟（产品定案：优先保证按键动作期间不出现缓冲）；
+ * - 待提交窗口内又收到 repeat：视为按住仍在继续（漏发 UP / 拆对），恢复累计
+ *   并取消本次待提交——真实按住期间的假 UP 不会造成中途 seek。
+ *
+ * 合并窗口取 [mergeWindowMs]（默认 1000ms）要同时覆盖两类真实间隔：盒子把
+ * 长按拆成多对 DOWN/UP 的对间隔、人手连续点按的按间隔。窗口不能比簇内最大
+ * 间隔短——否则簇内会期满提交，缓冲又出现在按键动作中间；间隔超过它视为
+ * 停按，下一次按下起全新累计。
  *
  * 基准位取 max(当前播放位置, 上次提交目标)：上一次 seek 还在路上（引擎位置没
  * 更新）时再按，以未落地的目标做 floor，不会跳回旧位置倒走。[reset] 在换会话
  * （[TvPlaybackActivity] 的 onSession）与其它 seek 入口（onSeek，将来接进度
  * 条等控件时用）调用，清掉按下态、待提交窗口与 floor。←/→ 键的 seek 不经本
- * 状态机：媒体键 press 后留下的 floor 若未清，下次媒体键按下的基准仍取两者较
+ * 状态机：媒体键提交后留下的 floor 若未清，下次媒体键按下的基准仍取两者较
  * 大值——已知小边界（只在媒体键 seek 后紧接着 ←/→ seek 再按媒体键时出现，影响
  * 是跳转基准略靠前一步）。
  *
@@ -315,7 +324,7 @@ internal fun routeTvKey(
  * 纯状态机：不碰会话 / UI，seek 与提示由调用方（[routeMediaSeekKey] 与 Activity
  * 的窗口期满回调）执行；时间由调用方以单调时钟传入，单测可以钉住窗口语义。
  */
-internal class TvSeekAccumulator(val stepMs: Long, val commitWindowMs: Long) {
+internal class TvSeekAccumulator(val stepMs: Long, val mergeWindowMs: Long) {
     /** 是否正在按住（收到首次 DOWN、还没 UP）。 */
     var pressing: Boolean = false
         private set
@@ -324,7 +333,7 @@ internal class TvSeekAccumulator(val stepMs: Long, val commitWindowMs: Long) {
     var direction: Int = 0
         private set
 
-    /** 本次按住已累计的步数（含首次按下的那一步）；没有累计时为 0。 */
+    /** 本次累计的步数（含首次按下的那一步）；没有累计时为 0。 */
     var steps: Int = 0
         private set
 
@@ -368,24 +377,38 @@ internal class TvSeekAccumulator(val stepMs: Long, val commitWindowMs: Long) {
         return targetMs
     }
 
-    /** 系统重复：再累计一步；返回新目标。没在按时原样返回（不累计）。 */
+    /**
+     * 系统重复：再累计一步；返回新目标。没在按时：若待提交窗口还在，视为
+     * 按住仍在继续（漏发 UP / 拆对），恢复累计并取消待提交；彻底没有按下态
+     * 才原样返回（不累计）。
+     */
     fun repeat(): Long {
-        if (!pressing) return targetMs
-        steps += 1
-        targetMs = (targetMs + direction * stepMs).coerceAtLeast(0)
+        if (pressing) {
+            steps += 1
+            targetMs = (targetMs + direction * stepMs).coerceAtLeast(0)
+            return targetMs
+        }
+        if (pendingTargetMs >= 0) {
+            // 漏 UP 防御（窗口期变体）：UP 之后还有 repeat = 键其实没松开。
+            pendingTargetMs = -1L
+            pendingDeadlineMs = -1L
+            pressing = true
+        }
         return targetMs
     }
 
     /**
-     * 松开：进入待提交窗口（目标 = 当前累计目标，期满时刻 = now + 窗口长），
-     * 返回 true；没在按时返回 false（调用方放行）。不清方向 / 步数 / 目标：
-     * 窗口内新按下在它们之上继续累计。
+     * 松开：进入待提交窗口（目标 = 当前累计目标，期满时刻 = nowMs +
+     * [mergeWindowMs]），返回 true；没在按时返回 false（调用方放行）。
+     * 所有 UP 一律进窗口（单击也付出窗口延迟，产品定案：优先保证按键动作
+     * 期间不出现缓冲）。不清方向 / 步数 / 目标：窗口内新按下在它们之上
+     * 继续累计。
      */
     fun release(nowMs: Long): Boolean {
         if (!pressing) return false
         pressing = false
         pendingTargetMs = targetMs
-        pendingDeadlineMs = nowMs + commitWindowMs
+        pendingDeadlineMs = nowMs + mergeWindowMs
         return true
     }
 
@@ -424,14 +447,19 @@ internal class TvSeekAccumulator(val stepMs: Long, val commitWindowMs: Long) {
  * ACTION_DOWN / repeat / ACTION_UP 三类事件，而 [routeTvKey] 只管 ACTION_DOWN）。
  * 返回 true = 消费；false = 不是这两个键，放给 [routeTvKey] / 默认链。
  *
- * 键位语义（2026-12-27 改：按住累计、不按了之后单次 seek；旧口径是按下即 ±10s、
- * 再旧一版是松开即 seek）：
+ * 键位语义（2026-12-27 改：所有 UP 进合并窗口、期满单次合并提交——单击也
+ * 付出窗口延迟，产品定案优先保证按键动作期间不出现缓冲；再旧一版是单击
+ * 立即提交分派，更旧一版窗口 500ms 覆盖不了拆对 / 慢速点按的真实间隔）：
  * - 首次 DOWN：基准 = max(播放位置, 上次提交目标)，计一步，提示累计预览，
  *   不 seek（[TvSeekAccumulator.press]）；
- * - 重复 DOWN：每事件累计 ±一步，刷提示，不 seek；
- * - UP：进入短累计窗口，不立即 seek——窗口期满合并执行单次 seek（调用方的窗口
- *   定时回调里 [TvSeekAccumulator.commitIfExpired] + seek）；窗口内新按下取消
- *   待提交、继续累计（连续点按合并成单次 seek）。无按下的 UP 放行（没东西可做）；
+ * - 重复 DOWN：每事件累计 ±一步，刷提示，不 seek；提交后的迟到 repeat
+ *   （无按下态也无待提交）空操作、不刷提示；
+ * - UP：进入合并窗口，不立即 seek——窗口期满由调用方排定的定时回调单次合并
+ *   seek（[TvSeekAccumulator.commitIfExpired] + seek）；窗口内新按下取消待
+ *   提交、继续累计（连续点按 / 拆对合并成停按后单次 seek）。无按下的 UP
+ *   放行（没东西可做）；
+ * - 待提交窗口内的 repeat：按住仍在继续（漏发 UP / 拆对），恢复累计并取消
+ *   待提交（[TvSeekAccumulator.repeat]）；
  * - 直播直链：无时长语义，三类事件都吃掉、不累计不 seek（同旧口径）；
  * - 无会话（还在加载 / 加载失败）：吃掉不累计（没有可 seek 的会话）。
  *
@@ -439,10 +467,10 @@ internal class TvSeekAccumulator(val stepMs: Long, val commitWindowMs: Long) {
  * （[TvPlaybackActivity]）与窗口定时回调用同一个时钟。
  *
  * 与 ←/→ 阶梯 seek 的分工：←/→ 是「按住加速」语义（每次放行都立刻 seek，
- * 阶梯 10/30/60s），留在 [routeTvKey]；媒体键是「按住累计、不按了之后一跳」
- * 语义，走这里。两个入口共用 [TvPlaybackControls.seekTo]；换会话与 onSeek 入口
- * Activity 会 [TvSeekAccumulator.reset]，避免累计残留（←/→ 的边界见
- * [TvSeekAccumulator] 类注释）。
+ * 阶梯 10/30/60s），留在 [routeTvKey]；媒体键是「所有 UP 进合并窗口、期满
+ * 单次合并提交」语义，走这里。两个入口共用 [TvPlaybackControls.seekTo]；
+ * 换会话与 onSeek 入口 Activity 会 [TvSeekAccumulator.reset]，避免累计残留
+ * （←/→ 的边界见 [TvSeekAccumulator] 类注释）。
  */
 internal fun routeMediaSeekKey(
     action: Int,
@@ -469,15 +497,22 @@ internal fun routeMediaSeekKey(
     }
     when (action) {
         KeyEvent.ACTION_DOWN -> {
-            if (repeatCount == 0) seek.press(direction, controls.positionMs)
-            else seek.repeat()
-            ui.showSeekHint(mediaSeekHint(direction, seek.steps, seek.stepMs))
+            if (repeatCount == 0) {
+                seek.press(direction, controls.positionMs)
+                ui.showSeekHint(mediaSeekHint(direction, seek.steps, seek.stepMs))
+            } else {
+                // 重复事件：累计一步刷提示；没有按下态也没有待提交（提交后
+                // 的迟到 repeat）时空操作，也不刷提示——避免「快进 0s」。
+                val active = seek.pressing || seek.pendingTargetMs >= 0
+                seek.repeat()
+                if (active) ui.showSeekHint(mediaSeekHint(direction, seek.steps, seek.stepMs))
+            }
         }
 
         KeyEvent.ACTION_UP -> {
-            // 松开进累计窗口：窗口期满单次合并 seek、窗口内新按下继续累计
-            // （连续点按合并成单次 seek）。无按下的 UP（按下态被 reset 清掉 /
-            // 事件异常）：没东西可做，放行。
+            // 松开进合并窗口：窗口期满单次合并 seek、窗口内新按下继续累计
+            // （连续点按 / 拆对合并成停按后单次 seek）。无按下的 UP（按下态
+            // 被 reset 清掉 / 事件异常）：没东西可做，放行。
             if (!seek.release(nowMs)) return false
             ui.showSeekHint(mediaSeekHint(direction, seek.steps, seek.stepMs))
         }
