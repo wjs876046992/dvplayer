@@ -19,6 +19,7 @@
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-1F1F27?style=flat-square&logo=windows&logoColor=F5F5F8" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/Android-8.0%2B-1F1F27?style=flat-square&logo=android&logoColor=4ADE80" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/Android%20TV-6.0%2B-1F1F27?style=flat-square&logo=androidtv&logoColor=4ADE80" alt="Android TV 6.0+" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg?style=flat-square" alt="License: MITNC-1.1" /></a>
 </p>
 
 <p>
@@ -277,6 +278,12 @@ APK 按 ABI 拆包，产物可用 `scripts/android/check-apk.sh` 校验。详见
 | 各端实现与构建 | [BUILD-WINDOWS.md](docs/BUILD-WINDOWS.md) · [M2-WINDOWS.md](docs/M2-WINDOWS.md) · [M2-MACOS.md](docs/M2-MACOS.md) · [M2-ANDROID.md](docs/M2-ANDROID.md) |
 | 协议适配与凭据注入 | [FNOS-API.md](docs/FNOS-API.md) · [EMBY-API.md](docs/EMBY-API.md) · [JELLYFIN-API.md](docs/JELLYFIN-API.md) · [LOCAL-SOURCE.md](docs/LOCAL-SOURCE.md) · [SECRETS.md](docs/SECRETS.md) |
 | 计划与进度注记 | [PLAN.md](docs/PLAN.md) |
+
+---
+
+## 许可证
+
+本项目采用 [MITNC-1.1](LICENSE)（MIT + No Capture License）授权：授予所有人 MIT 式的使用、复制、修改、合并、发布、分发、再授权与出售权利；`NC` 指 No Capture——保留对「捕获公共知识后反向封锁公众研究」的 AI 实体的全部权利，**并非非商业限制**，商业使用与转售对其他人完全自由。该协议为 source-available（非 OSI 开源），详见 [LICENSE](LICENSE)。
 
 ---
 
