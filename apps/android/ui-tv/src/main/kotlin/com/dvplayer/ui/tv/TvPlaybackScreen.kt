@@ -59,10 +59,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -106,10 +110,10 @@ private enum class TvSheetKind { NONE, INFO, EPISODES, PANEL }
  * - 播放中 4.5s 无操作自动隐藏控制层（焦点在标签行 / 面板 / 抽屉里也隐藏）。
  *
  * 准备阶段（[preparing]）：媒体库数据还没回来、会话未建立时界面就是本屏——
- * 视频区为空（窗口黑底），不显示加载胶囊（2026-12-27 改，与手机端一致：
- * 起播间隙黑底可接受，不要胶囊遮画面）；顶栏只在已有标题时显示
- * （切集时顶栏立即换新集名，首次打开无标题）。数据就绪后宿主交叉淡入真正的
- * 播放层，播放中缓冲显「正在缓冲…」小胶囊。
+ * 视频区为空（窗口黑底），中间浮「正在加载…」加载提示（转圈 + 文字，无胶囊
+ * 背景）；顶栏只在已有标题时显示（切集时顶栏立即换新集名，首次打开无标题）。
+ * 数据就绪后宿主交叉淡入真正的播放层，播放中缓冲显同形态「正在缓冲…」提示
+ * （无胶囊背景）。
  */
 @Composable
 fun TvPlaybackScreen(
@@ -131,8 +135,8 @@ fun TvPlaybackScreen(
     spec: TvSpec?,
     onSelectTrack: (TvTrackPanelKind, String?) -> Unit,
     /**
-     * 准备阶段（会话未建立）：不显示加载胶囊（窗口黑底，2026-12-27 改），
-     * 顶栏有标题即显示。
+     * 准备阶段（会话未建立）：与起播连接期同一「正在加载…」加载提示
+     * （转圈 + 文字、无胶囊背景），顶栏有标题即显示。
      */
     preparing: Boolean = false,
     /** 光盘标题选择回调（「标题」标签页，只有原盘有）：参数是标题索引。 */
@@ -166,7 +170,7 @@ fun TvPlaybackScreen(
     val loadingNow = error == null && !state.started &&
         (state.durationMs == 0L || state.buffering)
     // 播放中等缓存：暂停时内核可能仍报 paused-for-cache / STATE_BUFFERING，不算缓冲；
-    // 延迟 260ms 再浮小胶囊，避开拖动 / 切轨的短闪。
+    // 延迟 260ms 再浮提示，避开拖动 / 切轨的短闪。
     val bufferingSignal = !loadingNow && state.buffering && !state.paused && error == null
     var showBuffering by remember { mutableStateOf(false) }
     LaunchedEffect(bufferingSignal) {
@@ -673,12 +677,26 @@ fun TvPlaybackScreen(
             }
         }
 
-        // 起播阶段不显示加载胶囊（2026-12-27 改）：视频区就是窗口黑底，内核
-        // 首帧出来即出画；loadingNow 仍用于控制层淡出 / 焦点门控。播放中等缓存
-        // 延迟再浮小胶囊，不盖画面 / 控制层。
+        // 起播加载层：等内核报 started（或时长已知）才收。直播 / 无时长流
+        // 时长恒为 0，不能只看 durationMs（否则起播连接期没有任何加载提示）。
+        // 准备态（会话未建立）与起播连接期共用同一提示、同一文案「正在加载…」（与
+        // 手机端口径一致），跨阶段连续无文案切换。播放屏两处加载 / 缓冲提示统一
+        // 形态：无胶囊背景，转圈 + 文字直接浮在黑底 / 画面上（文字带阴影保证
+        // 可读）；「正在缓冲…」仅播放中。
         val startupLoading = loadingNow
         if (error == null) {
-            // 播放中等缓存：只在已经起播后浮小胶囊，不盖画面 / 控制层。
+            AnimatedVisibility(
+                visible = startupLoading,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(240)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    TvLoadingHint(text = "正在加载…", testTag = "tvStartupLoadingHint")
+                }
+            }
+            // 播放中等缓存：只在已经起播后浮同一形态提示（无胶囊背景），
+            // 不盖画面 / 控制层。
             AnimatedVisibility(
                 visible = !startupLoading && showBuffering,
                 enter = fadeIn(tween(180)),
@@ -686,7 +704,7 @@ fun TvPlaybackScreen(
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    TvBufferingPill("正在缓冲…", large = false)
+                    TvLoadingHint(text = "正在缓冲…", testTag = "tvBufferingHint")
                 }
             }
         }
@@ -736,7 +754,45 @@ private val TvPopupTopOffset = 150.dp
 /** 弹出形态底部留白：内容区最高 = 此留白之外的剩余空间，满了在内容区内滚动。 */
 private val TvPopupBottomMargin = 16.dp
 
-/** 缓冲 / 加载胶囊：深色玻璃底 + 转圈 + 文案（播放页播放中缓冲、首页加载共用）。 */
+/**
+ * 加载 / 缓冲提示：小转圈 + 文字，无胶囊背景——准备态 / 起播连接期
+ * （「正在加载…」）与播放中缓冲（「正在缓冲…」）共用这一形态，画面中央
+ * 浮出（黑底间隙 / 已出画画面都直接可见），文字带轻微阴影保证在视频画面
+ * 上可读。
+ */
+@Composable
+internal fun TvLoadingHint(
+    text: String,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    Row(
+        modifier = modifier.testTag(testTag),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TvBufferingSpinner(size = 20.dp)
+        Text(
+            text = text,
+            color = Color.White.copy(alpha = 0.92f),
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            // 轻微黑色暗影：纯黑底上不可见，亮画面上压住白字保证可读
+            //（同 TvHome 深档标题暗影口径，blur 单位 px 随密度换算）。
+            style = TextStyle(
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    offset = Offset(0f, with(density) { 1.dp.toPx() }),
+                    blurRadius = with(density) { 4.dp.toPx() },
+                ),
+            ),
+        )
+    }
+}
+
+/** 缓冲 / 加载胶囊：深色玻璃底 + 转圈 + 文案（首页加载用；播放页两处提示
+ *  已改无胶囊背景形态，见 [TvLoadingHint]）。 */
 @Composable
 internal fun TvBufferingPill(
     text: String,
@@ -746,6 +802,7 @@ internal fun TvBufferingPill(
     val shape = RoundedCornerShape(999.dp)
     Row(
         modifier = modifier
+            .testTag("tvBufferingPill")
             .background(Color(0xCC101014), shape)
             .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
             .padding(

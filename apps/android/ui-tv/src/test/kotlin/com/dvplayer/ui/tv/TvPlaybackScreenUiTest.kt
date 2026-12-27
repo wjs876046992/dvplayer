@@ -5,8 +5,10 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.dvplayer.design.DvTheme
@@ -138,6 +140,20 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
             "文本「$text」应出现 $expected 处",
             expected,
             compose.onAllNodes(hasText(text)).fetchSemanticsNodes().size,
+        )
+    }
+
+    /**
+     * 起播加载形态断言：「正在加载…」提示存在（小转圈 + 文字），且没有胶囊
+     * 组件——起播期只浮文字提示，不摆深色玻璃胶囊背景。
+     */
+    private fun assertStartupLoadingHint() {
+        compose.onNodeWithText("正在加载…").assertExists()
+        compose.onNodeWithTag("tvStartupLoadingHint").assertExists()
+        assertEquals(
+            "起播期只应摆文字提示，不应有胶囊组件",
+            0,
+            compose.onAllNodesWithTag("tvBufferingPill").fetchSemanticsNodes().size,
         )
     }
 
@@ -840,11 +856,11 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     }
 
     @Test
-    fun `loading phase shows no pill until playback starts`() {
-        // 起播期不摆加载胶囊（2026-12-27 改）：时长未知 / 未起播时视频区
-        // 就是窗口黑底，首帧出来即出画。
+    fun `loading phase shows loading text until playback starts`() {
+        // 起播期浮「正在加载…」加载提示（小转圈 + 文字、无胶囊背景）：时长
+        // 未知 / 未起播时一直显示，内核报 started 后收掉。
         render(ui = TvPlaybackUi(), state = TvPlaybackState(positionMs = 0, durationMs = 0))
-        compose.onNodeWithText("正在加载…").assertDoesNotExist()
+        assertStartupLoadingHint()
     }
 
     @Test
@@ -1051,18 +1067,18 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     }
 
     @Test
-    fun `live shows no startup pill before playback has started`() {
+    fun `live shows loading text before playback has started`() {
         val ui = visibleUi().apply { live = true }
         render(
             ui = ui,
             state = TvPlaybackState(positionMs = 0, durationMs = 0, paused = false, started = false),
         )
-        // 起播连接期也不摆加载胶囊（2026-12-27 改：胶囊整体移除，黑底等首帧）。
-        compose.onNodeWithText("正在加载…").assertDoesNotExist()
+        // 起播连接期浮「正在加载…」加载提示（无胶囊背景），首帧出来即收。
+        assertStartupLoadingHint()
     }
 
     @Test
-    fun `live buffering after start shows the small buffering pill`() {
+    fun `live buffering after start shows the buffering hint without capsule`() {
         val ui = visibleUi().apply { live = true }
         render(
             ui = ui,
@@ -1078,10 +1094,17 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         advanceFrames()
         compose.onNodeWithText("正在缓冲…").assertExists()
         compose.onNodeWithText("正在加载…").assertDoesNotExist()
+        // 缓冲期与起播期统一形态：转圈 + 文字、无胶囊背景。
+        compose.onNodeWithTag("tvBufferingHint").assertExists()
+        assertEquals(
+            "缓冲期只应摆文字提示，不应有胶囊组件",
+            0,
+            compose.onAllNodesWithTag("tvBufferingPill").fetchSemanticsNodes().size,
+        )
     }
 
     @Test
-    fun `paused buffering does not show the buffering pill`() {
+    fun `paused buffering does not show the buffering hint`() {
         // 暂停时内核可能仍报 buffering（暂停中 seek / paused-for-cache），
         // 用户自己按的暂停不该一直挂「正在缓冲…」。
         render(
@@ -1096,6 +1119,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         compose.mainClock.advanceTimeBy(400)
         advanceFrames()
         compose.onNodeWithText("正在缓冲…").assertDoesNotExist()
+        compose.onNodeWithTag("tvBufferingHint").assertDoesNotExist()
     }
 
     @Test
@@ -1112,9 +1136,9 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     }
 
     @Test
-    fun `non live at zero duration shows no startup overlay`() {
-        // 对照组（直播那条的普通条目）：时长未知时同样不摆「正在加载…」。
+    fun `non live at zero duration shows loading text`() {
+        // 对照组（直播那条的普通条目）：时长未知时同样浮「正在加载…」加载提示。
         render(ui = TvPlaybackUi(), state = TvPlaybackState(positionMs = 0, durationMs = 0))
-        compose.onNodeWithText("正在加载…").assertDoesNotExist()
+        assertStartupLoadingHint()
     }
 }

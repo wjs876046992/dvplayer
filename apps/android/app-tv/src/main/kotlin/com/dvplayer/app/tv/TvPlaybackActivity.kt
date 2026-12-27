@@ -563,8 +563,8 @@ private fun TvPlaybackRoute(
         value = withContext(Dispatchers.IO) { load(repo, context, currentItemId) }
     }
 
-    // 打开 / 切集阶段界面就是播放屏本身（视频区空、界面内「正在加载…」胶囊，
-    // 切集时顶栏立即换新集名），加载完交叉淡入真正的播放层——点播放直接进
+    // 打开 / 切集阶段界面就是播放屏本身（视频区空、界面内「正在加载…」加载
+    // 提示，切集时顶栏立即换新集名），加载完交叉淡入真正的播放层——点播放直接进
     // 播放界面，不再有独立的加载过渡屏（同手机 PlayerPreparingShell 口径）。
     Crossfade(
         targetState = loaded,
@@ -573,9 +573,9 @@ private fun TvPlaybackRoute(
     ) { current ->
         when (current) {
             // 准备阶段：媒体库数据还在取（源 / 标题 / 选集 / 路由决策），会话
-            // 未建立。视频区窗口黑底、无加载胶囊（2026-12-27 改）；切集期间顶栏
-            // 摆现拼的新集标题（switchingTitle），首次打开还没有任何集信息，
-            // 维持无标题。
+            // 未建立。视频区窗口黑底、界面内浮「正在加载…」加载提示（转圈 +
+            // 文字，无胶囊背景）；切集期间顶栏摆现拼的新集标题（switchingTitle），
+            // 首次打开还没有任何集信息，维持无标题。
             null -> TvPlaybackScreen(
                 ui = ui,
                 title = switchingTitle.orEmpty(),
