@@ -100,8 +100,9 @@ import com.dvplayer.data.runCatchingNoCancellation
  *   ←→ 选值、OK 确认；↑ 逐项上移，首项再 ↑ 回标签行（内容保持展开）；BACK 隐藏控制条；
  * - 非控制态：OK 播放/暂停（错误时重试）、←→ seek ±10s（长按阶梯加速
  *   10s→30s→60s，直播直链禁用）；
- * - 物理媒体键始终有效：播放/暂停、快进/快退（按住每步累计 ±10s、松开合并
- *   单次 seek，直播禁用）、停止（= 退出播放）、下一集/上一集（无选集忽略不报错）；
+ * - 物理媒体键始终有效：播放/暂停、快进/快退（按住每步累计 ±10s、不按了之后
+ *   窗口期满合并单次 seek，连续点按也合并，直播禁用）、停止（= 退出播放）、
+ *   下一集/上一集（无选集忽略不报错）；
  * - 控制条可见且无操作 4.5s 淡出（焦点在标签行 / 面板 / 抽屉里也照常淡出）；
  * - 暂停时屏幕中央显示大播放按钮；播完自动下一集（设置默认开）；
  * - BACK：控制层可见时只隐藏控制条；隐藏时双击退出——第一下 toast 提示
@@ -131,10 +132,24 @@ class TvPlaybackActivity : ComponentActivity() {
     @Volatile private var seekLastAtMs = -1L
 
     /**
-     * 物理快进 / 快退键的按住累计状态机（按住累计、松开单次 seek，
-     * 见 [routeMediaSeekKey]）。换会话与其它 seek 入口会 [TvSeekAccumulator.reset]。
+     * 物理快进 / 快退键的按住累计状态机（按住累计、不按了之后单次 seek，
+     * 见 [routeMediaSeekKey]）。换会话与其它 seek 入口会 [resetMediaSeek]。
      */
-    private val mediaSeek = TvSeekAccumulator(MEDIA_SEEK_STEP_MS)
+    private val mediaSeek = TvSeekAccumulator(MEDIA_SEEK_STEP_MS, MEDIA_SEEK_COMMIT_WINDOW_MS)
+
+    /** 快进 / 快退累计窗口定时器：松开后窗口期满提交合并的单次 seek。 */
+    private val seekWindowHandler = Handler(Looper.getMainLooper())
+    private val seekWindowCommit = Runnable {
+        val target = mediaSeek.commitIfExpired(SystemClock.uptimeMillis()) ?: return@Runnable
+        sessionRef?.seekTo(target)
+        Log.d(TAG, "媒体 seek 键：窗口期满提交 seek=$target ms")
+    }
+
+    /** 换会话 / 其它 seek 入口：累计态与待提交窗口一起清（含已排定的窗口回调）。 */
+    private fun resetMediaSeek() {
+        seekWindowHandler.removeCallbacks(seekWindowCommit)
+        mediaSeek.reset()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -207,7 +222,7 @@ class TvPlaybackActivity : ComponentActivity() {
                             sessionRef = it
                             // 换会话（首播 / 切集）：快进快退的累计基准与按下态
                             // 作废，新会话从新位置起算。
-                            mediaSeek.reset()
+                            resetMediaSeek()
                         },
                         // 旧播放层在 Crossfade 退场后 dispose 时不能把新会话的引用清掉。
                         onSessionGone = { s -> if (sessionRef === s) sessionRef = null },
@@ -223,7 +238,7 @@ class TvPlaybackActivity : ComponentActivity() {
                         onSeek = { delta ->
                             // 其它 seek 入口（面板 / 进度类）：快进快退的累计
                             // floor 作废，避免下次媒体键按下跳回旧目标。
-                            mediaSeek.reset()
+                            resetMediaSeek()
                             sessionRef?.let { s ->
                                 s.seekTo((s.state.value.positionMs + delta).coerceAtLeast(0))
                             }
@@ -292,6 +307,7 @@ class TvPlaybackActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing) sessionRef?.close()
+        seekWindowHandler.removeCallbacks(seekWindowCommit)
         runCatching { window.attributes = window.attributes.apply { screenBrightness = -1f } }
         super.onDestroy()
     }
@@ -305,25 +321,38 @@ class TvPlaybackActivity : ComponentActivity() {
      * - 停止键 = 退出播放：[routeTvKey] 消费后会话已 close，这里收尾退出页面
      *   （同 BACK 口径；纯函数够不到 finish）。
      * 快进 / 快退物理键不走 [routeTvKey]（它只管 ACTION_DOWN）：按住累计、
-     * 松开单次 seek 需要 DOWN / repeat / UP 三类事件，单独递
+     * 松开进累计窗口需要 DOWN / repeat / UP 三类事件加窗口定时回调，单独递
      * [routeMediaSeekKey]（状态机 [mediaSeek]）。
      */
     private fun handleTvKey(event: KeyEvent): Boolean {
-        // 物理快进 / 快退键：按住累计、松开单次 seek（三类事件都吃掉）。
+        // 物理快进 / 快退键：按住累计、不按了之后单次 seek（三类事件都吃掉）。
         if (event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
             event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
         ) {
+            // 新按下取消待提交窗口（连续点按合并）；系统重复不动窗口。
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                seekWindowHandler.removeCallbacks(seekWindowCommit)
+            }
             val consumed = routeMediaSeekKey(
                 event.action, event.keyCode, event.repeatCount, ui, sessionRef, mediaSeek,
+                SystemClock.uptimeMillis(),
             )
             // 只记有意义的边：首次按下与松开（按住期间的重复不刷日志）。
-            // 按下行带累计中的目标；松开行 pressing=false、目标已清（seek 已提交）。
+            // 按下行带累计中的目标；松开行 pending 是待窗口期满提交的目标。
             if (event.repeatCount == 0) {
                 Log.d(
                     TAG,
                     "媒体 seek 键：keyCode=${event.keyCode} action=${event.action}" +
-                        " pressing=${mediaSeek.pressing} 累计=${mediaSeek.targetMs}ms",
+                        " pressing=${mediaSeek.pressing} 累计=${mediaSeek.targetMs}ms" +
+                        " pending=${mediaSeek.pendingTargetMs}ms",
                 )
+            }
+            // 松开进累计窗口：排定窗口期满提交合并的单次 seek。
+            if (event.action == KeyEvent.ACTION_UP && consumed &&
+                mediaSeek.pendingTargetMs >= 0
+            ) {
+                seekWindowHandler.removeCallbacks(seekWindowCommit)
+                seekWindowHandler.postDelayed(seekWindowCommit, MEDIA_SEEK_COMMIT_WINDOW_MS)
             }
             // 控制层可见期间清掉待确认的退出（同其它键口径）。
             if (ui.controlsVisible) exitGate.reset()
@@ -395,6 +424,13 @@ class TvPlaybackActivity : ComponentActivity() {
 
         /** 物理快进 / 快退键每步的累计量（与 ←/→ 单击同档 10s）。 */
         const val MEDIA_SEEK_STEP_MS = 10_000L
+
+        /**
+         * 松开后的累计窗口长：窗口内新按下继续累计（连续点按合并成单次
+         * seek），窗口期满才提交。取 500ms 覆盖人手连续点按的典型间隔
+         * （≤300ms）还留余量；单击的 seek 延迟约等于窗口长，可接受。
+         */
+        const val MEDIA_SEEK_COMMIT_WINDOW_MS = 500L
     }
 }
 

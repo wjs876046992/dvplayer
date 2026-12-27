@@ -322,11 +322,13 @@ fun TvPlaybackScreen(
             ui.drawerOnSeasons = false
         }
     }
-    // seek 提示 0.9s 后自清。
-    LaunchedEffect(ui.seekHint) {
+    // seek 提示 0.9s 后自清；重复触发（同文案，如连续点按 / 新一簇累计 / 松开
+    // 重赋）按 seekHintTick 重新计时，操作期间提示持续在屏。
+    LaunchedEffect(ui.seekHintTick) {
+        val tick = ui.seekHintTick
         val hint = ui.seekHint ?: return@LaunchedEffect
         delay(900)
-        if (ui.seekHint == hint) ui.seekHint = null
+        if (ui.seekHintTick == tick && ui.seekHint == hint) ui.seekHint = null
     }
     // 操作提示（切内核被阻止等）2.6s 后自清；重复触发按 noticeTick 重新计时。
     LaunchedEffect(ui.noticeTick) {

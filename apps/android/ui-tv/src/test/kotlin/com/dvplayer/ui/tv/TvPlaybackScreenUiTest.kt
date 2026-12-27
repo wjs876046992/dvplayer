@@ -1031,6 +1031,30 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     }
 
     @Test
+    fun `seek hint retrigger with same text restarts the clear timer`() {
+        // 连续操作（连按 / 新一簇累计）出同文案：按 seekHintTick 重新计时，
+        // 原到期点不清，距最后一次触发 0.9s 才自清。
+        val ui = TvPlaybackUi()
+        render(ui = ui)
+        ui.showSeekHint("快进 10s")
+        settle()
+        compose.onNodeWithText("快进 10s").assertExists()
+        // 0.8s 时同文案再触发（还在首次的 0.9s 窗内）。
+        compose.mainClock.advanceTimeBy(800)
+        ui.showSeekHint("快进 10s")
+        settle()
+        compose.onNodeWithText("快进 10s").assertExists()
+        // 距首次触发 1.0s（已过原到期点）、距再触发 0.2s：仍在屏。
+        compose.mainClock.advanceTimeBy(200)
+        settle()
+        compose.onNodeWithText("快进 10s").assertExists()
+        // 距再触发 1.0s：自清。
+        compose.mainClock.advanceTimeBy(800)
+        settle()
+        compose.onNodeWithText("快进 10s").assertDoesNotExist()
+    }
+
+    @Test
     fun `notice hint shows and clears itself after 2_6s`() {
         val ui = visibleUi()
         render(ui = ui)

@@ -36,8 +36,20 @@ class TvPlaybackUi {
     /** Activity 请求把焦点送进底部标签行（屏幕收到后真正 requestFocus）。 */
     var focusBarRequested by mutableStateOf(false)
 
-    /** ←→ seek 的浮动提示，如「快进 10s」。 */
+    /** seek 的浮动提示：←→ 阶梯单步（「快进 10s」）与媒体键累计（「快进 50s」）。 */
     var seekHint by mutableStateOf<String?>(null)
+
+    /**
+     * 每次 [showSeekHint] 自增：同文案重复触发（连续点按、新一簇累计、松开重赋）
+     * 也能重新计时，操作期间提示持续在屏（同 [noticeTick] 的口径）。
+     */
+    var seekHintTick by mutableIntStateOf(0)
+
+    /** 显示一条 0.9s 自动消失的 seek 提示（屏幕层负责渲染 / 清除）。 */
+    fun showSeekHint(text: String) {
+        seekHint = text
+        seekHintTick++
+    }
 
     /** 一次性操作提示（如切内核被阻止的原因）：屏幕居中浮层，2.6s 自动消失。 */
     var noticeHint by mutableStateOf<String?>(null)

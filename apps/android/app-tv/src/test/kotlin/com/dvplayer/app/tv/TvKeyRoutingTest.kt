@@ -18,9 +18,10 @@ import org.junit.Test
  * 第一项、内容区 ↑ 逐项上移、首项再回标签行（多季抽屉剧集行先回季胶囊行）、
  * BACK 由 Activity 处理、←→ seek ±10s 与长按阶梯加速、物理媒体键
  * （播放暂停 / 停止 / 上下集）、会话缺失时的让位、非 ACTION_DOWN 放行。
- * 快进 / 快退媒体键的「按住累计、松开单次 seek」单独钉在
+ * 快进 / 快退媒体键的「按住累计、不按了之后单次 seek」单独钉在
  * [routeMediaSeekKey] + [TvSeekAccumulator]（短按一步 / 按住累计 / 不低于零 /
- * seek 中再按的 floor / 无按下 UP 放行 / reset）。
+ * 连续点按窗口内合并 / 跨窗口两簇各一跳 / 漏 UP 继续累计 / 换方向重起 /
+ * seek 中再按的 floor / 无按下 UP 放行 / 直播与无会话边界 / reset）。
  * 键语义或判定顺序的任何变化都先在这里红。
  */
 class TvKeyRoutingTest {
@@ -493,6 +494,20 @@ class TvKeyRoutingTest {
     }
 
     @Test
+    fun `左右键同档连按也刷新 seek 提示计时`() {
+        // 提示自清以 seekHintTick 为键：同档连按出同文案「快进 10s」，
+        // 也要自增 tick 重新计时，连按期间提示持续在屏。
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 65_000)
+        routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls)
+        assertEquals("快进 10s", ui.seekHint)
+        assertEquals(1, ui.seekHintTick)
+        routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls)
+        assertEquals("快进 10s", ui.seekHint)
+        assertEquals(2, ui.seekHintTick)
+    }
+
+    @Test
     fun `左键快退 10 秒`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 65_000)
@@ -608,50 +623,157 @@ class TvKeyRoutingTest {
         assertEquals(listOf("togglePause"), controls.calls)
     }
 
-    // ------------------------------------------- 快进 / 快退媒体键（按住累计、松开单次 seek）
+    // ------------------------------------------- 快进 / 快退媒体键（按住累计、不按了之后单次 seek）
 
-    @Test
-    fun `快进媒体键短按松开跳一步`() {
-        val ui = TvPlaybackUi()
-        val controls = FakeControls(positionMs = 65_000)
-        val seek = TvSeekAccumulator(10_000L)
-        // 首次按下：计一步、不 seek，提示累计预览。
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertTrue(controls.calls.isEmpty())
-        assertEquals("快进 10s", ui.seekHint)
-        // 松开：合并单次 seek 到累计目标。
-        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertEquals(listOf("seekTo:75000"), controls.calls)
-        assertEquals("快进 10s", ui.seekHint)
-        assertFalse(seek.pressing)
+    /** 窗口长与生产口径同值（见 TvPlaybackActivity 的窗口常量）。 */
+    private val windowMs = 500L
+
+    private fun newSeek() = TvSeekAccumulator(10_000L, windowMs)
+
+    /** 模拟 Activity 的窗口定时回调：期满提交的目标经 seekTo 落地。 */
+    private fun commit(seek: TvSeekAccumulator, controls: FakeControls, nowMs: Long): Long? {
+        val target = seek.commitIfExpired(nowMs) ?: return null
+        controls.seekTo(target)
+        return target
     }
 
     @Test
-    fun `快进媒体键按住累计松开单次 seek`() {
+    fun `快进媒体键短按窗口期满提交一步`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 65_000)
-        val seek = TvSeekAccumulator(10_000L)
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        // 系统重复：每事件累计一步，期间不 seek。
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 1, ui, controls, seek))
+        val seek = newSeek()
+        // 首次按下：计一步、不 seek，提示累计预览。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0))
+        assertTrue(controls.calls.isEmpty())
+        assertEquals("快进 10s", ui.seekHint)
+        // 松开：进累计窗口，不立即 seek。
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 100))
+        assertTrue(controls.calls.isEmpty())
+        assertEquals("快进 10s", ui.seekHint)
+        assertFalse(seek.pressing)
+        // 窗口未满：不提交。
+        assertNull(seek.commitIfExpired(400))
+        assertTrue(controls.calls.isEmpty())
+        // 窗口期满：合并单次 seek 到累计目标。
+        assertEquals(75_000L, commit(seek, controls, 600))
+        assertEquals(listOf("seekTo:75000"), controls.calls)
+    }
+
+    @Test
+    fun `连续点按窗口内合并单次 seek`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 0)
+        val seek = newSeek()
+        // 5 次连续点按（间隔 200ms，都在 500ms 窗口内）：每次按下计一步、
+        // 松开进窗口、下一次按下取消待提交继续累计；全程不 seek。
+        var now = 0L
+        repeat(5) { i ->
+            assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, now))
+            assertEquals("快进 ${(i + 1) * 10}s", ui.seekHint)
+            now += 100
+            assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, now))
+            now += 100
+            assertTrue(controls.calls.isEmpty())
+        }
+        // 最后一次松开后窗口期满：单次合并 seek（+50s）。
+        assertEquals(50_000L, commit(seek, controls, now + windowMs + 1))
+        assertEquals(listOf("seekTo:50000"), controls.calls)
+    }
+
+    @Test
+    fun `媒体键每类事件都刷新 seek 提示计时`() {
+        // 首次 DOWN / 重复 DOWN / UP 都走 showSeekHint：tick 逐事件自增，
+        // 屏幕层按 tick 重新计时，按住累计期间提示持续在屏。
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 0)
+        val seek = newSeek()
+        routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0)
+        assertEquals("快进 10s", ui.seekHint)
+        assertEquals(1, ui.seekHintTick)
+        routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 1, ui, controls, seek, 50)
         assertEquals("快进 20s", ui.seekHint)
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 2, ui, controls, seek))
+        assertEquals(2, ui.seekHintTick)
+        routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 100)
+        assertEquals("快进 20s", ui.seekHint)
+        assertEquals(3, ui.seekHintTick)
+    }
+
+    @Test
+    fun `同文案重复触发也刷新 seek 提示计时`() {
+        // 新一簇累计与上一簇出同文案（如都从「快进 10s」起）：tick 必须继续
+        // 自增，否则同文案赋值不重启自清计时，提示会在操作中途消失。
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 0)
+        val seek = newSeek()
+        routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0)
+        routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 100)
+        assertEquals("快进 10s", ui.seekHint)
+        assertEquals(2, ui.seekHintTick)
+        assertEquals(10_000L, commit(seek, controls, 100 + windowMs + 1))
+        // 第二簇首按：同文案「快进 10s」再现。
+        routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 2_000)
+        assertEquals("快进 10s", ui.seekHint)
+        assertEquals(3, ui.seekHintTick)
+    }
+
+    @Test
+    fun `跨窗口两簇点按各 seek 一次`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 10_000)
+        val seek = newSeek()
+        // 第一簇：3 次点按。
+        var now = 0L
+        repeat(3) {
+            routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, now)
+            now += 100
+            routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, now)
+            now += 100
+        }
+        assertTrue(controls.calls.isEmpty())
+        // 跨过窗口（>500ms 无新按下）：第一簇提交（+30s）。
+        assertEquals(40_000L, commit(seek, controls, now + windowMs + 1))
+        assertEquals(listOf("seekTo:40000"), controls.calls)
+        // 第二簇：2 次点按（位置已落地 40s）。
+        repeat(2) {
+            routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, now)
+            now += 100
+            routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, now)
+            now += 100
+        }
+        assertEquals(60_000L, commit(seek, controls, now + windowMs + 1))
+        assertEquals(listOf("seekTo:40000", "seekTo:60000"), controls.calls)
+    }
+
+    @Test
+    fun `快进媒体键按住累计窗口期满单次 seek`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 65_000)
+        val seek = newSeek()
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0))
+        // 系统重复：每事件累计一步，期间不 seek。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 1, ui, controls, seek, 100))
+        assertEquals("快进 20s", ui.seekHint)
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 2, ui, controls, seek, 200))
         assertEquals("快进 30s", ui.seekHint)
         assertTrue(controls.calls.isEmpty())
-        // 松开：单次 seek 到累计目标（+30s），提示保留最终累计值。
-        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertEquals(listOf("seekTo:95000"), controls.calls)
+        // 松开：按住期间不 seek 的口径不变；松开进窗口。
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 300))
+        assertTrue(controls.calls.isEmpty())
         assertEquals("快进 30s", ui.seekHint)
+        // 窗口期满：单次 seek 到累计目标（+30s）。
+        assertEquals(95_000L, commit(seek, controls, 300 + windowMs + 1))
+        assertEquals(listOf("seekTo:95000"), controls.calls)
     }
 
     @Test
     fun `快退媒体键不低于零`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 5_000)
-        val seek = TvSeekAccumulator(10_000L)
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek))
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 1, ui, controls, seek))
-        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek))
+        val seek = newSeek()
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek, 0))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 1, ui, controls, seek, 100))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek, 200))
+        assertEquals(0L, commit(seek, controls, 200 + windowMs + 1))
         // 5s − 20s 夹到 0，不倒负。
         assertEquals(listOf("seekTo:0"), controls.calls)
     }
@@ -660,56 +782,96 @@ class TvKeyRoutingTest {
     fun `seek 进行中再按以未落地目标做 floor`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 65_000)
-        val seek = TvSeekAccumulator(10_000L)
-        // 第一次按下 + 松开：目标 75s。
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        val seek = newSeek()
+        // 第一次点按：窗口期满提交 75s。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 100))
+        assertEquals(75_000L, commit(seek, controls, 600))
         assertEquals(listOf("seekTo:75000"), controls.calls)
         // 引擎 seek 还在路上：位置没落地（FakeControls 的 seekTo 会同步更新位置，
         // 手动拨回 seek 前的值模拟）。
         controls.positionMs = 65_000
-        // 立刻再按：floor = 上次未落地的目标 75s（不用旧位置 65s，不倒走；
+        // 再按：floor = 上次未落地的目标 75s（不用旧位置 65s，不倒走；
         // 没有 floor 会跳回 75s 而不是 85s）。
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 1_000))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 1_100))
+        assertEquals(85_000L, commit(seek, controls, 1_700))
         assertEquals(listOf("seekTo:75000", "seekTo:85000"), controls.calls)
+    }
+
+    @Test
+    fun `漏 UP 后新 DOWN 继续累计不重置`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 65_000)
+        val seek = newSeek()
+        // 按住累计 3 步（目标 95s）后漏 UP：又收到 repeatCount=0 的 DOWN。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 1, ui, controls, seek, 50))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 2, ui, controls, seek, 100))
+        // 同方向新 DOWN：不重置步数，在未落地目标上继续累计一步（不是回到 1 步 / 75s）。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 150))
+        assertEquals(4, seek.steps)
+        assertEquals(105_000L, seek.targetMs)
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 200))
+        assertEquals(105_000L, commit(seek, controls, 200 + windowMs + 1))
+        assertEquals(listOf("seekTo:105000"), controls.calls)
+    }
+
+    @Test
+    fun `换方向起新累计丢弃未落地目标`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 65_000)
+        val seek = newSeek()
+        // 按住快进累计 3 步（95s 未落地）后（漏 UP）直接按快退：意图改变，
+        // 旧未落地目标作废，从当前位置重新起算。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 1, ui, controls, seek, 50))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 2, ui, controls, seek, 100))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek, 150))
+        assertEquals(1, seek.steps)
+        assertEquals(55_000L, seek.targetMs)
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek, 200))
+        assertEquals(55_000L, commit(seek, controls, 200 + windowMs + 1))
+        assertEquals(listOf("seekTo:55000"), controls.calls)
     }
 
     @Test
     fun `无按下的 UP 放行`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 65_000)
-        val seek = TvSeekAccumulator(10_000L)
-        assertFalse(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        val seek = newSeek()
+        assertFalse(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0))
         assertTrue(controls.calls.isEmpty())
     }
 
     @Test
     fun `快进快退媒体键在会话缺失时消费不 seek`() {
-        val seek = TvSeekAccumulator(10_000L)
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, TvPlaybackUi(), null, seek))
-        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, TvPlaybackUi(), null, seek))
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, TvPlaybackUi(), null, seek))
+        val seek = newSeek()
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, TvPlaybackUi(), null, seek, 0))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, TvPlaybackUi(), null, seek, 100))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, TvPlaybackUi(), null, seek, 200))
+        // 无会话的 UP 顺手清状态：没有待提交残留。
+        assertEquals(-1L, seek.pendingTargetMs)
     }
 
     @Test
-    fun `reset 清按下态与 floor`() {
+    fun `reset 清按下态待提交窗口与 floor`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 65_000)
-        val seek = TvSeekAccumulator(10_000L)
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertEquals(listOf("seekTo:75000"), controls.calls)
-        // 模拟「引擎 seek 还在路上、位置没落地」：FakeControls 的 seekTo 会同步
-        // 更新位置，这里手动拨回 seek 前的值。
-        controls.positionMs = 65_000
-        // 模拟换会话 / 其它 seek 入口：按下态与 floor 一起清。
+        val seek = newSeek()
+        // 点按一次进窗口（还没提交）。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 100))
+        // 模拟换会话 / 其它 seek 入口：按下态、待提交窗口与 floor 一起清。
         seek.reset()
         assertFalse(seek.pressing)
+        assertNull(seek.commitIfExpired(10_000))
+        assertTrue(controls.calls.isEmpty())
         // floor 已清：基准回到当前位置 65s（不清则 floor=75s，会跳到 85s）。
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertEquals(listOf("seekTo:75000", "seekTo:75000"), controls.calls)
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 1_000))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 1_100))
+        assertEquals(75_000L, commit(seek, controls, 1_700))
+        assertEquals(listOf("seekTo:75000"), controls.calls)
     }
 
     @Test
@@ -817,15 +979,16 @@ class TvKeyRoutingTest {
     fun `直播下快进快退媒体键吃掉不 seek`() {
         val ui = TvPlaybackUi().apply { live = true }
         val controls = FakeControls(positionMs = 65_000)
-        val seek = TvSeekAccumulator(10_000L)
-        // 三类事件都吃掉：不累计、不 seek。
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 1, ui, controls, seek))
-        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
-        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek))
+        val seek = newSeek()
+        // 三类事件都吃掉：不累计、不 seek、无待提交残留。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 0))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 1, ui, controls, seek, 100))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek, 200))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek, 300))
         assertTrue(controls.calls.isEmpty())
         assertNull(ui.seekHint)
         assertFalse(seek.pressing)
+        assertNull(seek.commitIfExpired(10_000))
     }
 
     @Test

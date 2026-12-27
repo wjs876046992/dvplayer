@@ -249,7 +249,7 @@ internal fun routeTvKey(
             val delta = if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -step else step
             val target = (controls.positionMs + delta).coerceAtLeast(0)
             controls.seekTo(target)
-            ui.seekHint = if (delta < 0) "快退 ${step / 1000}s" else "快进 ${step / 1000}s"
+            ui.showSeekHint(if (delta < 0) "快退 ${step / 1000}s" else "快进 ${step / 1000}s")
             return true
         }
 
@@ -288,22 +288,29 @@ internal fun routeTvKey(
 /**
  * 快进 / 快退键的按住累计状态机（一个播放页一份，[TvPlaybackActivity] 持有）。
  *
- * 遥控器媒体键的口径是「按住累计、松开单次跳」：首次按下（DOWN，repeatCount=0）
- * 记基准位并计一步；系统重复（DOWN，repeatCount>0）每事件累计 ±一步；松开
- * （UP）合并成一次 seek——按住期间不逐次 seek，避免高频 seek 打爆引擎、也避免
- * 位置还没跟上时累加基准漂移。
+ * 遥控器媒体键的口径是「按住累计、不按了之后单次跳」：首次按下（DOWN，
+ * repeatCount=0）记基准位并计一步；系统重复（DOWN，repeatCount>0）每事件累计
+ * ±一步；松开（UP）不立即 seek——进入一段短累计窗口（[commitWindowMs]）：窗口
+ * 内没有新按下就在窗口期满合并执行一次 seek，窗口内又来按下则取消待提交、在
+ * 未落地目标上继续累计。连续点按（间隔几百毫秒）因此合并成单次 seek，避免高频
+ * seek 打爆引擎、也避免位置还没跟上时累加基准漂移。
  *
  * 基准位取 max(当前播放位置, 上次提交目标)：上一次 seek 还在路上（引擎位置没
  * 更新）时再按，以未落地的目标做 floor，不会跳回旧位置倒走。[reset] 在换会话
  * （[TvPlaybackActivity] 的 onSession）与其它 seek 入口（onSeek，将来接进度
- * 条等控件时用）调用，清掉按下态与 floor。←/→ 键的 seek 不经本状态机：
- * 媒体键 press 后留下的 floor 若未清，下次媒体键按下的基准仍取两者较大值
- * ——已知小边界（只在媒体键 seek 后紧接着 ←/→ seek 再按媒体键时出现，影响
+ * 条等控件时用）调用，清掉按下态、待提交窗口与 floor。←/→ 键的 seek 不经本
+ * 状态机：媒体键 press 后留下的 floor 若未清，下次媒体键按下的基准仍取两者较
+ * 大值——已知小边界（只在媒体键 seek 后紧接着 ←/→ seek 再按媒体键时出现，影响
  * 是跳转基准略靠前一步）。
  *
- * 纯状态机：不碰会话 / UI，seek 与提示由调用方（[routeMediaSeekKey]）执行。
+ * 漏 UP 防御：按下态期间又收到 repeatCount=0 的 DOWN（真遥控器漏 UP / 焦点切
+ * 换等），同方向不重置步数、在未落地目标上继续累计；换方向的 DOWN 视为意图
+ * 改变，丢弃旧未落地目标、从基准重新起算。
+ *
+ * 纯状态机：不碰会话 / UI，seek 与提示由调用方（[routeMediaSeekKey] 与 Activity
+ * 的窗口期满回调）执行；时间由调用方以单调时钟传入，单测可以钉住窗口语义。
  */
-internal class TvSeekAccumulator(val stepMs: Long) {
+internal class TvSeekAccumulator(val stepMs: Long, val commitWindowMs: Long) {
     /** 是否正在按住（收到首次 DOWN、还没 UP）。 */
     var pressing: Boolean = false
         private set
@@ -312,22 +319,42 @@ internal class TvSeekAccumulator(val stepMs: Long) {
     var direction: Int = 0
         private set
 
-    /** 本次按住已累计的步数（含首次按下的那一步）；没在按时为 0。 */
+    /** 本次按住已累计的步数（含首次按下的那一步）；没有累计时为 0。 */
     var steps: Int = 0
         private set
 
-    /** 累计到的目标位置（ms）；没在按时为 -1。 */
+    /** 累计到的目标位置（ms）；没有累计时为 -1。窗口期内保留供继续累计。 */
     var targetMs: Long = -1L
         private set
 
-    /** 上次 UP 提交的 seek 目标（ms）；-1 = 没有。下次按下的 floor（见类注释）。 */
+    /** 松开后窗口内待提交的目标（ms）；-1 = 没有待提交。 */
+    var pendingTargetMs: Long = -1L
+        private set
+
+    /** 待提交目标的窗口期满时刻（ms）；-1 = 没有窗口。 */
+    var pendingDeadlineMs: Long = -1L
+        private set
+
+    /** 上次提交的 seek 目标（ms）；-1 = 没有。下次按下的 floor（见类注释）。 */
     private var lastCommittedMs: Long = -1L
 
     /**
-     * 首次按下：记基准 = max(播放位置, 上次提交目标)，按 [direction] 计一步，
-     * 返回累计目标。调用方只展示提示，不 seek。
+     * 按下：计一步并返回累计目标，调用方只展示提示、不 seek。
+     * - 同方向且已有未落地累计（按住中漏 UP 又收到 DOWN / 窗口内新点按）：
+     *   在未落地目标上继续累计，不重置步数；
+     * - 其余（没有累计 / 换方向）：基准 = max(播放位置, 上次提交目标) 计一步，
+     *   换方向时旧的未落地目标作废。
      */
     fun press(direction: Int, positionMs: Long): Long {
+        val hadPending = pendingTargetMs >= 0
+        pendingTargetMs = -1L
+        pendingDeadlineMs = -1L
+        if ((pressing || hadPending) && direction == this.direction) {
+            steps += 1
+            targetMs = (targetMs + direction * stepMs).coerceAtLeast(0)
+            pressing = true
+            return targetMs
+        }
         this.direction = direction
         pressing = true
         steps = 1
@@ -345,26 +372,44 @@ internal class TvSeekAccumulator(val stepMs: Long) {
     }
 
     /**
-     * 松开：清按下态，返回合并后的目标（调用方做一次 seek）；没在按时返回
-     * null。目标落为下次按下的 floor。
+     * 松开：进入待提交窗口（目标 = 当前累计目标，期满时刻 = now + 窗口长），
+     * 返回 true；没在按时返回 false（调用方放行）。不清方向 / 步数 / 目标：
+     * 窗口内新按下在它们之上继续累计。
      */
-    fun release(): Long? {
-        if (!pressing) return null
+    fun release(nowMs: Long): Boolean {
+        if (!pressing) return false
         pressing = false
-        direction = 0
-        val target = targetMs
-        targetMs = -1L
-        steps = 0
-        if (target >= 0) lastCommittedMs = target
-        return target
+        pendingTargetMs = targetMs
+        pendingDeadlineMs = nowMs + commitWindowMs
+        return true
     }
 
-    /** 重置：换会话 / 其它 seek 入口调用，按下态与 floor 一起清。 */
+    /**
+     * 窗口期满提交：有待提交且窗口已期满时返回提交目标并清掉窗口（floor 落为
+     * 该目标）；否则返回 null（没有待提交 / 窗口还没满）。由调用方的窗口定时
+     * 回调调用。
+     */
+    fun commitIfExpired(nowMs: Long): Long? {
+        val pending = pendingTargetMs
+        if (pending < 0 || nowMs < pendingDeadlineMs) return null
+        pendingTargetMs = -1L
+        pendingDeadlineMs = -1L
+        pressing = false
+        direction = 0
+        steps = 0
+        targetMs = -1L
+        lastCommittedMs = pending
+        return pending
+    }
+
+    /** 重置：换会话 / 其它 seek 入口调用，按下态、待提交窗口与 floor 一起清。 */
     fun reset() {
         pressing = false
         direction = 0
         steps = 0
         targetMs = -1L
+        pendingTargetMs = -1L
+        pendingDeadlineMs = -1L
         lastCommittedMs = -1L
     }
 }
@@ -374,17 +419,23 @@ internal class TvSeekAccumulator(val stepMs: Long) {
  * ACTION_DOWN / repeat / ACTION_UP 三类事件，而 [routeTvKey] 只管 ACTION_DOWN）。
  * 返回 true = 消费；false = 不是这两个键，放给 [routeTvKey] / 默认链。
  *
- * 键位语义（2026-12-27 改：按住累计、松开单次 seek；旧口径是按下即 ±10s）：
+ * 键位语义（2026-12-27 改：按住累计、不按了之后单次 seek；旧口径是按下即 ±10s、
+ * 再旧一版是松开即 seek）：
  * - 首次 DOWN：基准 = max(播放位置, 上次提交目标)，计一步，提示累计预览，
  *   不 seek（[TvSeekAccumulator.press]）；
  * - 重复 DOWN：每事件累计 ±一步，刷提示，不 seek；
- * - UP：合并单次 seek 到累计目标，清按下态；无按下的 UP 放行（没东西可做）；
+ * - UP：进入短累计窗口，不立即 seek——窗口期满合并执行单次 seek（调用方的窗口
+ *   定时回调里 [TvSeekAccumulator.commitIfExpired] + seek）；窗口内新按下取消
+ *   待提交、继续累计（连续点按合并成单次 seek）。无按下的 UP 放行（没东西可做）；
  * - 直播直链：无时长语义，三类事件都吃掉、不累计不 seek（同旧口径）；
  * - 无会话（还在加载 / 加载失败）：吃掉不累计（没有可 seek 的会话）。
  *
+ * [nowMs] 是本次事件的单调时钟时刻（ms），窗口起点 / 期满判定都用它；调用方
+ * （[TvPlaybackActivity]）与窗口定时回调用同一个时钟。
+ *
  * 与 ←/→ 阶梯 seek 的分工：←/→ 是「按住加速」语义（每次放行都立刻 seek，
- * 阶梯 10/30/60s），留在 [routeTvKey]；媒体键是「按住累计、松开一跳」语义，
- * 走这里。两个入口共用 [TvPlaybackControls.seekTo]；换会话与 onSeek 入口
+ * 阶梯 10/30/60s），留在 [routeTvKey]；媒体键是「按住累计、不按了之后一跳」
+ * 语义，走这里。两个入口共用 [TvPlaybackControls.seekTo]；换会话与 onSeek 入口
  * Activity 会 [TvSeekAccumulator.reset]，避免累计残留（←/→ 的边界见
  * [TvSeekAccumulator] 类注释）。
  */
@@ -395,6 +446,7 @@ internal fun routeMediaSeekKey(
     ui: TvPlaybackUi,
     controls: TvPlaybackControls?,
     seek: TvSeekAccumulator,
+    nowMs: Long,
 ): Boolean {
     val direction = when (keyCode) {
         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> 1
@@ -414,15 +466,15 @@ internal fun routeMediaSeekKey(
         KeyEvent.ACTION_DOWN -> {
             if (repeatCount == 0) seek.press(direction, controls.positionMs)
             else seek.repeat()
-            ui.seekHint = mediaSeekHint(direction, seek.steps, seek.stepMs)
+            ui.showSeekHint(mediaSeekHint(direction, seek.steps, seek.stepMs))
         }
 
         KeyEvent.ACTION_UP -> {
-            // 无按下的 UP（按下态被 reset 清掉 / 事件异常）：没东西可做，放行。
-            val steps = seek.steps
-            val target = seek.release() ?: return false
-            controls.seekTo(target)
-            ui.seekHint = mediaSeekHint(direction, steps, seek.stepMs)
+            // 松开进累计窗口：窗口期满单次合并 seek、窗口内新按下继续累计
+            // （连续点按合并成单次 seek）。无按下的 UP（按下态被 reset 清掉 /
+            // 事件异常）：没东西可做，放行。
+            if (!seek.release(nowMs)) return false
+            ui.showSeekHint(mediaSeekHint(direction, seek.steps, seek.stepMs))
         }
     }
     return true
