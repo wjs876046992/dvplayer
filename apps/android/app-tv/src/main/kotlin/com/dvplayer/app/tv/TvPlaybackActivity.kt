@@ -387,6 +387,7 @@ class TvPlaybackActivity : ComponentActivity() {
         val consumed = routeTvKey(
             event.action, event.keyCode, ui, sessionRef, holdMs, seekAllowed,
             focusProbe = ::hasRealFocus,
+            paused = sessionRef?.state?.value?.paused == true,
         )
         // 控制层可见期间清掉待确认的退出：再隐藏后 BACK 重新从第一下起算
         // （口径要求「控制层隐藏时第一次 BACK 提示」，唤出 / 收起的来回不累积）。

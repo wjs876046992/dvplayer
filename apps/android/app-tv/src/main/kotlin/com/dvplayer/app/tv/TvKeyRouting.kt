@@ -56,6 +56,7 @@ interface TvPlaybackControls {
  *   窗口内第二下才停播退出，见 [com.dvplayer.ui.tv.TvBackExitGate]）；
  * - ←→：控制层焦点里交给焦点系统（标签行里移焦切标签、内容随之切换）；
  *   非控制态 seek ±10s，长按阶梯加速（[seekStepMs]）；直播直链禁用；
+ *   暂停时仅自动唤出的进度条（焦点未进标签/面板/抽屉）也直接 seek，不送焦点展开菜单；
  * - 物理媒体键始终有效（不让位 UI 状态）：播放 / 暂停、停止（= 退出播放）、
  *   下一集 / 上一集（无选集忽略不报错）。快进 / 快退不在这里：它们要吃
  *   DOWN / repeat / UP 三类事件做按住累计，单独走 [routeMediaSeekKey]；
@@ -81,6 +82,8 @@ interface TvPlaybackControls {
  * [focusProbe] 是透传守卫的焦点探针（见上「死状态防御守卫」）：返回焦点是否
  * 确实存在于可见 view；null = 无探针（旧口径，透传分支不守卫）。守卫只在
  * 「控制栏隐藏但焦点标志残留」时介入。
+ * [paused] 是当前是否暂停：暂停时自动唤出的进度条在焦点未进菜单时按 ←→ 直接 seek，
+ * 而不是补送标签行焦点（否则会弹出「原画」等标签面板）。
  */
 internal fun routeTvKey(
     action: Int,
@@ -90,6 +93,7 @@ internal fun routeTvKey(
     holdMs: Long = 0,
     seekAllowed: Boolean = true,
     focusProbe: (() -> Boolean)? = null,
+    paused: Boolean = false,
 ): Boolean {
     if (action != KeyEvent.ACTION_DOWN) return false
     // 任何按键只重置已可见控制层的 4.5s 淡出计时，不再唤出控制层。
@@ -235,8 +239,9 @@ internal fun routeTvKey(
                     return false
                 }
             }
-            // 控制条可见但焦点不在任何处（刚唤出 / 回控制条的过渡帧）：补送焦点，别当 seek。
-            if (ui.controlsVisible) {
+            // 控制条可见但焦点不在任何处（刚唤出 / 回控制条的过渡帧）：非暂停态补送焦点，别当 seek；
+            // 暂停态由暂停自动唤出的进度条，←→ 应直接快退/快进，不送焦点去展开标签菜单。
+            if (ui.controlsVisible && !paused) {
                 ui.focusBarRequested = true
                 return true
             }

@@ -517,6 +517,61 @@ class TvKeyRoutingTest {
     }
 
     @Test
+    fun `暂停自动显示控制条时第一下左键直接快退不弹菜单`() {
+        // 暂停时壳层只置 controlsVisible=true（焦点未进标签行），第一下 ← 不应补送焦点展开「原画」面板。
+        val ui = TvPlaybackUi().apply { controlsVisible = true }
+        val controls = FakeControls(positionMs = 65_000)
+        assertTrue(
+            routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls, paused = true),
+        )
+        assertEquals(listOf("seekTo:55000"), controls.calls)
+        assertEquals("快退 10s", ui.seekHint)
+        assertFalse(ui.focusBarRequested)
+        assertFalse(ui.panelOpen)
+        assertFalse(ui.barFocused)
+        assertTrue(ui.controlsVisible)
+    }
+
+    @Test
+    fun `暂停自动显示控制条时右键直接快进且长按阶梯生效`() {
+        val ui = TvPlaybackUi().apply { controlsVisible = true }
+        val controls = FakeControls(positionMs = 65_000)
+        assertTrue(
+            routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, holdMs = 700, paused = true),
+        )
+        assertEquals(listOf("seekTo:95000"), controls.calls)
+        assertEquals("快进 30s", ui.seekHint)
+        assertFalse(ui.focusBarRequested)
+        assertTrue(ui.controlsVisible)
+    }
+
+    @Test
+    fun `暂停下用户主动打开菜单后左右键仍交给菜单移焦`() {
+        val barUi = TvPlaybackUi().apply { controlsVisible = true; barFocused = true }
+        val barControls = FakeControls(positionMs = 65_000)
+        assertFalse(
+            routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, barUi, barControls, paused = true),
+        )
+        assertTrue(barControls.calls.isEmpty())
+
+        val panelUi = TvPlaybackUi().apply { controlsVisible = true; panelOpen = true }
+        val panelControls = FakeControls(positionMs = 65_000)
+        assertFalse(
+            routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, panelUi, panelControls, paused = true),
+        )
+        assertTrue(panelControls.calls.isEmpty())
+    }
+
+    @Test
+    fun `非暂停态控制条可见无焦点仍补送标签行焦点不 seek`() {
+        val ui = TvPlaybackUi().apply { controlsVisible = true }
+        val controls = FakeControls(positionMs = 65_000)
+        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls))
+        assertTrue(ui.focusBarRequested)
+        assertTrue(controls.calls.isEmpty())
+    }
+
+    @Test
     fun `快退不低于零`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 5_000)
