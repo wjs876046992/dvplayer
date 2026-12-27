@@ -517,7 +517,7 @@ fun HomeScreen(
                                             val index = ci.coerceAtMost(target.cards.size - 1)
                                             val state = rowListStates.value.getOrNull(targetRi)
                                             val requester =
-                                                rowCardFocus.value.getOrNull(ri)?.getOrNull(index)
+                                                rowCardFocus.value.getOrNull(targetRi)?.getOrNull(index)
                                             if (state != null && requester != null) {
                                                 navScope.launch {
                                                     state.scrollToItem(index)

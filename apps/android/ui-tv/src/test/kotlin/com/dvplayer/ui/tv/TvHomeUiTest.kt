@@ -4,6 +4,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocusable
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -613,6 +614,37 @@ class TvHomeUiTest : TvScreenTestBase() {
         // 经源徽标点卡 → 详情页（非续播行的路由约定）。
         compose.onNode(hasText("源二") and hasClickAction()).performClick()
         assertEquals("s2:m1", opened)
+    }
+
+    @Test
+    fun `recent row renders below resume row with focusable cards`() {
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            markConnected("s1")
+            libraryResult = listOf(library())
+            recordsResult = listOf(playRecord("s1:r1", "追到一半"))
+            itemsResult = Page(items = listOf(mediaItem("s1:m1", "最近添加的片")))
+        }
+        val feed = HomeFeed(repo)
+        runBlocking { feed.load() }
+        render(repo, feed)
+        // 行区版式：「最近添加」行在「继续观看」行下方（两行同构横滑卡）。
+        val resumeY = compose.onNodeWithText("继续观看")
+            .fetchSemanticsNode().boundsInRoot.center.y
+        val recentY = compose.onNodeWithText("最近添加")
+            .fetchSemanticsNode().boundsInRoot.center.y
+        assertTrue("最近添加行应位于继续观看行下方", recentY > resumeY)
+        // D-pad 可达：两行卡片都是可聚焦节点（焦点环与跨行导航挂在卡上）。
+        assertEquals(
+            1,
+            compose.onAllNodes(hasText("追到一半") and isFocusable())
+                .fetchSemanticsNodes().size,
+        )
+        assertEquals(
+            1,
+            compose.onAllNodes(hasText("最近添加的片") and isFocusable())
+                .fetchSemanticsNodes().size,
+        )
     }
 
     @Test
