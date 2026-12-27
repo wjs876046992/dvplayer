@@ -1719,22 +1719,49 @@ private fun TvEpisodeDrawer(
     onSeason: (Int) -> Unit,
     onPlayEpisode: (String) -> Unit,
 ) {
-    val listState = rememberLazyListState()
+    val currentIndex = episodes.indexOfFirst { it.current }
+    // 打开抽屉就把当前集滚到可见位置：正在播第 N 集时不该还从第 1 集开头摆起。
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0))
     val requesters = remember(episodes) { episodes.map { FocusRequester() } }
     val multiSeason = seasons.size > 1
+    // 换季 / 集列表变化（按 id 判，观看进度刷新不算）：当前集在本季就滚到当前集，
+    // 不在（看别的季）就回到本季开头。
+    val episodeIds = remember(episodes) { episodes.map { it.id } }
+    LaunchedEffect(activeSeason, episodeIds) {
+        if (episodes.isEmpty()) return@LaunchedEffect
+        val target = episodes.indexOfFirst { it.current }.takeIf { it >= 0 } ?: 0
+        listState.scrollToItem(target)
+    }
     // 进内容（focusContent=true）焦点落当前剧集卡：滚到当前集再拿焦点，单多季一致。
-    // ↑ 回季胶囊由屏幕层落焦（panelOnSeasonsRequest 时这里跳过，避免抢焦点）。
-    // 焦点在标签行（focusContent=false）时不抢焦点；换季后当前集不在本季时
-    //（indexOfFirst 落空）不动焦点，焦点留在季胶囊上。
-    LaunchedEffect(multiSeason, activeSeason, episodes, focusTick, focusContent) {
+    // ↑ 回季胶囊由屏幕层落焦（panelOnSeasonsRequest 时这里跳过，避免抢焦点）；
+    // 焦点在季胶囊行（换季浏览中）也不抢，等 ↓ 进剧集行后（drawerOnSeasons 变假）
+    // 再落定当前集（本季没有当前集就落第一集）。焦点在标签行（focusContent=false）
+    // 时不抢焦点；换季后当前集不在本季时落本季第一集（不再原地不动，避免第一下 ↓
+    // 落在季胶囊等中间层）。剧集卡在滚动 / 抽屉展开动画后才挂上、单次 requestFocus
+    // 可能落空（以前 runCatching 静默吞掉，焦点留在标签行，要再按一次 ↓ 才被焦点
+    // 系统补送进剧集行），这里逐帧重试到真正拿到焦点。
+    LaunchedEffect(
+        activeSeason,
+        episodeIds,
+        focusTick,
+        focusContent,
+        ui.drawerOnSeasons,
+    ) {
         if (!focusContent) return@LaunchedEffect
         if (ui.panelOnSeasonsRequest) return@LaunchedEffect
+        if (ui.drawerOnSeasons) return@LaunchedEffect
         withFrameNanos { }
-        val current = episodes.indexOfFirst { it.current }
-        if (current >= 0) {
-            listState.scrollToItem(current)
-            withFrameNanos { }
-            runCatching { requesters.getOrNull(current)?.requestFocus() }
+        if (episodes.isEmpty()) return@LaunchedEffect
+        val current = episodes.indexOfFirst { it.current }.takeIf { it >= 0 } ?: 0
+        listState.scrollToItem(current)
+        withFrameNanos { }
+        var landed = false
+        var attempts = 0
+        while (!landed && attempts < 8) {
+            if (attempts > 0) withFrameNanos { }
+            landed = runCatching { requesters.getOrNull(current)?.requestFocus() }
+                .getOrNull() == true
+            attempts++
         }
     }
     Column(

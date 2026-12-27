@@ -92,6 +92,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         seasons: List<TvSeason> = emptyList(),
         activeSeason: Int = 0,
         episodes: List<TvEpisode> = emptyList(),
+        episodesState: State<List<TvEpisode>>? = null,
         spec: TvSpec? = null,
         settings: TvPlaybackSettings = TvPlaybackSettings.Default,
         settingsState: State<TvPlaybackSettings>? = null,
@@ -116,7 +117,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
                         onToggleSubtitle = { toggleSubtitleCalls++ },
                         seasons = seasons,
                         activeSeason = activeSeason,
-                        episodes = episodes,
+                        episodes = episodesState?.value ?: episodes,
                         onSeasonSelect = { seasonCalls += it },
                         onPlayEpisode = { playedEpisodeCalls += it },
                         spec = spec,
@@ -722,6 +723,50 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         // 点集卡换集（卡整体可点）。
         compose.onNodeWithText("第 1 集").performClick()
         assertEquals(listOf("e1"), playedEpisodeCalls)
+    }
+
+    @Test
+    fun `episode drawer opens scrolled to the current episode`() {
+        val ui = visibleUi().apply {
+            episodesAvailable = true
+            focusTag(TvPlaybackTab.EPISODES)
+        }
+        render(
+            ui = ui,
+            episodes = (1..12).map { i ->
+                TvEpisode(id = "e$i", title = "第 $i 集", image = null, current = i == 9)
+            },
+        )
+        settle()
+        advanceFrames()
+        // 打开抽屉就滚到当前集：第 9 集在视口内，第 1 集已滚出视口（懒加载不组合）。
+        compose.onNodeWithText("第 9 集").assertExists()
+        compose.onNodeWithText("第 1 集").assertDoesNotExist()
+    }
+
+    @Test
+    fun `switching to a season without the current episode scrolls to the first`() {
+        val ui = visibleUi().apply {
+            episodesAvailable = true
+            focusTag(TvPlaybackTab.EPISODES)
+        }
+        val episodes = mutableStateOf(
+            (1..12).map { i -> TvEpisode(id = "s1e$i", title = "第 $i 集", image = null, current = i == 9) },
+        )
+        render(ui = ui, episodesState = episodes)
+        settle()
+        advanceFrames()
+        // 第 1 季滚到当前集（第 9 集）。
+        compose.onNodeWithText("第 9 集").assertExists()
+        compose.onNodeWithText("第 1 集").assertDoesNotExist()
+        // 换到没有当前集的一季：回到本季开头，别停在上一季滚到的位置。
+        episodes.value = (1..12).map { i ->
+            TvEpisode(id = "s2e$i", title = "第 $i 集", image = null, current = false)
+        }
+        settle()
+        advanceFrames()
+        compose.onNodeWithText("第 1 集").assertExists()
+        compose.onNodeWithText("第 9 集").assertDoesNotExist()
     }
 
     @Test
