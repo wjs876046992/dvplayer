@@ -1215,11 +1215,16 @@ private fun ReadyPlayback(
                 isFocusable = false
                 importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 setBottomPaddingFraction(0.08f)
+                session.attachAssMediaSubtitleView(this)
             }
+
         }
     }
+    // cue（文本 / PGS 位图）由 SubtitleView 画；ass-media 的 AssSubtitleView 作为其子 View 画 ASS。
     DisposableEffect(session, subtitleView) {
-        session.setOnCues { cues -> subtitleView?.setCues(cues.cues) }
+        session.setOnCues { cues ->
+            subtitleView?.setCues(cues.cues)
+        }
         onDispose {
             session.setOnCues(null)
             subtitleView?.setCues(emptyList())
@@ -1306,12 +1311,14 @@ private fun ReadyPlayback(
 
             subtitleOverlay = {
                 // AndroidView 的 factory 只跑一次：换集后 session 变了要连 View 一起换。
+                // 必须给全屏尺寸，SubtitleView 内的 PGS 位图坐标按 View 宽高计算。
                 subtitleView?.let { view ->
                     key(session) {
-                        AndroidView(factory = { view }, modifier = Modifier.fillMaxWidth())
+                        AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
                     }
                 }
             },
+            assSubtitleOverlay = {},
             video = {
                 // AndroidView 的 factory 只跑一次：换集后 session 变了要连 View 一起换。
                 key(session) {

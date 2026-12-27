@@ -651,6 +651,11 @@ class TvPlaybackSession(
         (engine as? Media3Player)?.onCues = listener
     }
 
+    /** 把 ass-media 的 libass 叠层 View 挂进 Media3 的 SubtitleView。 */
+    fun attachAssMediaSubtitleView(view: androidx.media3.ui.SubtitleView) {
+        (engine as? Media3Player)?.attachAssSubtitleView(view)
+    }
+
     /**
      * 进后台（HOME / 息屏 / 离开页面）：暂停内核并写回续播点。TV 无前台服务
      * 保活，不停的话声音漏后台；重进时后台期的 VO 拆 / 建命令还会在核心锁上

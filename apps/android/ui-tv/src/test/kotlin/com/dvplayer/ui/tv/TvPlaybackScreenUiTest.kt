@@ -86,6 +86,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
             positionMs = 90_000,
             durationMs = 2_700_000,
             started = true,
+            paused = false,
         ),
         error: String? = null,
         seasons: List<TvSeason> = emptyList(),
@@ -94,6 +95,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         spec: TvSpec? = null,
         settings: TvPlaybackSettings = TvPlaybackSettings.Default,
         settingsState: State<TvPlaybackSettings>? = null,
+        stateHolder: androidx.compose.runtime.MutableState<TvPlaybackState>? = null,
     ) {
         val uiState = ui ?: visibleUi()
         val repo = FakeDvRepo(context)
@@ -105,7 +107,7 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
                         ui = uiState,
                         title = title,
                         sourceId = sourceId,
-                        state = state,
+                        state = stateHolder?.value ?: state,
                         error = error,
                         onRetry = {},
                         onSeek = { seekCalls += it },
@@ -922,6 +924,34 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         settle()
         advanceFrames()
         compose.onNodeWithText("原画").assertExists()
+    }
+
+    @Test
+    fun `暂停自动显示控制条并保持进度可见 恢复后恢复自动隐藏`() {
+        val ui = TvPlaybackUi()
+        val pausedHolder = mutableStateOf(TvPlaybackState(positionMs = 90_000, durationMs = 2_700_000, started = true, paused = false))
+        render(ui = ui, stateHolder = pausedHolder)
+        settle()
+        compose.onNodeWithText("原画").assertDoesNotExist()
+
+        compose.runOnIdle { pausedHolder.value = pausedHolder.value.copy(paused = true) }
+        settle()
+        advanceFrames()
+        assertTrue(ui.controlsVisible)
+        compose.onNodeWithText("原画").assertExists()
+
+        // 暂停期间超过 4.5s 也不自动隐藏。
+        compose.mainClock.advanceTimeBy(6_000)
+        advanceFrames()
+        assertTrue(ui.controlsVisible)
+        compose.onNodeWithText("原画").assertExists()
+
+        // 恢复播放后回到 4.5s 自动隐藏逻辑。
+        compose.runOnIdle { pausedHolder.value = pausedHolder.value.copy(paused = false) }
+        settle()
+        compose.mainClock.advanceTimeBy(5_000)
+        advanceFrames()
+        assertFalse(ui.controlsVisible)
     }
 
     @Test

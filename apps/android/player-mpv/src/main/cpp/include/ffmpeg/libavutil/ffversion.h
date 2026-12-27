@@ -1,0 +1,4 @@
+#ifndef LIBAVUTIL_FFVERSION_H
+#define LIBAVUTIL_FFVERSION_H
+#define FFMPEG_VERSION "n9.0.2"
+#endif

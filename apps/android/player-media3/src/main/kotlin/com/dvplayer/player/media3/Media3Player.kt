@@ -34,6 +34,20 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.mkv.MatroskaExtractor
+import androidx.media3.extractor.text.SubtitleParser
+import androidx.media3.ui.SubtitleView
+import io.github.peerless2012.ass.media.AssHandler
+import io.github.peerless2012.ass.media.AssHandlerConfig
+import io.github.peerless2012.ass.media.extractor.AssMatroskaExtractor
+import io.github.peerless2012.ass.media.factory.AssRenderersFactory
+import io.github.peerless2012.ass.media.parser.AssSubtitleParserFactory
+import io.github.peerless2012.ass.media.type.AssRenderType
+import io.github.peerless2012.ass.media.widget.AssSubtitleView
 import com.dvplayer.player.AudioPassthrough
 import com.dvplayer.player.CacheBudget
 import com.dvplayer.player.ChapterInfo
@@ -47,6 +61,7 @@ import com.dvplayer.player.PlayerEngine
 import com.dvplayer.player.PlayerEvent
 import com.dvplayer.player.TrackInfo
 import com.dvplayer.player.TrackKind
+import android.widget.FrameLayout
 import java.io.File
 import java.util.ArrayList
 
@@ -126,7 +141,67 @@ class Media3Player(
      * - 「音频直通」关闭时给 AudioSink 包一层，禁止压缩格式旁路直通、强制走
      *   解码（设备没有解码器时会报错，由用户重新打开直通）。
      */
-    private val renderersFactory: DefaultRenderersFactory =
+    /**
+     * io.github.peerless2012:ass-media（libass 官方 Media3 扩展）。
+     * API 28（Android 9）按官方与 Wholphin 推荐用 OVERLAY_CANVAS：内嵌 ASS 由 AssMatroskaExtractor +
+     * AssTrackOutput 直接喂给 AssHandler，AssRenderer 在 ExoPlayer 播放循环中按主时钟渲染 libass，
+     * 输出到 SubtitleView 内的 AssSubtitleView（Canvas 叠层）。
+     */
+    private val assHandler = AssHandler(
+        AssRenderType.OVERLAY_CANVAS,
+        AssHandlerConfig(maxRenderPixels = 1920 * 1080),
+    )
+    private val assSubtitleParserFactory = AssSubtitleParserFactory(assHandler)
+
+    /**
+     * 组合解析工厂（同时传给 MKV AssMatroskaExtractor 与 MediaSourceFactory）：
+     * - ASS/SSA → `ass-media`（libass 原生渲染特效）；
+     * - 内嵌 PGS → `supportsFormat=false` 跳过抽取期位图 Parcel 打包（防拉流线程满载频繁缓冲），
+     *   原始样本直通 TextRenderer 在解码线程用 [PgssubMemDecoderFactory]（FFmpeg pgssub）解码；
+     * - 外挂 .sup（`SupSubtitleParser`）与 SRT 等 → 原 `DvSubtitleParserFactory`。
+     */
+    private val assMediaParserFactory: SubtitleParser.Factory = object : SubtitleParser.Factory {
+        private val fallback = DvSubtitleParserFactory()
+        private fun isExternal(format: Format): Boolean =
+            format.id != null && subtitles.any { it.id == format.id }
+
+        override fun supportsFormat(format: Format): Boolean =
+            when {
+                format.sampleMimeType == MimeTypes.APPLICATION_PGS -> isExternal(format)
+                format.sampleMimeType == MimeTypes.TEXT_SSA -> assSubtitleParserFactory.supportsFormat(format)
+                else -> fallback.supportsFormat(format)
+            }
+
+        override fun getCueReplacementBehavior(format: Format): Int =
+            if (format.sampleMimeType == MimeTypes.TEXT_SSA) {
+                assSubtitleParserFactory.getCueReplacementBehavior(format)
+            } else {
+                fallback.getCueReplacementBehavior(format)
+            }
+
+        override fun create(format: Format): SubtitleParser =
+            if (format.sampleMimeType == MimeTypes.TEXT_SSA) {
+                assSubtitleParserFactory.create(format)
+            } else {
+                fallback.create(format)
+            }
+    }
+
+    /** 与 ass-media 官方 withAssMkvSupport 一致（原位替换 MKV 提取器），但传组合解析工厂让内嵌 PGS 直通解码线程。 */
+    private val assExtractorsFactory: ExtractorsFactory = ExtractorsFactory {
+        val extractors = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+            .createExtractors()
+        for (i in extractors.indices) {
+            if (extractors[i] is MatroskaExtractor) {
+                extractors[i] = AssMatroskaExtractor(assMediaParserFactory, assHandler)
+            }
+        }
+        extractors
+    }
+
+    private val baseRenderersFactory: DefaultRenderersFactory =
         object : DefaultRenderersFactory(appContext) {
             override fun buildAudioSink(
                 context: Context,
@@ -177,6 +252,23 @@ class Media3Player(
                     },
                 )
             }
+
+            override fun buildTextRenderers(
+                context: Context,
+                textOutput: TextOutput,
+                outputLooper: android.os.Looper,
+                extensionRendererMode: Int,
+                out: ArrayList<Renderer>,
+            ) {
+                // 官方 TextRenderer（开启 legacy 解码以接收内嵌 PGS 原始样本）：
+                // PGS 在解码线程由 PgssubMemDecoderFactory（FFmpeg pgssub）解码，显隐调度与时钟由
+                // TextRenderer 主时钟驱动，字幕位图由 Media3 SubtitleView 绘制；ASS/SRT 走 cues 通道。
+                out.add(
+                    TextRenderer(textOutput, outputLooper, PgssubMemDecoderFactory()).apply {
+                        experimentalSetLegacyDecodingEnabled(true)
+                    },
+                )
+            }
         }.apply {
             setEnableDecoderFallback(true)
             // 扩展渲染器打开：MediaCodec 不支持的音频（AC3 / EAC3 / DTS / TrueHD）
@@ -193,6 +285,8 @@ class Media3Player(
             )
         }
 
+    private val assRenderersFactory = AssRenderersFactory(assHandler, baseRenderersFactory)
+
     private val trackSelector = DefaultTrackSelector(appContext).apply {
         setParameters(
             buildUponParameters()
@@ -206,12 +300,11 @@ class Media3Player(
         CacheBudget.media3TargetBufferBytes(bufferBytes, Runtime.getRuntime().maxMemory())
 
     private val player: ExoPlayer = ExoPlayer.Builder(context)
-        .setRenderersFactory(renderersFactory)
+        .setRenderersFactory(assRenderersFactory)
         .setTrackSelector(trackSelector)
-        // 裸 .sup 需要自己的解析器；其余格式仍交给 Media3 默认实现。
         .setMediaSourceFactory(
-            DefaultMediaSourceFactory(dataSourceFactory)
-                .setSubtitleParserFactory(DvSubtitleParserFactory()),
+            DefaultMediaSourceFactory(dataSourceFactory, assExtractorsFactory)
+                .setSubtitleParserFactory(assMediaParserFactory),
         )
         // 缓冲预算跟着「缓存时长 × 码率」估算走（见 bufferBytes），再按 Java 堆
         // 上限封顶（小堆 TV 直接给 512MB 会 OOM）；这个 API 以字节为单位收 Int，
@@ -244,7 +337,7 @@ class Media3Player(
     private var resizeMode: Int = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
     private var currentUrl: String? = null
     private val subtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
-    private var lastState: PlaybackState? = null
+    @Volatile private var lastState: PlaybackState? = null
     private var lastTracks: List<TrackInfo> = emptyList()
     private var polling = false
 
@@ -263,6 +356,8 @@ class Media3Player(
 
     /** 实际选中的解码器名（`onDecoderInitialized` 回报），用来判断硬解 / 软解。 */
     private var decoderName: String? = null
+
+
 
     /** 字幕 cue（含 PGS 位图），由 UI 交给 SubtitleView 渲染。 */
     var onCues: ((CueGroup) -> Unit)? = null
@@ -307,6 +402,8 @@ class Media3Player(
     }
 
     init {
+        // 官方接线顺序：ExoPlayer build 完成后调用 assHandler.init(player)，并挂进 SubtitleView。
+        assHandler.init(player)
         if (effectiveBufferBytes != bufferBytes) {
             val mb = 1024L * 1024L
             Log.i(
@@ -315,6 +412,7 @@ class Media3Player(
                     "（maxHeap ${Runtime.getRuntime().maxMemory() / mb}MB）",
             )
         }
+        // 注意：不可在此调用 setVideoFrameMetadataListener——ass-media 的 AssHandler.init 依赖它接视频帧时间。
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 Log.i(TAG, "state=${playbackStateName(playbackState)}")
@@ -343,7 +441,7 @@ class Media3Player(
                     val bitmaps = cueGroup.cues.count { it.bitmap != null }
                     val texts = cueGroup.cues.count { !it.text.isNullOrEmpty() }
                     debugCue = "cue ${cueGroup.cues.size} 位图 $bitmaps 文本 $texts"
-                    Log.i(TAG, "onCues $debugCue")
+                    Log.i(TAG, "onCues $debugCue posMs=${player.currentPosition}")
                 }
                 onCues?.invoke(cueGroup)
             }
@@ -440,6 +538,7 @@ class Media3Player(
         currentSurface = surface
         player.setVideoScalingMode(resizeMode)
         player.setVideoSurface(surface)
+        if (width > 0 && height > 0) assHandler.onSurfaceSizeChanged(width, height)
         Log.i(TAG, "attach surface ${width}x$height")
     }
 
@@ -629,6 +728,24 @@ class Media3Player(
         return out
     }
 
+    /** 把 ass-media 的叠层 View 挂到 Media3 的 SubtitleView 里（重复调用幂等）。 */
+    fun attachAssSubtitleView(subtitleView: SubtitleView) {
+        if (subtitleView.findViewWithTag<android.view.View>(ASS_MEDIA_VIEW_TAG) != null) return
+        val view = AssSubtitleView(subtitleView.context, assHandler)
+        view.tag = ASS_MEDIA_VIEW_TAG
+        view.isClickable = false
+        view.isFocusable = false
+        // 与 Wholphin PlaybackPage 一致：FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, gravity=CENTER)
+        subtitleView.addView(
+            view,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                android.view.Gravity.CENTER,
+            ),
+        )
+    }
+
     /**
      * ExoPlayer 1.11 不解析 MP4 章节，这里自己读 `moov/udta/chpl`（见 [Mp4Chapters]）。
      * 网络 URL 暂不解析。
@@ -722,6 +839,7 @@ class Media3Player(
         polling = false
         mainHandler.removeCallbacks(tick)
         subtitles.clear()
+        runCatching { assHandler.release() }
         player.release()
     }
 
@@ -774,6 +892,7 @@ class Media3Player(
     }
 
     private companion object {
+        const val ASS_MEDIA_VIEW_TAG = "dv_ass_media_subtitle_view"
         const val TAG = "DvMedia3"
     }
 }

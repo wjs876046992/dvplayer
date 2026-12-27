@@ -194,14 +194,14 @@ DV 必须排在 HDR10+ 之前：P7 的 SEI 会被 HDR10+ 探针误认成 ST2094-
      交 Media3（note `MKV 字幕 → Media3 硬解`）。原因：mpv embed（`vo=mediacodec_embed`）
      不渲染字幕 / OSD，MTK 等设备上 AUTO 的 MKV 全走 embed 导致字幕完全不可用；无字幕
      或无索引 MKV 仍留 mpv。
-     **DV P7 带字幕例外（2026-12-26，RK3528 实测）**：非 DV 直出（`!dvDirect`）且
-     非 GL ES 3.0、**开启 HDR 直出（`hdrEnabled`）**的设备上，P7 原本落 mpv embed
-     导致字幕完全无法挂载/显示；现对 `dvProfile == 7 && hdrEnabled && hasSubtitles && hasHw`
-     且容器可 seek（MKV 有 Cues，或已知非 MKV 如 MP4）的片源改走 Media3 硬解 BL
-     （note `DV P7 带字幕 → Media3 硬解`），字幕由 `SubtitleView` 渲染文本 / PGS
-     位图并支持服务端外挂。无字幕 P7、P5/P8、GL3 设备、真 DV 直出设备、关闭 HDR
-     直出与手动解码方式档维持原路由（关闭 HDR 直出时不自动交无 SDR tone-map 的
-     Media3）；Media3 失败仍回退 mpv embed。
+     **DV P7 / P8 带字幕例外（2026-12-26 P7 RK3528 实测，P8 后按用户要求纳入）**：非 DV 直出
+     （`!dvDirect`）且非 GL ES 3.0、**开启 HDR 直出（`hdrEnabled`）**的设备上，P7/P8
+     原本落 mpv embed 导致字幕完全无法挂载/显示；现对 `dvProfile in {7, 8} && hdrEnabled
+     && hasSubtitles && hasHw` 且容器可 seek（MKV 有 Cues，或已知非 MKV 如 MP4）的片源
+     改走 Media3 硬解 BL（note `DV P7 带字幕 → Media3 硬解` / `DV P8 带字幕 → Media3 硬解`），
+     字幕由 `SubtitleView` 内的 ass-media（ASS/SSA）与 pgssub 供位图的 PGS / 原生文本渲染并支持服务端外挂。
+     无字幕 P7/P8、P5、GL3 设备、真 DV 直出设备、关闭 HDR 直出与手动解码方式档维持原
+     路由（关闭 HDR 直出时不自动交无 SDR tone-map 的 Media3）；Media3 失败仍回退 mpv embed。
   4. 其余有平台硬解 → Media3（note `<编码> → Media3 硬解`，如 `HEVC → Media3 硬解`）。
   5. 平台探测到（硬解集合非空且编码已知）没有该编码硬解 → mpv 软解兜底
      （`forceSoftDecode=true`，降级 `<编码> 无平台硬解 → mpv 软解`）。
@@ -2965,36 +2965,6 @@ core/ 重编，版本串核验一致）。
   期间旧 SurfaceView 保持挂载；手动切内核与运行期回退均走该路径。修复后日志为
   `destroy: 等待渲染线程 → 渲染线程已退出 → 等待事件线程 → 释放 mpv → destroy: 完成`
   （约 145–330ms，无 3s 超时泄漏）。
-- **真机验证（192.168.2.19:5555，debug 包带 ffmpegJNI 打包后已删 jniLibs）**：
-  - 8-bit H.264《大河恋》MKV（1920x1080 SDR，英文字幕 / 单音轨）：Media3 硬解
-    起播后设倍速 1.25×、16:9 → 4:3、英语字幕，手动切 MPV：`vo=libmpv
-    hwdec=mediacodec`，pos `445061 → 445612ms` 续播，5.3s 推进 6.6s（1.25×），
-    英文字幕正常显示；MPV 中设为 4:3 后切回 Media3：`destroy: 渲染线程已退出`，
-    `attach surface 1440x1080`、`OMX.rk.video_decoder.avc`、`first frame
-    rendered`，pos `742784 → 743410ms` 续播，4:3 黑边与英文字幕保持，全程同进程
-    无崩溃。
-  - 10-bit HEVC《沙丘2》原片默认 AUTO 走 Media3：`OMX.rk.video_decoder.hevc`、
-    `10bit Luma / 10bit Chroma`、`first frame rendered`、`drops 0`；手动切 MPV
-    被阻止，信息页「说明」显示 `MKV 字幕 → Media3 硬解 · 10-bit 视频在此设备
-    无法用 MPV GL 渲…`，保持 Media3 不黑屏。设置页「内核」行右侧显示 `Media3`
-    徽标、副标题直接显示 `10-bit 视频在此设备无法用 MPV GL 渲染，保持 Media3 硬解`，
-    点击该行弹出 2.6s 居中提示（真机截图核对）。
-  - 《沙丘2》直链（`live_url`，`DirectPlayback` MPV GL）运行期发现 10-bit 触发
-    回退：旧会话 `destroy` 正常完成后启动新 embed 会话
-    `embed VO 启用：wid=… vo=mediacodec_embed hwdec=mediacodec` →
-    `file loaded: vo=mediacodec_embed`、`OMX.rk.video_decoder.hevc` 出首帧，
-    pos `3795 → 8926 → 13972ms` 持续播放 ≥20s，同进程无崩溃 / 无 tombstone。
-  - 截图口径：`screencap` 对 Media3（HWC 合成）可能整屏黑，属截图限制，字幕
-    cue 与播放日志可证；MPV GL 画面可正常截到。播放中 `Media3/HWC` 与原片
-    10-bit 屏幕输出不影响硬件解码与音轨。
-- **单测 / 清理**：`:app-tv:testDebugUnitTest`（含 `TvPlaybackActivityTest` 36 例）、
-  `:player:testDebugUnitTest`、`:data:testDebugUnitTest`、
-  `:player-media3:testDebugUnitTest`、`:ui-tv:testDebugUnitTest --tests
-  *TvPlaybackScreenUiTest*` 全通过（含内核行当前内核徽标、阻止原因展示、点击仍回调、
-  操作提示 2.6s 自清新用例）；`:ui-tv:testDebugUnitTest` 仍有一条既有无关
-  失败（`TvSettingsUiTest.about group shows version core and the blocked update
-  check`）。设备临时 properties 为空、`dvplayer_playback.xml` 已从备份恢复
-  （哈希一致）；工作区改动未提交。
 
 #### 10.9.4 P7 双轨 MPV embed 死链与 Media3 缓冲 OOM 修复（2026-12-26，真机已复测）
 
@@ -3087,6 +3057,50 @@ subs），设备 RK3528 / Mali-450 / GL ES 2.0 / Android 9（Java 堆上限 256M
     `dequeueOutputBuffer`，不再依赖 12s stall 软解重建。
   - 预期降级说明：弃 EL 只渲 BL（完整 4K 基础层画面），无 HDR 显示设备上 PQ
     直出颜色偏淡属已知硬件限制。
+
+#### 10.9.5 ass-media 渲染 ASS 与 pgssub 纯内存解码 PGS（Media3 硬解直出，2026-12-27）
+
+- **总原则**：视频继续走 Media3 `Surface` 硬解直出（不碰 Mali GLES3、满帧）；不另开第二条网络拉流，
+  不自绘全屏字幕 View、不用独立时钟；字幕显隐排期统一由 Media3 原生 `TextRenderer` 主时钟驱动、
+  `SubtitleView`（全屏 `fillMaxSize`）绘制。
+- **ASS / SSA（`ass-media` `0.6.0-rc01` + libass）**：
+  - 本地离线 AAR（`ass-media`、`ass-kt`、`media3-effect`）在 `player-media3/libs/` 以 `api(files(...))`
+    引入；`OVERLAY_CANVAS` 渲染模式（API 28 推荐），`maxRenderPixels=1920*1080`。
+  - `AssHandler` → `AssRenderersFactory` 包装 `baseRenderersFactory`；MKV 提取器原位替换为
+    `AssMatroskaExtractor` 并传组合 `SubtitleParser.Factory`（`AssMatroskaExtractor` 内嵌字体自动注入 libass）。
+  - **保持 Media3 默认抽取期解析开启（true）**，使用 Wholphin 同款 `TextRenderer` 默认配置；关掉抽取期
+    解析会导致 `AssSubtitleParserFactory.create` 不被调用、`AssHandler` 不建 ASS 轨。
+  - 红线：不可再调用 `player.setVideoFrameMetadataListener`（`ass-media` 内部依赖它接帧时钟）。
+  - 因项目用裸 `Surface`（`setVideoSurface`）而非 `SurfaceView` 播放，需在 `attach(surface,w,h)` 手动调
+    `assHandler.onSurfaceSizeChanged(w,h)`（否则 `surfaceSize=0x0` 不显示）。`AssSubtitleView` 挂入
+    `SubtitleView`（`MATCH_PARENT`，`gravity=CENTER`）；`build()` 后 `assHandler.init(player)`，`close()` 释放。
+- **内嵌 PGS（FFmpeg `pgssub` 纯内存解码 → 标准位图 Cue → `SubtitleView`）**：
+  - 组合解析工厂对内嵌 PGS 声明 `supportsFormat=false`，让 Matroska 不做抽取期位图 `CueEncoder`/`Parcel`
+    打包（否则实测 `ExoPlayer:Loader` 单核 CPU 103% 打满、频繁 `BUFFERING`），原始 PGS 样本直通
+    `TextRenderer`（`experimentalSetLegacyDecodingEnabled(true)`）解码线程。
+  - `PgssubMemDecoderFactory` 基于官方 `SimpleDecoder`（一输入样本对应一输出，`timeUs` 严格取 `input.timeUs`），
+    逐样本 `Util.maybeInflate` 解压后 JNI 同步调 `avcodec_decode_subtitle2(pgssub)`（与 mpv 同一解码器）。
+  - JNI 在 `player-mpv` 的 `ass_overlay_jni.cpp`（编出 `libass_overlay.so`，链接 `libmpv.so` 导出的 `avcodec`
+    符号、不重复编译 FFmpeg，头文件 vendored 在 `include/ffmpeg`）：只取 `AVSubtitleRect` 精确 `(x,y,w,h)` 与
+    `0xAARRGGBB` 像素生成标准 `Cue`；位置配对由 `pgssub` 维护的 epoch 缓存保证。
+  - **seek 前段只喂缓存**：早于 seek 目标被 `SimpleDecoder` 标为 `output.shouldBeSkipped=true` 的历史样本，
+    只喂非 `END` 段给 `pgssub` 更新 ODS/PDS/PCS 缓存（`FeedOnly` 不解 RLE 像素、不建 Bitmap），几十毫秒补齐
+    epoch 底图，消除旧方案把 5~8 秒历史位图逐个全量解码导致的字幕时间债。
+  - **零时长/极短假清屏过滤**：原片常把 0 对象清屏显示集与下一组非空显示集编码成**完全相同的时间戳（`dt=0`）**
+    或间隔 ≤250ms（若原样下发，`TextRenderer` 会在几毫秒内先清再画造成周期闪烁）。解码清屏集时最多等 60ms
+    偷看 `SimpleDecoder` 队列下一样本 PTS（加 `lock` 锁），若间隔在 `0..320ms`（含 0）则跳过该清屏输出，旧字幕
+    留到下一组按其原生 PTS 无缝替换；真结束（间隔 >320ms）按原 PTS 立即输出清屏，无固定尾延定时器。
+  - **外挂 `.sup`**：仍走 `DvSubtitleParserFactory` / `SupSubtitleParser`；关字幕 / SRT 走 Media3 默认文本通道。
+- **其它相关注意**：
+  - Media3 的 TrueHD/DTS 软解扩展依赖 `libffmpegJNI.so`：本地打包须确保 ffmpeg 静态库已拷入
+    `player-media3-ffmpeg` 的 `jniLibs`（否则 `FfmpegLibrary.isAvailable()` 为 false，TrueHD 在 Media3 上无声）。
+  - `app-tv` / `app-phone` 的 `packaging.jniLibs` 加了 `pickFirst("**/libc++_shared.so")` 去重（`ass-kt` AAR 自带该库）。
+- **真机验证（RK3528 / Android 9，192.168.2.19:5555，32 位 debug 包）**：
+  - ASS：NAS 内嵌 ASS 片《地陷》路由 `MEDIA3`，`ass-media` 成功加载 libass、内嵌书法字体与描边正常显示，
+    `OMX.rk.video_decoder.avc` 硬解 1.0 倍速、`drops 0`、crash 缓冲区为空。
+  - PGS：《疯狂动物城2》（DV P8 4K HEVC + TrueHD + 多轨 PGS，选中 `CHS (中影国配特效)`）实测：Loader 线程
+    CPU 由 103% 降至约 21%，起播/快进快退后位置与画面一致、周期闪烁消除、真结束清屏即时；连续播放日志
+    `pos` 按 5s/5s 推进、`drops 0`、crash 缓冲区为空。`:player` / `:player-media3` / `:app-tv` 单测通过。
 
 ### 10.10 TV 详情页剧集列表：季切换 / 选集行 / OK 起播（2026-12-22）
 

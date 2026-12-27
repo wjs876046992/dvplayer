@@ -181,7 +181,7 @@ class TvRoutePolicyTest {
     }
 
     @Test
-    fun `无 DV 直出的老盒子 P7 带字幕且索引完整时交 Media3`() {
+    fun `无 DV 直出的老盒子 P7 P8 带字幕且索引完整时交 Media3`() {
         val device = hevcDevice.copy(
             matroska = true,
             media3Seekable = true,
@@ -202,10 +202,16 @@ class TvRoutePolicyTest {
             videoCodec = "HEVC",
         )
         assertEquals(EngineId.MEDIA3, mp4.engine)
+
+        // P8 同样纳入：带字幕走 Media3，note 写 P8。
+        val p8Sub = decide(dvProfile = 8, device = device, videoCodec = "HEVC")
+        assertEquals(EngineId.MEDIA3, p8Sub.engine)
+        assertEquals(DecodeMode.MEDIA3, p8Sub.mode)
+        assertEquals("DV P8 带字幕 → Media3 硬解", p8Sub.note)
     }
 
     @Test
-    fun `P7 字幕例外不影响无字幕 P5 无索引 GL3 无硬解或手动档`() {
+    fun `P7 P8 字幕例外不影响无字幕 P5 无索引 GL3 无硬解或手动档`() {
         val subDevice = hevcDevice.copy(
             matroska = true,
             media3Seekable = true,
@@ -233,16 +239,26 @@ class TvRoutePolicyTest {
         )
         assertEquals(EngineId.MPV, unknownContainer.engine)
 
-        // P5 无 DV 能力时不套 P7 字幕例外，走 mpv embed 硬解（不交 Media3）。
+        // P5 无 DV 能力时不套 P7/P8 字幕例外，走 mpv embed 硬解（不交 Media3）。
         val p5 = decide(dvProfile = 5, device = subDevice, videoCodec = "HEVC")
         assertEquals(EngineId.MPV, p5.engine)
         assertFalse(p5.forceSoftDecode)
         assertTrue(p5.mpvEmbed)
 
-        // P8 未纳入本次例外，维持原 mpv 路径。
-        val p8 = decide(dvProfile = 8, device = subDevice, videoCodec = "HEVC")
-        assertEquals(EngineId.MPV, p8.engine)
-        assertTrue(p8.mpvEmbed)
+        // P8 无字幕时不纳入字幕例外，维持原 mpv embed 路径；缺索引时也不抢去 Media3。
+        val p8NoSubs = decide(
+            dvProfile = 8,
+            device = subDevice.copy(hasSubtitles = false),
+            videoCodec = "HEVC",
+        )
+        assertEquals(EngineId.MPV, p8NoSubs.engine)
+        assertTrue(p8NoSubs.mpvEmbed)
+        val p8NoCues = decide(
+            dvProfile = 8,
+            device = subDevice.copy(media3Seekable = false),
+            videoCodec = "HEVC",
+        )
+        assertEquals(EngineId.MPV, p8NoCues.engine)
 
         // GL3 设备走 MPV GL（本身有 libass / pgssub 字幕渲染），不抢去 Media3。
         val gl3 = decide(

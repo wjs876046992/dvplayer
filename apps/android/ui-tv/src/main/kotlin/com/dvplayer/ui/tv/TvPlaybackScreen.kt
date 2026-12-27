@@ -160,6 +160,12 @@ fun TvPlaybackScreen(
      * 自身不依赖 media3-ui）。默认空：mpv 内核自己把字画进画面，不叠。
      */
     subtitleOverlay: @Composable () -> Unit = {},
+    /**
+     * 全屏 libass 特效字幕叠层（盖在视频和 `subtitleOverlay` 之上）。放全屏根 Box 而
+     * 非底部 wrap-content 字幕盒，保证顶部注释 `\an8` 与 `\pos` 任意定位坐标准确。
+     * 非 ASS 轨 / 非 Media3 内核时宿主传默认空实现即可。
+     */
+    assSubtitleOverlay: @Composable () -> Unit = {},
     /** 字幕面板的补充提示（如外挂字幕加载中）；null 不显示。 */
     subtitleNote: String? = null,
 ) {
@@ -185,14 +191,22 @@ fun TvPlaybackScreen(
     // 已可见时做 4.5s 无操作淡出。播放中焦点在标签行 / 面板 / 抽屉里也照常淡出
     // （长时间不操作控制层应自己收起）；起播加载 / 出错期间不淡出。
     // 任意键只重置计时（controlsTick），不再唤出控制层。
+    // 暂停时自动显示控制条（时间进度 / 总时长），并在暂停期间不自动隐藏；
+    // 显式按 BACK 关闭仍可临时收起，下次暂停再自动唤出。
+    LaunchedEffect(state.paused, loadingNow, error) {
+        if (state.paused && !loadingNow && error == null) {
+            ui.controlsVisible = true
+        }
+    }
     LaunchedEffect(
         ui.controlsTick,
         ui.controlsVisible,
         loadingNow,
         ui.focusBarRequested,
+        state.paused,
     ) {
         if (!ui.controlsVisible || error != null) return@LaunchedEffect
-        if (loadingNow) return@LaunchedEffect
+        if (loadingNow || state.paused) return@LaunchedEffect
         // 正在把焦点送进标签行的过渡帧也不淡出；focusBarRequested 在 keys 里：
         // 请求被消费（成功或失败）后计时重新从 0 起算。
         if (ui.focusBarRequested) return@LaunchedEffect
@@ -384,14 +398,13 @@ fun TvPlaybackScreen(
     Box(Modifier.fillMaxSize()) {
         video()
 
-        // Media3 字幕 cue 叠层：底部居中、不抢焦点不吃按键（SubtitleView 只是画）。
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-        ) {
+        // Media3 字幕 cue 叠层：全屏高度（PGS 位图按整屏坐标定位；文本字幕由 SubtitleView
+        // 的 bottomPaddingFraction 自己贴底），不抢焦点不吃按键。
+        Box(Modifier.fillMaxSize()) {
             subtitleOverlay()
         }
+
+        assSubtitleOverlay()
 
         // 顶部标题层：和控制层一起显示、无操作淡出（全屏看片不挡画面）。
         // 准备阶段例外：已有标题（切集现拼的新集名）就显示，不依赖控制层——

@@ -20,6 +20,7 @@ android {
     packaging {
         jniLibs {
             pickFirst("**/libmpv.so")
+            pickFirst("**/libc++_shared.so")
         }
     }
 }
