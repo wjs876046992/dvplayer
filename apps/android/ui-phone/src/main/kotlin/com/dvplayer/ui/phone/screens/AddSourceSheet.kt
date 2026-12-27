@@ -2,7 +2,11 @@ package com.dvplayer.ui.phone.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.Spring
@@ -59,6 +63,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -67,6 +73,7 @@ import com.dvplayer.core.PlexLogin
 import com.dvplayer.core.PlexLoginException
 import com.dvplayer.core.PlexServer
 import com.dvplayer.core.SourceConfig
+import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvRadius
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvType
@@ -83,6 +90,8 @@ import com.dvplayer.ui.phone.ui.SecretRevealToggle
 import com.dvplayer.ui.phone.ui.imeBringIntoView
 import com.dvplayer.ui.phone.ui.rememberSecretReveal
 import com.dvplayer.ui.phone.screens.cloud.CloudLoginPanel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
@@ -135,11 +144,16 @@ fun AddSourceSheet(
     }
     // 地址拆成「协议 / 主机 / 端口」三栏：手机上敲 `http://` 很费劲，而且从
     // 别处复制来的地址通常已经带了协议，粘进主机栏也能自动拆开。
-    val initialParts = remember { SourceAddress.parse(initial?.base.orEmpty()) }
+    // 本地 / STRM 的 base 是文件系统路径而非 URL（SourceAddress.parse 会在第一个
+    // `/` 处截断，纯路径解析为 null），目录栏直接种 base 原文，见 [formDirSeed]。
+    val localSeed = isLocalFormKind(startingKind)
+    val initialParts = remember {
+        if (localSeed) null else SourceAddress.parse(initial?.base.orEmpty())
+    }
     var scheme by remember {
         mutableStateOf(initialParts?.scheme ?: "http")
     }
-    var host by remember { mutableStateOf(initialParts?.host.orEmpty()) }
+    var host by remember { mutableStateOf(formDirSeed(initial, initialParts)) }
     var portText by remember {
         mutableStateOf(initialParts?.port?.toString().orEmpty())
     }
@@ -234,6 +248,107 @@ fun AddSourceSheet(
     var sheetHeight by remember { mutableIntStateOf(0) }
     var closing by remember { mutableStateOf(false) }
 
+    // ---- 本地源（local / strm）：选择文件夹与存储权限 ----
+    // 选夹结果回填到哪一行：0 = 主目录（base），n >= 1 = moreDirs[n-1]。
+    var pickerTarget by remember { mutableStateOf(0) }
+    // 最近一次选夹 / 提交给出的目录校验错误；null = 通过或尚未校验。
+    var localError by remember { mutableStateOf<String?>(null) }
+    // Android 11+ 的「所有文件访问」没有结果回调：打开设置页后置位，
+    // 回前台（ON_RESUME）时重校验目录。
+    var awaitingAllFilesReturn by remember { mutableStateOf(false) }
+    // 权限态修订号：授权弹窗回结果 / 从设置页回前台时 +1，驱动权限相关
+    // 展示重算（isExternalStorageManager 是 binder 调用，不随每次重组跑）。
+    var permissionTick by remember { mutableIntStateOf(0) }
+    // 当前共享存储读权限态（按 permissionTick 缓存，别在每次重组里查）。
+    val storageReadGranted = remember(permissionTick) { hasSharedStorageRead(context) }
+
+    /** 重校验表单里所有非空目录；返回第一条错误（null = 都可用）。 */
+    fun revalidateLocalDirs(): String? =
+        ((listOf(host) + moreDirs).map { it.trim() }.filter { it.isNotEmpty() })
+            .firstNotNullOfOrNull { checkPhoneLocalDir(it) }
+
+    // 运行时权限弹窗（Android 10 及以下）：回结果立刻重校验目录。
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        permissionTick++
+        localError = if (granted) {
+            revalidateLocalDirs()
+        } else {
+            "未授予存储权限，读不到共享存储目录"
+        }
+    }
+
+    /**
+     * 申请共享存储读权限：Android 11+ 跳「所有文件访问」设置页（核心要扫目录
+     * 里的任意文件——视频、.strm、.nfo——仅媒体读取权限不够），回前台由
+     * ON_RESUME 观察者重校验；更早的版本弹系统运行时权限对话框。
+     */
+    fun requestSharedStorageRead() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            awaitingAllFilesReturn = true
+            val opened = runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}"),
+                    ),
+                )
+            }.isSuccess || runCatching {
+                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }.isSuccess
+            if (!opened) {
+                awaitingAllFilesReturn = false
+                localError = "打不开「所有文件访问」设置页，请到系统设置里手动开启"
+            }
+        } else {
+            permissionLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    // 系统文件夹选择器（SAF）：选中后把 tree URI 映射回文件系统路径填入；
+    // 共享存储还读不到时直接进授权流，不留「选了也用不了」的假入口。
+    val treePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val path = treeUriToFilePath(uri)
+        if (path == null) {
+            localError = "该文件夹无法自动映射成路径，请手动填写 /sdcard/... 形式的绝对路径"
+            return@rememberLauncherForActivityResult
+        }
+        if (pickerTarget == 0) {
+            host = path
+        } else {
+            val index = pickerTarget - 1
+            if (index < moreDirs.size) {
+                moreDirs = moreDirs.toMutableList().also { it[index] = path }
+            }
+        }
+        localError = null
+        // 选完夹立即查可读性；共享存储还没授权才先引导授权（回前台再校验），
+        // 已授权时别再把人弹去设置页。
+        if (needsStoragePermission(path, context) && !storageReadGranted) {
+            requestSharedStorageRead()
+        } else {
+            localError = checkPhoneLocalDir(path)
+        }
+    }
+
+    // 从「所有文件访问」设置页回前台（无结果回调）：重校验并刷新报错。
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && awaitingAllFilesReturn) {
+                awaitingAllFilesReturn = false
+                permissionTick++
+                localError = revalidateLocalDirs()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     /** 按核心给的间隔轮询登录，直到授权 / 过期 / 关闭面板。 */
     fun pollPlex(session: String, firstDelayMs: Int = 2000) {
         scope.launch {
@@ -327,6 +442,25 @@ fun AddSourceSheet(
         } else {
             emptyList()
         }
+        // 本地源保存前校验目录可读性（TV 端同口径）：读不到就就地拦下并给出
+        // 授权入口，不做「保存了再连失败」的假失败。共享存储整体没授权时也
+        // 拦——个别版本 listFiles() 对无权限目录返回空表而不是 null，光靠
+        // checkPhoneLocalDir 拦不住。
+        if (savedLocal) {
+            val error = dirs.firstNotNullOfOrNull { checkPhoneLocalDir(it) }
+                ?: if (dirs.any { needsStoragePermission(it, context) } &&
+                    !hasSharedStorageRead(context)
+                ) {
+                    "读不到共享存储目录：请先授予存储权限（见下方「去授权」）"
+                } else {
+                    null
+                }
+            if (error != null) {
+                localError = error
+                return
+            }
+        }
+        localError = null
         dismiss(
             SourceConfig(
                 id = initial?.id ?: "s-" + UUID.randomUUID().toString().take(8),
@@ -543,7 +677,30 @@ fun AddSourceSheet(
 
                     Field("名称", name, { name = it }, if (usesServerName) "留空使用服务器名称" else "名称")
                     if (isLocal) {
-                        Field("目录", host, { host = it }, "/sdcard/Movies")
+                        // 「选择文件夹」做成目录栏内的尾随图标：系统文件夹选择器
+                        // （SAF），选中后映射成文件系统路径自动填入；共享存储还没
+                        // 授权时直接进授权流。
+                        Field(
+                            "目录",
+                            host,
+                            { host = it },
+                            "/sdcard/Movies",
+                            trailing = {
+                                Box(
+                                    modifier = Modifier
+                                        .semantics { contentDescription = "选择文件夹" }
+                                        .clip(RoundedCornerShape(DvRadius.Control))
+                                        .clickableNoRipple {
+                                            pickerTarget = 0
+                                            treePicker.launch(null)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    DvGlyph(DvGlyph.Folder, tint = p.accentInk, sizeDp = 16)
+                                }
+                            },
+                        )
                     } else if (!isPlex && !isCloud) {
                         // 地址拆成「协议 / 主机 / 端口」：
                         // - 主机栏可以只写 `192.168.1.10`，也可以整段粘
@@ -600,6 +757,21 @@ fun AddSourceSheet(
                                             }
                                         },
                                         "/sdcard/TV Shows",
+                                        trailing = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .semantics { contentDescription = "选择文件夹" }
+                                                    .clip(RoundedCornerShape(DvRadius.Control))
+                                                    .clickableNoRipple {
+                                                        pickerTarget = index + 1
+                                                        treePicker.launch(null)
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                DvGlyph(DvGlyph.Folder, tint = p.accentInk, sizeDp = 16)
+                                            }
+                                        },
                                     )
                                 }
                                 Text(
@@ -641,6 +813,37 @@ fun AddSourceSheet(
                                     )
                                 }
                                 DvToggle(onlineScrape) { onlineScrape = it }
+                            }
+                        }
+                        // 目录校验报错（选夹后 / 保存被拦时就地给出）；共享存储
+                        // 还没授权时旁边放「去授权」入口，授权回来自动重校验。
+                        val localErrorText = localError
+                        if (localErrorText != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    localErrorText,
+                                    style = DvType.Micro,
+                                    color = p.danger,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (!storageReadGranted &&
+                                    (listOf(host) + moreDirs).any {
+                                        needsStoragePermission(it, context)
+                                    }
+                                ) {
+                                    Text(
+                                        "去授权",
+                                        style = DvType.Micro,
+                                        color = p.accentInk,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(DvRadius.Control))
+                                            .clickableNoRipple { requestSharedStorageRead() }
+                                            .padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1385,6 +1588,7 @@ private fun Field(
     onChange: (String) -> Unit,
     placeholder: String,
     isSecret: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val p = DvTheme.palette
     val (revealed, toggleReveal) = rememberSecretReveal()
@@ -1409,7 +1613,7 @@ private fun Field(
                 )
             }
         } else {
-            null
+            trailing
         },
         shape = RoundedCornerShape(DvRadius.Control),
         modifier = Modifier.fillMaxWidth().imeBringIntoView(),
