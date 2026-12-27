@@ -24,7 +24,8 @@ import org.robolectric.annotation.GraphicsMode
  * 播放屏（[TvPlaybackScreen]，仅 Compose 层）的交互覆盖：控制层初始隐藏、↓ / MENU
  * 唤出底部标签行后的标签回调（选集 / 原画 / 字幕 / 音轨 / 倍速 / 设置 / 信息）、
  * 标签行 + 各内容面板（原画 / 字幕 / 音轨 / 倍速 / 设置）、选集抽屉（季胶囊 / 剧集卡 /
- * 已看完角标）、信息层（随控制层淡出）、暂停居中播放按钮、黑屏解释层、起播加载层、
+ * 已看完角标）、信息层（随控制层淡出）、弹出形态（面板展开时底部进度条让位、收起
+ * 后恢复，标签行顶边跨标签固定）、暂停居中播放按钮、黑屏解释层、起播加载层、
  * 错误层、4.5s 淡出（焦点在标签行 / 面板里也淡出）、seek 提示自清。
  *
  * 视频槽传空内容（SurfaceView 在 app-tv 的设备回归域），TvPlaybackUi /
@@ -554,13 +555,13 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         assertTrue(ui.infoOpen)
         advanceFrames()
         compose.onNodeWithText("内核").assertExists()
-        // MPV 两处：控制条的 SpecPill 与信息层「内核」行同源同值（内核只此一处来源）。
-        assertTextCount("MPV", 2)
-        // 解码 / 容器各两处：chips 与信息层行。
+        // 弹出形态（信息层展开）下规格 chips 让位：MPV / 硬解 / MKV 只出现在
+        // 信息层对应行各一处（信息层与 chips 同源同值，内核只此一处来源）。
+        assertTextCount("MPV", 1)
         compose.onNodeWithText("解码").assertExists()
-        assertTextCount("硬解", 2)
+        assertTextCount("硬解", 1)
         compose.onNodeWithText("容器").assertExists()
-        assertTextCount("MKV", 2)
+        assertTextCount("MKV", 1)
         // 视频行：编码 · 分辨率 · 帧率拼接（动态范围缺省不占位）。
         compose.onNodeWithText("hev1 · 1920×1080 · 23.976fps").assertExists()
         compose.onNodeWithText("国语音轨").assertExists()
@@ -595,8 +596,9 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         advanceFrames()
         compose.onNodeWithText("降级").assertExists()
         compose.onNodeWithText("说明").assertExists()
-        // 降级原因还在 chips（异常态要看得见）；路由说明只进信息层，不再上 chips。
-        assertTextCount("DV P5 → SDR（需代理）", 2)
+        // 弹出形态（信息层展开）下规格 chips 让位：降级原因只出现在信息层
+        // 「降级」行一处；路由说明同样只进信息层「说明」行。
+        assertTextCount("DV P5 → SDR（需代理）", 1)
         assertTextCount("DV 原盘 → mpv 整形", 1)
     }
 
@@ -628,6 +630,51 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
         assertFalse(ui.controlsVisible)
         assertFalse(ui.infoOpen)
         compose.onNodeWithText("关 / 0 条").assertDoesNotExist()
+    }
+
+    // ------------------------------------------------------------ 弹出形态
+
+    @Test
+    fun `popup form hides the progress bar and restores it after close`() {
+        val ui = visibleUi()
+        render(ui = ui)
+        // 控制条形态：时钟 + 进度条在屏。
+        compose.onNodeWithText("01:30").assertExists()
+        compose.onNodeWithText("45:00").assertExists()
+        // 展开面板（弹出形态）：底部进度条让位，时钟收起。
+        ui.focusTag(TvPlaybackTab.ORIGINAL)
+        settle()
+        advanceFrames()
+        assertTrue(ui.panelOpen)
+        compose.onNodeWithText("01:30").assertDoesNotExist()
+        compose.onNodeWithText("45:00").assertDoesNotExist()
+        // 收起控制层（BACK 口径）再唤出：回控制条形态，进度条恢复。
+        ui.closeControls()
+        settle()
+        advanceFrames()
+        ui.controlsVisible = true
+        settle()
+        advanceFrames()
+        compose.onNodeWithText("01:30").assertExists()
+        compose.onNodeWithText("45:00").assertExists()
+    }
+
+    @Test
+    fun `popup form keeps the tag row top edge stable across tabs`() {
+        val ui = visibleUi().apply { focusTag(TvPlaybackTab.ORIGINAL) }
+        render(ui = ui)
+        settle()
+        advanceFrames()
+        // 各标签内容量不同（设置面板最长、原画最短），弹出形态顶边不动：
+        // 用未聚焦的「信息」标签量上沿，避开聚焦样式对节点尺寸的干扰。
+        val originalTop = compose.onNodeWithText("信息").fetchSemanticsNode().boundsInRoot.top
+        ui.focusTag(TvPlaybackTab.SETTINGS)
+        settle()
+        advanceFrames()
+        val settingsTop = compose.onNodeWithText("信息").fetchSemanticsNode().boundsInRoot.top
+        assertEquals(originalTop, settingsTop)
+        // 内容确实换了（设置面板在屏），排除「没切换所以顶边没动」的假阳性。
+        compose.onNodeWithText("HDR 直出").assertExists()
     }
 
     // ------------------------------------------------------------ 选集抽屉
