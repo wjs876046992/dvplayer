@@ -99,6 +99,18 @@ class TvPlaybackSession(
 
     private val appContext = context.applicationContext
 
+    /**
+     * 会话创建时刻（[SystemClock.elapsedRealtime]）：起播 / 轨道表打点的零点。
+     * 起播链路的总耗时 = load 段（Activity 的「起播链路」日志）+ 会话→起播段。
+     */
+    private val createdAtMs = SystemClock.elapsedRealtime()
+
+    /** 起播信号（started）首次锁存时打一条「会话→起播」耗时；每会话只打一次。 */
+    @Volatile private var startedLogged = false
+
+    /** 轨道表（Tracks 事件）首次到达时打一条「会话→轨道」耗时；每会话只打一次。 */
+    @Volatile private var tracksLogged = false
+
     /** 本会话 mpv 是否走 vo=mediacodec_embed（不渲染字幕 / OSD）。 */
     private val embedMpv: Boolean = mpvEmbed
 
@@ -1113,17 +1125,28 @@ class TvPlaybackSession(
                 val unknown = s.durationMs <= 0 && s.positionMs <= 0
                 val position = if (unknown) lastPositionMs else s.positionMs
                 lastPositionMs = position
+                // 起播信号锁存：直播 / 无时长流靠它结束起播加载层。
+                val nowStarted = _state.value.started || s.started || duration > 0
                 _state.value = _state.value.copy(
                     positionMs = position,
                     durationMs = duration,
                     paused = s.paused,
                     ended = s.ended,
                     buffering = s.buffering,
-                    // 起播信号锁存：直播 / 无时长流靠它结束起播加载层。
-                    started = _state.value.started || s.started || duration > 0,
+                    started = nowStarted,
                     bufferedMs = maxOf(s.bufferedMs, position),
                     videoAspect = s.videoAspect,
                 )
+                // 起播打点：会话创建 → 起播信号首次锁存（与 Activity 的
+                // 「起播链路」日志拼出完整起播耗时）。
+                if (nowStarted && !startedLogged) {
+                    startedLogged = true
+                    Log.i(
+                        TAG,
+                        "起播：会话→起播 ${SystemClock.elapsedRealtime() - createdAtMs}ms" +
+                            "（duration=${duration}ms）",
+                    )
+                }
                 reportProgress(position, duration)
                 // 实际输出（HDR / DV 直出或降级、音频直通 / 解码）：起播后 gamma /
                 // 音轨参数就绪才会变，按 1s 节流补到界面状态。
@@ -1132,6 +1155,14 @@ class TvPlaybackSession(
             }
 
             is PlayerEvent.Tracks -> {
+                // 轨道表打点：会话创建 → 内核轨道表首次到达（规格 chips / 面板用）。
+                if (!tracksLogged) {
+                    tracksLogged = true
+                    Log.i(
+                        TAG,
+                        "轨道表就绪：会话→轨道 ${SystemClock.elapsedRealtime() - createdAtMs}ms",
+                    )
+                }
                 // 重开（切解码 / 重试）后轨道表才就绪：把之前选的字幕 / 音轨补回去。
                 if (restoreTracksPending) {
                     restoreTracksPending = false

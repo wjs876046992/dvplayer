@@ -793,9 +793,11 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     }
 
     @Test
-    fun `loading layer shows until the duration is known`() {
+    fun `loading phase shows no pill until playback starts`() {
+        // 起播期不摆加载胶囊（2026-12-27 改）：时长未知 / 未起播时视频区
+        // 就是窗口黑底，首帧出来即出画。
         render(ui = TvPlaybackUi(), state = TvPlaybackState(positionMs = 0, durationMs = 0))
-        compose.onNodeWithText("正在加载…").assertExists()
+        compose.onNodeWithText("正在加载…").assertDoesNotExist()
     }
 
     @Test
@@ -1002,14 +1004,14 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     }
 
     @Test
-    fun `live shows the startup pill until playback has started`() {
+    fun `live shows no startup pill before playback has started`() {
         val ui = visibleUi().apply { live = true }
         render(
             ui = ui,
             state = TvPlaybackState(positionMs = 0, durationMs = 0, paused = false, started = false),
         )
-        // 起播连接期即使 buffering 初值被首条状态覆盖，也仍有起播加载提示。
-        compose.onNodeWithText("正在加载…").assertExists()
+        // 起播连接期也不摆加载胶囊（2026-12-27 改：胶囊整体移除，黑底等首帧）。
+        compose.onNodeWithText("正在加载…").assertDoesNotExist()
     }
 
     @Test
@@ -1063,9 +1065,9 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     }
 
     @Test
-    fun `non live keeps the startup overlay at zero duration`() {
-        // 对照组：普通条目时长未知时照旧压「正在加载…」。
+    fun `non live at zero duration shows no startup overlay`() {
+        // 对照组（直播那条的普通条目）：时长未知时同样不摆「正在加载…」。
         render(ui = TvPlaybackUi(), state = TvPlaybackState(positionMs = 0, durationMs = 0))
-        compose.onNodeWithText("正在加载…").assertExists()
+        compose.onNodeWithText("正在加载…").assertDoesNotExist()
     }
 }

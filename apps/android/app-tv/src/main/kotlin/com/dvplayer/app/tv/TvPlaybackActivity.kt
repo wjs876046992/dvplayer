@@ -5,6 +5,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.SurfaceHolder
@@ -79,6 +80,8 @@ import com.dvplayer.ui.tv.TvSeason
 import com.dvplayer.ui.tv.TvSpec
 import com.dvplayer.ui.tv.TvTrackPanelKind
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import com.dvplayer.data.runCatchingNoCancellation
@@ -97,8 +100,8 @@ import com.dvplayer.data.runCatchingNoCancellation
  *   ←→ 选值、OK 确认；↑ 逐项上移，首项再 ↑ 回标签行（内容保持展开）；BACK 隐藏控制条；
  * - 非控制态：OK 播放/暂停（错误时重试）、←→ seek ±10s（长按阶梯加速
  *   10s→30s→60s，直播直链禁用）；
- * - 物理媒体键始终有效：播放/暂停、快进/快退 ±10s（直播禁用）、停止（= 退出
- *   播放）、下一集/上一集（无选集忽略不报错）；
+ * - 物理媒体键始终有效：播放/暂停、快进/快退（按住每步累计 ±10s、松开合并
+ *   单次 seek，直播禁用）、停止（= 退出播放）、下一集/上一集（无选集忽略不报错）；
  * - 控制条可见且无操作 4.5s 淡出（焦点在标签行 / 面板 / 抽屉里也照常淡出）；
  * - 暂停时屏幕中央显示大播放按钮；播完自动下一集（设置默认开）；
  * - BACK：控制层可见时只隐藏控制条；隐藏时双击退出——第一下 toast 提示
@@ -126,6 +129,12 @@ class TvPlaybackActivity : ComponentActivity() {
 
     /** 最近一次 ←/→ seek 执行的 eventTime（长按重复节流计时）。 */
     @Volatile private var seekLastAtMs = -1L
+
+    /**
+     * 物理快进 / 快退键的按住累计状态机（按住累计、松开单次 seek，
+     * 见 [routeMediaSeekKey]）。换会话与其它 seek 入口会 [TvSeekAccumulator.reset]。
+     */
+    private val mediaSeek = TvSeekAccumulator(MEDIA_SEEK_STEP_MS)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -194,7 +203,12 @@ class TvPlaybackActivity : ComponentActivity() {
                         itemId = itemId,
                         live = live,
                         ui = ui,
-                        onSession = { sessionRef = it },
+                        onSession = {
+                            sessionRef = it
+                            // 换会话（首播 / 切集）：快进快退的累计基准与按下态
+                            // 作废，新会话从新位置起算。
+                            mediaSeek.reset()
+                        },
                         // 旧播放层在 Crossfade 退场后 dispose 时不能把新会话的引用清掉。
                         onSessionGone = { s -> if (sessionRef === s) sessionRef = null },
                         onCloseSession = {
@@ -207,6 +221,9 @@ class TvPlaybackActivity : ComponentActivity() {
                         onCurrentHandoff = { sessionRef?.handoffSnapshot() },
                         onCurrentSession = { sessionRef },
                         onSeek = { delta ->
+                            // 其它 seek 入口（面板 / 进度类）：快进快退的累计
+                            // floor 作废，避免下次媒体键按下跳回旧目标。
+                            mediaSeek.reset()
                             sessionRef?.let { s ->
                                 s.seekTo((s.state.value.positionMs + delta).coerceAtLeast(0))
                             }
@@ -287,8 +304,31 @@ class TvPlaybackActivity : ComponentActivity() {
      *   按 [SEEK_REPEAT_MIN_GAP_MS] 节流（阶梯步长的判定本体在纯函数里）；
      * - 停止键 = 退出播放：[routeTvKey] 消费后会话已 close，这里收尾退出页面
      *   （同 BACK 口径；纯函数够不到 finish）。
+     * 快进 / 快退物理键不走 [routeTvKey]（它只管 ACTION_DOWN）：按住累计、
+     * 松开单次 seek 需要 DOWN / repeat / UP 三类事件，单独递
+     * [routeMediaSeekKey]（状态机 [mediaSeek]）。
      */
     private fun handleTvKey(event: KeyEvent): Boolean {
+        // 物理快进 / 快退键：按住累计、松开单次 seek（三类事件都吃掉）。
+        if (event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
+            event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
+        ) {
+            val consumed = routeMediaSeekKey(
+                event.action, event.keyCode, event.repeatCount, ui, sessionRef, mediaSeek,
+            )
+            // 只记有意义的边：首次按下与松开（按住期间的重复不刷日志）。
+            // 按下行带累计中的目标；松开行 pressing=false、目标已清（seek 已提交）。
+            if (event.repeatCount == 0) {
+                Log.d(
+                    TAG,
+                    "媒体 seek 键：keyCode=${event.keyCode} action=${event.action}" +
+                        " pressing=${mediaSeek.pressing} 累计=${mediaSeek.targetMs}ms",
+                )
+            }
+            // 控制层可见期间清掉待确认的退出（同其它键口径）。
+            if (ui.controlsVisible) exitGate.reset()
+            return consumed
+        }
         var holdMs = 0L
         var seekAllowed = true
         val isSeekKey = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
@@ -352,6 +392,9 @@ class TvPlaybackActivity : ComponentActivity() {
     private companion object {
         /** ←/→ 长按重复两次 seek 的最小间隔：高频重复不淹引擎，阶梯不被冲淡。 */
         const val SEEK_REPEAT_MIN_GAP_MS = 250L
+
+        /** 物理快进 / 快退键每步的累计量（与 ←/→ 单击同档 10s）。 */
+        const val MEDIA_SEEK_STEP_MS = 10_000L
     }
 }
 
@@ -530,8 +573,9 @@ private fun TvPlaybackRoute(
     ) { current ->
         when (current) {
             // 准备阶段：媒体库数据还在取（源 / 标题 / 选集 / 路由决策），会话
-            // 未建立。占位状态让界面内加载胶囊常显；切集期间顶栏摆现拼的新集
-            // 标题（switchingTitle），首次打开还没有任何集信息，维持无标题。
+            // 未建立。视频区窗口黑底、无加载胶囊（2026-12-27 改）；切集期间顶栏
+            // 摆现拼的新集标题（switchingTitle），首次打开还没有任何集信息，
+            // 维持无标题。
             null -> TvPlaybackScreen(
                 ui = ui,
                 title = switchingTitle.orEmpty(),
@@ -1558,202 +1602,273 @@ private fun playbackSettings(
     )
 }
 
-/** 起播加载：直链 / 引擎路由 / 续播点，和手机侧同一套约定但只留 TV 要用的。 */
+/** 打点包装：一段取数 / 探测的结果 + 耗时毫秒（起播链路汇总打点用）。 */
+private data class Timed<T>(val value: T, val ms: Long)
+
+/** 跑一段并记耗时（块里可以调挂起函数）。 */
+private suspend fun <T> timed(block: suspend () -> T): Timed<T> {
+    val t = SystemClock.elapsedRealtime()
+    val value = block()
+    return Timed(value, SystemClock.elapsedRealtime() - t)
+}
+
+/**
+ * DV profile 定案：原盘跳过；网络源优先用核心 play_source 带出来的 profile，
+ * 拿不到再远端探测码流头尾兜底路由；本地文件起播前探一次。
+ * （只这一类源付探测延迟：有 DV 嫌疑而服务器元数据缺失 / 撒谎时标志不可信。）
+ */
+private fun dvProfileForRoute(play: PlaySource, allowSelfSigned: Boolean): Int? {
+    if (play.disc) return null
+    if (play.url.contains("://")) {
+        return play.dvProfile ?: runCatching {
+            DolbyVisionProbe.probeRemote(
+                play.url,
+                play.headers.map { it.name to it.value },
+                allowSelfSigned,
+            )
+        }.getOrNull()?.profile
+    }
+    return runCatching { DolbyVisionProbe.probe(play.url)?.profile }.getOrNull()
+}
+
+/**
+ * 起播加载：直链 / 引擎路由 / 续播点，和手机侧同一套约定但只留 TV 要用的。
+ *
+ * 取数并行化（同手机侧 [com.dvplayer.app.PlaybackActivity] 的 load 口径）：
+ * playSource / detail / mediaInfo 互不依赖一起起跑；选集链串在 detail 后面、
+ * 观看记录链串在选集后面；DV 探测与容器探测串在 playSource 后面；设备能力
+ * 探测不依赖片源、与取数链并行。各段 [timed] 打点，返回前汇总成一条「起播
+ * 链路」日志——「转半天」类反馈从这一条就能读出慢在哪段。引擎 / DV 的定案
+ * 在返回前完成（会话在 [Load.Ready] 之后才打开，起播前定案不变）。
+ */
 private suspend fun load(repo: DvRepository, context: Context, itemId: String): Load {
+    val startedAt = SystemClock.elapsedRealtime()
     Log.i("DvTvPlayback", "load itemId=$itemId")
     return try {
         if (!repo.ready) repo.connect()
         if (repo.connectedCount() == 0) return Load.Failed("没有已连接的媒体源")
 
         val sourceId = itemId.substringBefore(':', "")
-        val play = repo.playSource(itemId)
-        val detail = runCatchingNoCancellation { repo.detail(itemId) }.getOrNull()
-        val info = repo.mediaInfo(itemId)
-        val cfg = repo.configs.firstOrNull { it.id == sourceId }
-
-        val prefs = PlaybackPrefs(context)
-        // 本地文件起播前探 DV profile；网络源用核心 play_source 带出来的 profile
-        // （拿不到为 null），再由下面的 dvForRoute 决定是否 HTTP 探测兜底路由。
-        // 原盘（ISO / BDMV 目录）不是容器格式，DV 探测无意义，跳过。
-        val dvProfile = when {
-            play.disc -> null
-            play.url.contains("://") -> play.dvProfile
-            else -> runCatching { DolbyVisionProbe.probe(play.url)?.profile }.getOrNull()
-        }
-        // TV 侧路由（2026-12 定，见 TvRoutePolicy；2026-12-21 起 AUTO 重建）：
-        // - 设备真能输出 DV（显示端 DV + 平台 DV 解码器，无代理）且 HDR 直出开：
-        //   P5 / P8 交 Media3 走 MediaCodec 直出 DV（mpv 的 EGL 路径写不了 DV 元数据）；
-        // - 无 DV 能力 / 关闭 HDR 直出：一律留 mpv 整形；P5 在支持 embed 的设备上走
-        //   embed 硬解保帧率（直出偏色），GL3 / 关 HDR 直出时软解；P7 / P8 硬解优先；
-        // - 带代理 / 原盘的源留 mpv（Media3 不走代理 / 不认识原盘结构）；
-        // - 非 DV 的 MKV / 容器未知 / 关闭 HDR 直出或 HDR10+ 切 Media3 → mpv（embed
-        //   能力优先）；其余编码有平台硬解时交 Media3 硬解，没硬解 mpv 软解兜底。
-        val dvForRoute = dvProfile
-            ?: if (play.url.contains("://")) {
-                runCatching {
-                    DolbyVisionProbe.probeRemote(
-                        play.url,
-                        play.headers.map { it.name to it.value },
-                        cfg?.allowSelfSigned ?: true,
-                    )
-                }.getOrNull()?.profile
-            } else {
-                null
+        coroutineScope {
+            val playDeferred = async { timed { repo.playSource(itemId) } }
+            val detailDeferred = async {
+                timed { runCatchingNoCancellation { repo.detail(itemId) }.getOrNull() }
             }
-        val hdr = DisplayHdrProbe.probe(context)
-        // 容器 / 索引探测（256KB 一次 Range）：MKV 一律优先 mpv（Media3 的 MKV
-        // seek 在 RK 盒子上不可靠：缺 Cues 是 Unseekable 直接回片头；有 Cues 也会
-        // 失败）。飞牛等 HTTP 直链 URL 都不带扩展名（`/media/range/<id>`），不能按
-        // 后缀判断。探测失败 / 读不到时 isMatroska=null（未知，保守按 mpv 优先）；
-        // hasCues=null 表示头部截断无法判断，不等同于无索引。
-        val probe = if (!play.disc) {
-            runCatching {
-                MatroskaProbe.probeInfo(
-                    play.url,
-                    play.headers.map { it.name to it.value },
-                    cfg?.allowSelfSigned ?: true,
+            val infoDeferred = async { timed { repo.mediaInfo(itemId) } }
+            val episodesDeferred = async {
+                val detail = detailDeferred.await().value
+                // 选集：和起播同一次 load 里拿，失败不挡播放（抽屉只是没得选）。
+                timed {
+                    runCatchingNoCancellation { loadEpisodes(repo, detail) }
+                        .onFailure { Log.w(TAG, "loadEpisodes 异常：${it.message}") }
+                        .getOrDefault(EpisodeBox())
+                }
+            }
+            val recordsDeferred = async {
+                val episodeBox = episodesDeferred.await().value
+                // 选集抽屉的播放记录：和手机端选集面板、观看页继续观看同源
+                // （核心 records()）；有集才拉，失败当没有记录（抽屉只是不显示
+                // 进度，不挡播放）。
+                if (episodeBox.episodes.isEmpty()) {
+                    Timed(emptyList(), 0L)
+                } else {
+                    timed { runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList()) }
+                }
+            }
+            val cfg = repo.configs.firstOrNull { it.id == sourceId }
+            val dvDeferred = async {
+                val play = playDeferred.await().value
+                timed { dvProfileForRoute(play, cfg?.allowSelfSigned ?: true) }
+            }
+            val probeDeferred = async {
+                val play = playDeferred.await().value
+                // 容器 / 索引探测（256KB 一次 Range）：MKV 一律优先 mpv（Media3 的
+                // MKV seek 在 RK 盒子上不可靠：缺 Cues 是 Unseekable 直接回片头；
+                // 有 Cues 也会失败）。飞牛等 HTTP 直链 URL 都不带扩展名
+                // （`/media/range/<id>`），不能按后缀判断。探测失败 / 读不到时
+                // isMatroska=null（未知，保守按 mpv 优先）；hasCues=null 表示头部
+                // 截断无法判断，不等同于无索引。
+                timed {
+                    if (play.disc) {
+                        null
+                    } else {
+                        runCatching {
+                            MatroskaProbe.probeInfo(
+                                play.url,
+                                play.headers.map { it.name to it.value },
+                                cfg?.allowSelfSigned ?: true,
+                            )
+                        }.getOrNull()
+                    }
+                }
+            }
+            // 设备能力探测不依赖片源：与取数链并行（显示 HDR 能力 / GL ES 版本 /
+            // 平台硬解集合；mpv embed 直出 Android 上都按能装出 libmpv embed VO
+            // 判断，真机 RK3528 上已验证 embed 链路可用）。
+            val hdrDeferred = async { timed { DisplayHdrProbe.probe(context) } }
+            val glesDeferred = async { timed { com.dvplayer.player.GlesProbe.supportsGlEs3(context) } }
+            val hwDeferred = async { timed { VideoDecoderProbe.hardwareCodecs() } }
+
+            val playT = playDeferred.await()
+            val play = playT.value
+            val detailT = detailDeferred.await()
+            val detail = detailT.value
+            val infoT = infoDeferred.await()
+            val info = infoT.value
+            val episodeT = episodesDeferred.await()
+            val episodeBox = episodeT.value
+            val dvT = dvDeferred.await()
+            val dvForRoute = dvT.value
+            val probeT = probeDeferred.await()
+            val probe = probeT.value
+            val hdrT = hdrDeferred.await()
+            val hdr = hdrT.value
+            val glesT = glesDeferred.await()
+            val gles3 = glesT.value
+            val hwT = hwDeferred.await()
+            val hardwareDecoders = hwT.value
+            val recordsT = recordsDeferred.await()
+            val records = recordsT.value
+
+            // 门控日志：抽屉开不开全看这两个 size，静默吞失败会查无对证。
+            Log.i(
+                TAG,
+                "选集门控：detail=${detail?.kind ?: "null"} seasons=${episodeBox.seasons.size} " +
+                    "eps=${episodeBox.episodes.size} first=${episodeBox.episodes.firstOrNull()?.title?.take(24)}",
+            )
+
+            val prefs = PlaybackPrefs(context)
+            // TV 侧路由（2026-12 定，见 TvRoutePolicy；2026-12-21 起 AUTO 重建）：
+            // - 设备真能输出 DV（显示端 DV + 平台 DV 解码器，无代理）且 HDR 直出开：
+            //   P5 / P8 交 Media3 走 MediaCodec 直出 DV（mpv 的 EGL 路径写不了 DV 元数据）；
+            // - 无 DV 能力 / 关闭 HDR 直出：一律留 mpv 整形；P5 在支持 embed 的设备上走
+            //   embed 硬解保帧率（直出偏色），GL3 / 关 HDR 直出时软解；P7 / P8 硬解优先；
+            // - 带代理 / 原盘的源留 mpv（Media3 不走代理 / 不认识原盘结构）；
+            // - 非 DV 的 MKV / 容器未知 / 关闭 HDR 直出或 HDR10+ 切 Media3 → mpv（embed
+            //   能力优先）；其余编码有平台硬解时交 Media3 硬解，没硬解 mpv 软解兜底。
+            val matroska = probe?.isMatroska // 非 MKV 为 false，探测失败为 null
+            val media3Seekable = probe?.takeIf { it.isMatroska == true }?.hasCues
+            // 规格 chips 的容器标签：探测确认 MKV 才标；其余容器没有可靠的源级
+            // 标签（HTTP 直链 URL 也不带扩展名），未知就不标。
+            val container = if (matroska == true) "MKV" else null
+            val hasSubtitles = info?.subtitles?.isNotEmpty() == true ||
+                play.subtitleStreams.isNotEmpty() ||
+                probe?.hasSubtitleTracks == true
+            val videoCodec = info?.video?.codec ?: play.videoCodec ?: probe?.videoCodec
+            val deviceCap = TvRoutePolicy.Device(
+                dvDisplay = com.dvplayer.player.HdrType.DOLBY_VISION in hdr.types,
+                dvDecoder = hdr.hasDolbyVisionDecoder,
+                dvProfiles = hdr.dvDecoderProfiles,
+                hardwareDecoders = hardwareDecoders,
+                matroska = matroska,
+                media3Seekable = media3Seekable,
+                hasSubtitles = hasSubtitles,
+                mpvEmbed = true,
+                glEs3 = gles3,
+            )
+            val preference = com.dvplayer.player.DecodePreference.fromName(prefs.decodePreference)
+            val routeDecision = TvRoutePolicy.decide(
+                disc = play.disc,
+                dvProfile = dvForRoute,
+                hasProxy = !cfg?.proxy.isNullOrBlank(),
+                device = deviceCap,
+                hdrEnabled = prefs.hdrPassthrough,
+                videoCodec = videoCodec,
+                preference = preference,
+                hdr10PlusToMedia3 = prefs.hdr10PlusToMedia3 && prefs.hdrPassthrough,
+            )
+            // ClearKey CENC 依赖 mpv 的 lavf 解封装选项，固定走 mpv。
+            val engineId = if (!play.decryptionKey.isNullOrEmpty() || !play.audioUrl.isNullOrEmpty()) {
+                EngineId.MPV
+            } else {
+                routeDecision.engine
+            }
+            Log.i(
+                TAG,
+                "TV 路由：pref=$preference engine=$engineId（dvProfile=$dvForRoute，" +
+                    "codec=${info?.video?.codec}，matroska=$matroska，cues=${media3Seekable}，" +
+                    "subs=$hasSubtitles，hw=${deviceCap.hardwareDecoders}，gles3=$gles3，embed=${routeDecision.mpvEmbed}，" +
+                    "soft=${routeDecision.forceSoftDecode}）mode=${routeDecision.mode}：${routeDecision.note}",
+            )
+            // 起播链路汇总打点：各阶段耗时 + 总耗时（与手机侧同一条日志的口径）。
+            Log.i(
+                TAG,
+                "起播链路共 ${SystemClock.elapsedRealtime() - startedAt}ms | " +
+                    "playSource=${playT.ms} detail=${detailT.ms} info=${infoT.ms} " +
+                    "episodes=${episodeT.ms} records=${recordsT.ms} " +
+                    "dv=${dvForRoute ?: "无"}(${dvT.ms}) matroska=${probeT.ms} " +
+                    "hdr=${hdrT.ms} gles=${glesT.ms} hw=${hwT.ms}",
+            )
+            // 降级 / 实际输出说明：路由改了或 DV 降级 SDR 时写清，别让用户猜。
+            val kernelNote = routeDecision.note
+            val kernelDegradation = routeDecision.degradation
+            val decodeMode = routeDecision.mode?.label
+
+            // 续播：本地记录和服务端记录取较晚的（同手机端）；停在片尾就从头放。
+            val local = PlaybackMemory(context).position(play.url)
+            val server = play.positionSeconds.coerceAtLeast(0) * 1000
+            val saved = maxOf(local, server)
+            val durationMs = ((if (play.durationSeconds > 0) play.durationSeconds
+                else detail?.runtimeSeconds ?: 0) * 1000)
+            val nearEnd = durationMs > 0 && saved >= durationMs - 5_000
+            val startMs = saved.takeIf { it >= 5_000L && !nearEnd } ?: 0L
+
+            // 顶栏标题：剧集拼「剧名（第x季 第x集 集名）」（[episodeTopBarTitle]）；
+            // 电影等保持原标题链——过一遍共享的 PlayerTitles：飞牛 / Emby 刮削
+            // 失败写的「（未命名）」「(未命名)」不算数，退到详情标题，再退到 itemId。
+            val baseTitle = PlayerTitles.realTitle(play.title)
+                ?: PlayerTitles.realTitle(detail?.title)
+                ?: itemId
+            val curRaw = episodeBox.episodes.firstOrNull { it.id == itemId }
+            // 剧名 / 季号单独记一份进 [Load.Ready]：切集时 [episodeSwitchTopBarTitle]
+            // 拿它和目标集的集号现拼新标题，准备态顶栏不必等新集 load 完成。
+            val resolvedSeriesTitle = episodeBox.seriesTitle
+                ?: records.firstOrNull { it.itemId == itemId }?.seriesTitle
+            val resolvedSeasonNumber = curRaw?.seasonNumber
+                ?: detail?.seasonNumber
+                ?: episodeBox.seasons.getOrNull(episodeBox.seasonIndex)?.seasonNumber
+            val title = if (detail?.kind == "episode") {
+                // 集名 / 集号标签与选集抽屉卡同口径（集号串本身不重复摆）。
+                val curCard = mapEpisodes(episodeBox.episodes, itemId, records)
+                    .firstOrNull { it.current }
+                episodeTopBarTitle(
+                    seriesTitle = resolvedSeriesTitle,
+                    seasonNumber = resolvedSeasonNumber,
+                    episodeNumber = curRaw?.episodeNumber ?: detail?.episodeNumber,
+                    episodeName = curCard?.name ?: detail?.title,
+                    numLabel = curCard?.title,
+                    fallback = baseTitle,
                 )
-            }.getOrNull()
-        } else {
-            null
-        }
-        val matroska = probe?.isMatroska // 非 MKV 为 false，探测失败为 null
-        val media3Seekable = probe?.takeIf { it.isMatroska == true }?.hasCues
-        // 规格 chips 的容器标签：探测确认 MKV 才标；其余容器没有可靠的源级
-        // 标签（HTTP 直链 URL 也不带扩展名），未知就不标。
-        val container = if (matroska == true) "MKV" else null
-        // 设备能力：平台视频硬解集合 + mpv embed 直出（Android 上都按能装出
-        // libmpv embed VO 判断；真机 RK3528 上已验证 embed 链路可用）+ GL ES 3.0
-        // （[GlesProbe]）：GL3 设备自动路由走 GL 渲染（libplacebo 色彩管理），
-        // embed 直出只留给不支持 GL3 的老盒子。
-        val gles3 = com.dvplayer.player.GlesProbe.supportsGlEs3(context)
-        val hasSubtitles = info?.subtitles?.isNotEmpty() == true ||
-            play.subtitleStreams.isNotEmpty() ||
-            probe?.hasSubtitleTracks == true
-        val videoCodec = info?.video?.codec ?: play.videoCodec ?: probe?.videoCodec
-        val deviceCap = TvRoutePolicy.Device(
-            dvDisplay = com.dvplayer.player.HdrType.DOLBY_VISION in hdr.types,
-            dvDecoder = hdr.hasDolbyVisionDecoder,
-            dvProfiles = hdr.dvDecoderProfiles,
-            hardwareDecoders = VideoDecoderProbe.hardwareCodecs(),
-            matroska = matroska,
-            media3Seekable = media3Seekable,
-            hasSubtitles = hasSubtitles,
-            mpvEmbed = true,
-            glEs3 = gles3,
-        )
-        val preference = com.dvplayer.player.DecodePreference.fromName(prefs.decodePreference)
-        val routeDecision = TvRoutePolicy.decide(
-            disc = play.disc,
-            dvProfile = dvForRoute,
-            hasProxy = !cfg?.proxy.isNullOrBlank(),
-            device = deviceCap,
-            hdrEnabled = prefs.hdrPassthrough,
-            videoCodec = videoCodec,
-            preference = preference,
-            hdr10PlusToMedia3 = prefs.hdr10PlusToMedia3 && prefs.hdrPassthrough,
-        )
-        // ClearKey CENC 依赖 mpv 的 lavf 解封装选项，固定走 mpv。
-        val engineId = if (!play.decryptionKey.isNullOrEmpty() || !play.audioUrl.isNullOrEmpty()) {
-            EngineId.MPV
-        } else {
-            routeDecision.engine
-        }
-        Log.i(
-            TAG,
-            "TV 路由：pref=$preference engine=$engineId（dvProfile=$dvForRoute，" +
-                "codec=${info?.video?.codec}，matroska=$matroska，cues=${media3Seekable}，" +
-                "subs=$hasSubtitles，hw=${deviceCap.hardwareDecoders}，gles3=$gles3，embed=${routeDecision.mpvEmbed}，" +
-                "soft=${routeDecision.forceSoftDecode}）mode=${routeDecision.mode}：${routeDecision.note}",
-        )
-        // 降级 / 实际输出说明：路由改了或 DV 降级 SDR 时写清，别让用户猜。
-        val kernelNote = routeDecision.note
-        val kernelDegradation = routeDecision.degradation
-        val decodeMode = routeDecision.mode?.label
+            } else {
+                baseTitle
+            }
 
-        // 续播：本地记录和服务端记录取较晚的（同手机端）；停在片尾就从头放。
-        val local = PlaybackMemory(context).position(play.url)
-        val server = play.positionSeconds.coerceAtLeast(0) * 1000
-        val saved = maxOf(local, server)
-        val durationMs = ((if (play.durationSeconds > 0) play.durationSeconds
-            else detail?.runtimeSeconds ?: 0) * 1000)
-        val nearEnd = durationMs > 0 && saved >= durationMs - 5_000
-        val startMs = saved.takeIf { it >= 5_000L && !nearEnd } ?: 0L
-
-        // 选集：和起播同一次 load 里拿，失败不挡播放（抽屉只是没得选）。
-        // 门控日志：抽屉开不开全看这两个 size，静默吞失败会查无对证。
-        val episodeBox = runCatchingNoCancellation { loadEpisodes(repo, detail) }
-            .onFailure { Log.w(TAG, "loadEpisodes 异常：${it.message}") }
-            .getOrDefault(EpisodeBox())
-        Log.i(
-            TAG,
-            "选集门控：detail=${detail?.kind ?: "null"} seasons=${episodeBox.seasons.size} " +
-                "eps=${episodeBox.episodes.size} first=${episodeBox.episodes.firstOrNull()?.title?.take(24)}",
-        )
-        // 选集抽屉的播放记录：和手机端选集面板、观看页继续观看同源（核心
-        // records()）。TV 侧沿用「和起播同一次 load 里拿」的约定；有集才拉，
-        // 失败当没有记录（抽屉只是不显示进度，不挡播放）。
-        val records = if (episodeBox.episodes.isNotEmpty()) {
-            runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
-        } else {
-            emptyList()
-        }
-
-        // 顶栏标题：剧集拼「剧名（第x季 第x集 集名）」（[episodeTopBarTitle]）；
-        // 电影等保持原标题链——过一遍共享的 PlayerTitles：飞牛 / Emby 刮削
-        // 失败写的「（未命名）」「(未命名)」不算数，退到详情标题，再退到 itemId。
-        val baseTitle = PlayerTitles.realTitle(play.title)
-            ?: PlayerTitles.realTitle(detail?.title)
-            ?: itemId
-        val curRaw = episodeBox.episodes.firstOrNull { it.id == itemId }
-        // 剧名 / 季号单独记一份进 [Load.Ready]：切集时 [episodeSwitchTopBarTitle]
-        // 拿它和目标集的集号现拼新标题，准备态顶栏不必等新集 load 完成。
-        val resolvedSeriesTitle = episodeBox.seriesTitle
-            ?: records.firstOrNull { it.itemId == itemId }?.seriesTitle
-        val resolvedSeasonNumber = curRaw?.seasonNumber
-            ?: detail?.seasonNumber
-            ?: episodeBox.seasons.getOrNull(episodeBox.seasonIndex)?.seasonNumber
-        val title = if (detail?.kind == "episode") {
-            // 集名 / 集号标签与选集抽屉卡同口径（集号串本身不重复摆）。
-            val curCard = mapEpisodes(episodeBox.episodes, itemId, records)
-                .firstOrNull { it.current }
-            episodeTopBarTitle(
+            Load.Ready(
+                title = title,
                 seriesTitle = resolvedSeriesTitle,
                 seasonNumber = resolvedSeasonNumber,
-                episodeNumber = curRaw?.episodeNumber ?: detail?.episodeNumber,
-                episodeName = curCard?.name ?: detail?.title,
-                numLabel = curCard?.title,
-                fallback = baseTitle,
+                sourceId = sourceId,
+                play = play,
+                engineId = engineId,
+                // 远端探测到的 profile 也传给会话：mpv 起播前就知道是 DV（非 embed 的 P5
+                // 先切软解、P7/P8 按 SDR tone-map 呈现），不用等打开文件后补判闪一帧。
+                dvProfile = dvForRoute,
+                proxy = cfg?.proxy.orEmpty(),
+                allowSelfSigned = cfg?.allowSelfSigned ?: true,
+                info = info,
+                startMs = startMs,
+                itemId = itemId,
+                seasons = episodeBox.seasons,
+                episodes = episodeBox.episodes,
+                seasonIndex = episodeBox.seasonIndex,
+                records = records,
+                decodeMode = decodeMode,
+                routeForceSoft = routeDecision.forceSoftDecode,
+                container = container,
+                kernelNote = kernelNote,
+                kernelDegradation = kernelDegradation,
             )
-        } else {
-            baseTitle
         }
-
-        Load.Ready(
-            title = title,
-            seriesTitle = resolvedSeriesTitle,
-            seasonNumber = resolvedSeasonNumber,
-            sourceId = sourceId,
-            play = play,
-            engineId = engineId,
-            // 远端探测到的 profile 也传给会话：mpv 起播前就知道是 DV（非 embed 的 P5
-            // 先切软解、P7/P8 按 SDR tone-map 呈现），不用等打开文件后补判闪一帧。
-            dvProfile = dvForRoute,
-            proxy = cfg?.proxy.orEmpty(),
-            allowSelfSigned = cfg?.allowSelfSigned ?: true,
-            info = info,
-            startMs = startMs,
-            itemId = itemId,
-            seasons = episodeBox.seasons,
-            episodes = episodeBox.episodes,
-            seasonIndex = episodeBox.seasonIndex,
-            records = records,
-            decodeMode = decodeMode,
-            routeForceSoft = routeDecision.forceSoftDecode,
-            container = container,
-            kernelNote = kernelNote,
-            kernelDegradation = kernelDegradation,
-        )
     } catch (err: Exception) {
         Load.Failed("${err.javaClass.simpleName}：${err.message ?: "未知错误"}")
     }

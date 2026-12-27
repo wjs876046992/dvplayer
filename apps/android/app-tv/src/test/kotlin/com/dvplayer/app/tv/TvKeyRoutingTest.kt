@@ -17,7 +17,10 @@ import org.junit.Test
  * ↓ / MENU 唤出底部标签行、↑ 不唤出，标签聚焦即展开内容后再按 ↓ 进内容
  * 第一项、内容区 ↑ 逐项上移、首项再回标签行（多季抽屉剧集行先回季胶囊行）、
  * BACK 由 Activity 处理、←→ seek ±10s 与长按阶梯加速、物理媒体键
- * （播放暂停 / 快进快退 / 停止 / 上下集）、会话缺失时的让位、非 ACTION_DOWN 放行。
+ * （播放暂停 / 停止 / 上下集）、会话缺失时的让位、非 ACTION_DOWN 放行。
+ * 快进 / 快退媒体键的「按住累计、松开单次 seek」单独钉在
+ * [routeMediaSeekKey] + [TvSeekAccumulator]（短按一步 / 按住累计 / 不低于零 /
+ * seek 中再按的 floor / 无按下 UP 放行 / reset）。
  * 键语义或判定顺序的任何变化都先在这里红。
  */
 class TvKeyRoutingTest {
@@ -40,6 +43,7 @@ class TvKeyRoutingTest {
     }
 
     private val down = KeyEvent.ACTION_DOWN
+    private val up = KeyEvent.ACTION_UP
 
     // ------------------------------------------------------------ OK 键
 
@@ -604,25 +608,108 @@ class TvKeyRoutingTest {
         assertEquals(listOf("togglePause"), controls.calls)
     }
 
-    @Test
-    fun `快进快退媒体键 seek 10 秒`() {
-        val ffUi = TvPlaybackUi()
-        val ff = FakeControls(positionMs = 65_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, ffUi, ff))
-        assertEquals(listOf("seekTo:75000"), ff.calls)
-        assertEquals("快进 10s", ffUi.seekHint)
+    // ------------------------------------------- 快进 / 快退媒体键（按住累计、松开单次 seek）
 
-        val rwUi = TvPlaybackUi()
-        val rw = FakeControls(positionMs = 65_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, rwUi, rw))
-        assertEquals(listOf("seekTo:55000"), rw.calls)
-        assertEquals("快退 10s", rwUi.seekHint)
+    @Test
+    fun `快进媒体键短按松开跳一步`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 65_000)
+        val seek = TvSeekAccumulator(10_000L)
+        // 首次按下：计一步、不 seek，提示累计预览。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertTrue(controls.calls.isEmpty())
+        assertEquals("快进 10s", ui.seekHint)
+        // 松开：合并单次 seek 到累计目标。
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertEquals(listOf("seekTo:75000"), controls.calls)
+        assertEquals("快进 10s", ui.seekHint)
+        assertFalse(seek.pressing)
+    }
+
+    @Test
+    fun `快进媒体键按住累计松开单次 seek`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 65_000)
+        val seek = TvSeekAccumulator(10_000L)
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        // 系统重复：每事件累计一步，期间不 seek。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 1, ui, controls, seek))
+        assertEquals("快进 20s", ui.seekHint)
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 2, ui, controls, seek))
+        assertEquals("快进 30s", ui.seekHint)
+        assertTrue(controls.calls.isEmpty())
+        // 松开：单次 seek 到累计目标（+30s），提示保留最终累计值。
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertEquals(listOf("seekTo:95000"), controls.calls)
+        assertEquals("快进 30s", ui.seekHint)
+    }
+
+    @Test
+    fun `快退媒体键不低于零`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 5_000)
+        val seek = TvSeekAccumulator(10_000L)
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 1, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek))
+        // 5s − 20s 夹到 0，不倒负。
+        assertEquals(listOf("seekTo:0"), controls.calls)
+    }
+
+    @Test
+    fun `seek 进行中再按以未落地目标做 floor`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 65_000)
+        val seek = TvSeekAccumulator(10_000L)
+        // 第一次按下 + 松开：目标 75s。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertEquals(listOf("seekTo:75000"), controls.calls)
+        // 引擎 seek 还在路上：位置没落地（FakeControls 的 seekTo 会同步更新位置，
+        // 手动拨回 seek 前的值模拟）。
+        controls.positionMs = 65_000
+        // 立刻再按：floor = 上次未落地的目标 75s（不用旧位置 65s，不倒走；
+        // 没有 floor 会跳回 75s 而不是 85s）。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertEquals(listOf("seekTo:75000", "seekTo:85000"), controls.calls)
+    }
+
+    @Test
+    fun `无按下的 UP 放行`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 65_000)
+        val seek = TvSeekAccumulator(10_000L)
+        assertFalse(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertTrue(controls.calls.isEmpty())
     }
 
     @Test
     fun `快进快退媒体键在会话缺失时消费不 seek`() {
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, TvPlaybackUi(), null))
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, TvPlaybackUi(), null))
+        val seek = TvSeekAccumulator(10_000L)
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, TvPlaybackUi(), null, seek))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, TvPlaybackUi(), null, seek))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, TvPlaybackUi(), null, seek))
+    }
+
+    @Test
+    fun `reset 清按下态与 floor`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 65_000)
+        val seek = TvSeekAccumulator(10_000L)
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertEquals(listOf("seekTo:75000"), controls.calls)
+        // 模拟「引擎 seek 还在路上、位置没落地」：FakeControls 的 seekTo 会同步
+        // 更新位置，这里手动拨回 seek 前的值。
+        controls.positionMs = 65_000
+        // 模拟换会话 / 其它 seek 入口：按下态与 floor 一起清。
+        seek.reset()
+        assertFalse(seek.pressing)
+        // floor 已清：基准回到当前位置 65s（不清则 floor=75s，会跳到 85s）。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertEquals(listOf("seekTo:75000", "seekTo:75000"), controls.calls)
     }
 
     @Test
@@ -730,10 +817,15 @@ class TvKeyRoutingTest {
     fun `直播下快进快退媒体键吃掉不 seek`() {
         val ui = TvPlaybackUi().apply { live = true }
         val controls = FakeControls(positionMs = 65_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, ui, controls))
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, ui, controls))
+        val seek = TvSeekAccumulator(10_000L)
+        // 三类事件都吃掉：不累计、不 seek。
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 1, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(up, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, 0, ui, controls, seek))
+        assertTrue(routeMediaSeekKey(down, KeyEvent.KEYCODE_MEDIA_REWIND, 0, ui, controls, seek))
         assertTrue(controls.calls.isEmpty())
         assertNull(ui.seekHint)
+        assertFalse(seek.pressing)
     }
 
     @Test

@@ -56,8 +56,9 @@ interface TvPlaybackControls {
  *   窗口内第二下才停播退出，见 [com.dvplayer.ui.tv.TvBackExitGate]）；
  * - ←→：控制层焦点里交给焦点系统（标签行里移焦切标签、内容随之切换）；
  *   非控制态 seek ±10s，长按阶梯加速（[seekStepMs]）；直播直链禁用；
- * - 物理媒体键始终有效（不让位 UI 状态）：播放 / 暂停、快进 / 快退（±10s，直播禁用）、
- *   停止（= 退出播放）、下一集 / 上一集（无选集忽略不报错）；
+ * - 物理媒体键始终有效（不让位 UI 状态）：播放 / 暂停、停止（= 退出播放）、
+ *   下一集 / 上一集（无选集忽略不报错）。快进 / 快退不在这里：它们要吃
+ *   DOWN / repeat / UP 三类事件做按住累计，单独走 [routeMediaSeekKey]；
  * - 原盘盘内菜单（[TvPlaybackUi.discMenuActive] 且控制层隐藏）：方向四向 + OK
  *   转发给 mpv 的 `discnav`（HDMV 按钮导航）；MENU 照常唤出控制层（标题面板
  *   是直达标题的出口），BACK / 媒体键保持原语义。
@@ -265,17 +266,6 @@ internal fun routeTvKey(
             return true
         }
 
-        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_MEDIA_REWIND -> {
-            // 与 ←/→ 单击同档（10s），不做阶梯加速；直播无时长语义，只消费。
-            if (ui.live) return true
-            if (controls == null) return true
-            val delta = if (keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) -10_000L else 10_000L
-            val target = (controls.positionMs + delta).coerceAtLeast(0)
-            controls.seekTo(target)
-            ui.seekHint = if (delta < 0) "快退 10s" else "快进 10s"
-            return true
-        }
-
         KeyEvent.KEYCODE_MEDIA_STOP -> {
             // 停止 = 退出播放（同 BACK 语义）：会话释放内核；页面退出由
             // Activity 在消费后收尾（纯函数够不到 finish）。
@@ -293,6 +283,155 @@ internal fun routeTvKey(
         }
     }
     return false
+}
+
+/**
+ * 快进 / 快退键的按住累计状态机（一个播放页一份，[TvPlaybackActivity] 持有）。
+ *
+ * 遥控器媒体键的口径是「按住累计、松开单次跳」：首次按下（DOWN，repeatCount=0）
+ * 记基准位并计一步；系统重复（DOWN，repeatCount>0）每事件累计 ±一步；松开
+ * （UP）合并成一次 seek——按住期间不逐次 seek，避免高频 seek 打爆引擎、也避免
+ * 位置还没跟上时累加基准漂移。
+ *
+ * 基准位取 max(当前播放位置, 上次提交目标)：上一次 seek 还在路上（引擎位置没
+ * 更新）时再按，以未落地的目标做 floor，不会跳回旧位置倒走。[reset] 在换会话
+ * （[TvPlaybackActivity] 的 onSession）与其它 seek 入口（onSeek，将来接进度
+ * 条等控件时用）调用，清掉按下态与 floor。←/→ 键的 seek 不经本状态机：
+ * 媒体键 press 后留下的 floor 若未清，下次媒体键按下的基准仍取两者较大值
+ * ——已知小边界（只在媒体键 seek 后紧接着 ←/→ seek 再按媒体键时出现，影响
+ * 是跳转基准略靠前一步）。
+ *
+ * 纯状态机：不碰会话 / UI，seek 与提示由调用方（[routeMediaSeekKey]）执行。
+ */
+internal class TvSeekAccumulator(val stepMs: Long) {
+    /** 是否正在按住（收到首次 DOWN、还没 UP）。 */
+    var pressing: Boolean = false
+        private set
+
+    /** 当前按住方向：+1 快进 / -1 快退；0 = 没在按。 */
+    var direction: Int = 0
+        private set
+
+    /** 本次按住已累计的步数（含首次按下的那一步）；没在按时为 0。 */
+    var steps: Int = 0
+        private set
+
+    /** 累计到的目标位置（ms）；没在按时为 -1。 */
+    var targetMs: Long = -1L
+        private set
+
+    /** 上次 UP 提交的 seek 目标（ms）；-1 = 没有。下次按下的 floor（见类注释）。 */
+    private var lastCommittedMs: Long = -1L
+
+    /**
+     * 首次按下：记基准 = max(播放位置, 上次提交目标)，按 [direction] 计一步，
+     * 返回累计目标。调用方只展示提示，不 seek。
+     */
+    fun press(direction: Int, positionMs: Long): Long {
+        this.direction = direction
+        pressing = true
+        steps = 1
+        val base = maxOf(positionMs, lastCommittedMs)
+        targetMs = (base + direction * stepMs).coerceAtLeast(0)
+        return targetMs
+    }
+
+    /** 系统重复：再累计一步；返回新目标。没在按时原样返回（不累计）。 */
+    fun repeat(): Long {
+        if (!pressing) return targetMs
+        steps += 1
+        targetMs = (targetMs + direction * stepMs).coerceAtLeast(0)
+        return targetMs
+    }
+
+    /**
+     * 松开：清按下态，返回合并后的目标（调用方做一次 seek）；没在按时返回
+     * null。目标落为下次按下的 floor。
+     */
+    fun release(): Long? {
+        if (!pressing) return null
+        pressing = false
+        direction = 0
+        val target = targetMs
+        targetMs = -1L
+        steps = 0
+        if (target >= 0) lastCommittedMs = target
+        return target
+    }
+
+    /** 重置：换会话 / 其它 seek 入口调用，按下态与 floor 一起清。 */
+    fun reset() {
+        pressing = false
+        direction = 0
+        steps = 0
+        targetMs = -1L
+        lastCommittedMs = -1L
+    }
+}
+
+/**
+ * 物理快进 / 快退键的路由（[routeTvKey] 之外单独一条路：这两个键要吃
+ * ACTION_DOWN / repeat / ACTION_UP 三类事件，而 [routeTvKey] 只管 ACTION_DOWN）。
+ * 返回 true = 消费；false = 不是这两个键，放给 [routeTvKey] / 默认链。
+ *
+ * 键位语义（2026-12-27 改：按住累计、松开单次 seek；旧口径是按下即 ±10s）：
+ * - 首次 DOWN：基准 = max(播放位置, 上次提交目标)，计一步，提示累计预览，
+ *   不 seek（[TvSeekAccumulator.press]）；
+ * - 重复 DOWN：每事件累计 ±一步，刷提示，不 seek；
+ * - UP：合并单次 seek 到累计目标，清按下态；无按下的 UP 放行（没东西可做）；
+ * - 直播直链：无时长语义，三类事件都吃掉、不累计不 seek（同旧口径）；
+ * - 无会话（还在加载 / 加载失败）：吃掉不累计（没有可 seek 的会话）。
+ *
+ * 与 ←/→ 阶梯 seek 的分工：←/→ 是「按住加速」语义（每次放行都立刻 seek，
+ * 阶梯 10/30/60s），留在 [routeTvKey]；媒体键是「按住累计、松开一跳」语义，
+ * 走这里。两个入口共用 [TvPlaybackControls.seekTo]；换会话与 onSeek 入口
+ * Activity 会 [TvSeekAccumulator.reset]，避免累计残留（←/→ 的边界见
+ * [TvSeekAccumulator] 类注释）。
+ */
+internal fun routeMediaSeekKey(
+    action: Int,
+    keyCode: Int,
+    repeatCount: Int,
+    ui: TvPlaybackUi,
+    controls: TvPlaybackControls?,
+    seek: TvSeekAccumulator,
+): Boolean {
+    val direction = when (keyCode) {
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> 1
+        KeyEvent.KEYCODE_MEDIA_REWIND -> -1
+        else -> return false
+    }
+    // 与其它按键同口径：只刷新已可见控制层的淡出计时，不唤出控制层。
+    if (action == KeyEvent.ACTION_DOWN) ui.controlsTick++
+    // 直播直链没有时长语义：吃掉不累计不 seek。
+    if (ui.live) return true
+    // 无会话（还在加载 / 加载失败）：吃掉；按下态不该存在，顺手清干净。
+    if (controls == null) {
+        if (action == KeyEvent.ACTION_UP) seek.reset()
+        return true
+    }
+    when (action) {
+        KeyEvent.ACTION_DOWN -> {
+            if (repeatCount == 0) seek.press(direction, controls.positionMs)
+            else seek.repeat()
+            ui.seekHint = mediaSeekHint(direction, seek.steps, seek.stepMs)
+        }
+
+        KeyEvent.ACTION_UP -> {
+            // 无按下的 UP（按下态被 reset 清掉 / 事件异常）：没东西可做，放行。
+            val steps = seek.steps
+            val target = seek.release() ?: return false
+            controls.seekTo(target)
+            ui.seekHint = mediaSeekHint(direction, steps, seek.stepMs)
+        }
+    }
+    return true
+}
+
+/** 快进 / 快退累计提示：「快进 30s」「快退 10s」（按住时随累计刷新）。 */
+private fun mediaSeekHint(direction: Int, steps: Int, stepMs: Long): String {
+    val label = if (direction >= 0) "快进" else "快退"
+    return "$label ${steps * stepMs / 1000}s"
 }
 
 /**

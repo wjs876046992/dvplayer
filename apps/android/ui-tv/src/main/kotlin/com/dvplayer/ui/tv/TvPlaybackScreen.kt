@@ -103,10 +103,10 @@ private enum class TvSheetKind { NONE, INFO, EPISODES, PANEL }
  * - 播放中 4.5s 无操作自动隐藏控制层（焦点在标签行 / 面板 / 抽屉里也隐藏）。
  *
  * 准备阶段（[preparing]）：媒体库数据还没回来、会话未建立时界面就是本屏——
- * 视频区为空（窗口黑底），中间浮「正在加载…」大胶囊；顶栏只在已有标题时显示
+ * 视频区为空（窗口黑底），不显示加载胶囊（2026-12-27 改，与手机端一致：
+ * 起播间隙黑底可接受，不要胶囊遮画面）；顶栏只在已有标题时显示
  * （切集时顶栏立即换新集名，首次打开无标题）。数据就绪后宿主交叉淡入真正的
- * 播放层，加载胶囊全程同一文案「正在加载…」（与手机端口径一致），起播后
- * 收掉，播放中缓冲另显「正在缓冲…」小胶囊。
+ * 播放层，播放中缓冲显「正在缓冲…」小胶囊。
  */
 @Composable
 fun TvPlaybackScreen(
@@ -128,8 +128,8 @@ fun TvPlaybackScreen(
     spec: TvSpec?,
     onSelectTrack: (TvTrackPanelKind, String?) -> Unit,
     /**
-     * 准备阶段（会话未建立）：加载胶囊同样显「正在加载…」（与起播期同一
-     * 文案、跨阶段连续），顶栏有标题即显示。
+     * 准备阶段（会话未建立）：不显示加载胶囊（窗口黑底，2026-12-27 改），
+     * 顶栏有标题即显示。
      */
     preparing: Boolean = false,
     /** 光盘标题选择回调（「标题」标签页，只有原盘有）：参数是标题索引。 */
@@ -163,7 +163,7 @@ fun TvPlaybackScreen(
     val loadingNow = error == null && !state.started &&
         (state.durationMs == 0L || state.buffering)
     // 播放中等缓存：暂停时内核可能仍报 paused-for-cache / STATE_BUFFERING，不算缓冲；
-    // 延迟 260ms 再浮小胶囊，避开拖动 / 切轨的短闪，也等起播大胶囊 240ms 退场。
+    // 延迟 260ms 再浮小胶囊，避开拖动 / 切轨的短闪。
     val bufferingSignal = !loadingNow && state.buffering && !state.paused && error == null
     var showBuffering by remember { mutableStateOf(false) }
     LaunchedEffect(bufferingSignal) {
@@ -618,22 +618,11 @@ fun TvPlaybackScreen(
             }
         }
 
-        // 起播加载层：等内核报 started（或时长已知）才收。直播 / 无时长流
-        // 时长恒为 0，不能只看 durationMs（否则起播连接期没有任何加载提示）。
-        // 准备态（会话未建立）与起播连接期共用同一胶囊、同一文案「正在加载…」
-        // （与手机端口径一致），跨阶段连续无文案切换；「正在缓冲…」仅播放中。
+        // 起播阶段不显示加载胶囊（2026-12-27 改）：视频区就是窗口黑底，内核
+        // 首帧出来即出画；loadingNow 仍用于控制层淡出 / 焦点门控。播放中等缓存
+        // 延迟再浮小胶囊，不盖画面 / 控制层。
         val startupLoading = loadingNow
         if (error == null) {
-            AnimatedVisibility(
-                visible = startupLoading,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(240)),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    TvBufferingPill("正在加载…", large = true)
-                }
-            }
             // 播放中等缓存：只在已经起播后浮小胶囊，不盖画面 / 控制层。
             AnimatedVisibility(
                 visible = !startupLoading && showBuffering,
@@ -682,7 +671,7 @@ fun TvPlaybackScreen(
 
 private val TvSafeEdgePadding = 32.dp
 
-/** 播放页的缓冲 / 加载胶囊：深色玻璃底 + 转圈 + 文案。 */
+/** 缓冲 / 加载胶囊：深色玻璃底 + 转圈 + 文案（播放页播放中缓冲、首页加载共用）。 */
 @Composable
 internal fun TvBufferingPill(
     text: String,
