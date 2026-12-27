@@ -36,7 +36,7 @@ class TvPlaybackUi {
     /** Activity 请求把焦点送进底部标签行（屏幕收到后真正 requestFocus）。 */
     var focusBarRequested by mutableStateOf(false)
 
-    /** seek 的浮动提示：←→ 阶梯单步（「快进 10s」）与媒体键累计（「快进 50s」）。 */
+    /** seek 的浮动提示：「快进 10s」/「快退 20s」等按住累计预览。 */
     var seekHint by mutableStateOf<String?>(null)
 
     /**

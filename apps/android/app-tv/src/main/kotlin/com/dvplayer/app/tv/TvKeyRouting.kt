@@ -39,9 +39,10 @@ interface TvPlaybackControls {
  *
  * 键位语义（2026-12 改：标签行聚焦即展开；内容在标签行下方展开）：
  * - 初始控制层隐藏；按上不唤出、任意键也不唤出（controlsVisible 只由 ↓ / MENU 置真）；
- * - ↓：控制层没开时唤出底部标签行并把焦点送进第一颗标签（焦点回调自动展开对应
- *   内容）；焦点在标签行时再按 ↓ 进入面板内容第一项（选集抽屉 = 剧集行，
- *   [focusPanelContent]）；
+ * - ↓：控制层没开时第一下只唤出底部进度控制条（不展开菜单、不送焦点，播放中
+ *   4.5s 自动隐藏；暂停时随暂停常驻）；已唤出但未展开菜单时再按一下 ↓ 送焦点进
+ *   底部标签行并展开当前标签菜单（焦点回调 focusTag）；标签行聚焦时再按 ↓ 进
+ *   面板内容第一项（选集抽屉 = 剧集行，[focusPanelContent]）；
  * - MENU：同 ↓（唤出标签行；标签行聚焦时进内容，内容区聚焦时重新落第一项）；
  * - OK：标签行聚焦时进当前标签内容第一项（与 ↓ 同向）；面板 / 抽屉里交给焦点
  *   系统（选值 / 换集）；非控制态播放 / 暂停（有错重试）；媒体库加载失败时触发
@@ -54,9 +55,9 @@ interface TvPlaybackControls {
  * - BACK：不在这里消费（放行进默认链的 OnBackPressedDispatcher）；Activity 在
  *   控制条可见时先隐藏控制条，隐藏时双击 BACK 退出（第一下提示「再按一次退出」，
  *   窗口内第二下才停播退出，见 [com.dvplayer.ui.tv.TvBackExitGate]）；
- * - ←→：控制层焦点里交给焦点系统（标签行里移焦切标签、内容随之切换）；
- *   非控制态 seek ±10s，长按阶梯加速（[seekStepMs]）；直播直链禁用；
- *   暂停时仅自动唤出的进度条（焦点未进标签/面板/抽屉）也直接 seek，不送焦点展开菜单；
+ * - ←→：不在这里 seek（同快进/快退媒体键，单独走 [routeMediaSeekKey] 做按住
+ *   累计、不按了之后单次 seek，避免连按每次都起播缓冲）；菜单焦点里照常放行
+ *   给焦点系统（由 [routeMediaSeekKey] 判定后放行），直播直链禁用；
  * - 物理媒体键始终有效（不让位 UI 状态）：播放 / 暂停、停止（= 退出播放）、
  *   下一集 / 上一集（无选集忽略不报错）。快进 / 快退不在这里：它们要吃
  *   DOWN / repeat / UP 三类事件（所有 UP 进合并窗口、期满单次合并提交），
@@ -76,25 +77,16 @@ interface TvPlaybackControls {
  * [ui] 是键位分发和 Compose 共用的 UI 状态（[TvPlaybackUi]）。
  * [ui.live]（直播直链模式）时 ←→ 与快进 / 快退 seek 键禁用（直播无时长语义）。
  *
- * [holdMs] 是 ←/→ 本次按下的已持续时长（毫秒），阶梯步长的判定依据；
- * 0 = 单击。由调用方（Activity）用 KeyEvent.eventTime 计时。
- * [seekAllowed] 是本次事件是否允许触发 seek：长按重复事件由调用方节流
- * （见 [TvPlaybackActivity] 的重复间隔），单击恒为 true。
  * [focusProbe] 是透传守卫的焦点探针（见上「死状态防御守卫」）：返回焦点是否
  * 确实存在于可见 view；null = 无探针（旧口径，透传分支不守卫）。守卫只在
  * 「控制栏隐藏但焦点标志残留」时介入。
- * [paused] 是当前是否暂停：暂停时自动唤出的进度条在焦点未进菜单时按 ←→ 直接 seek，
- * 而不是补送标签行焦点（否则会弹出「原画」等标签面板）。
  */
 internal fun routeTvKey(
     action: Int,
     keyCode: Int,
     ui: TvPlaybackUi,
     controls: TvPlaybackControls?,
-    holdMs: Long = 0,
-    seekAllowed: Boolean = true,
     focusProbe: (() -> Boolean)? = null,
-    paused: Boolean = false,
 ): Boolean {
     if (action != KeyEvent.ACTION_DOWN) return false
     // 任何按键只重置已可见控制层的 4.5s 淡出计时，不再唤出控制层。
@@ -197,12 +189,11 @@ internal fun routeTvKey(
                 return false
             }
             if (!ui.controlsVisible) {
-                // 第一次 ↓：唤出底部标签行并聚焦第一颗标签（焦点回调自动展开内容）。
+                // 第一下 ↓：只唤出底部进度控制条（不展开菜单、不送焦点），看清进度与时长。
                 ui.controlsVisible = true
-                ui.focusBarRequested = true
                 return true
             }
-            // 控制条可见但焦点不在标签行：补一次送焦点。
+            // 控制条已可见但未展开菜单：第二下 ↓ 送焦点进第一颗标签并展开当前菜单。
             ui.focusBarRequested = true
             return true
         }
@@ -229,35 +220,8 @@ internal fun routeTvKey(
             return true
         }
 
-        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-            // 控制层 / 面板 / 抽屉开着且焦点在里面：交给焦点系统移焦 / 切标签。
-            if (ui.drawerOpen || ui.panelOpen || ui.barFocused) {
-                // 透传守卫（防死状态，同 ↓）：控制栏隐藏但标志残留、且焦点已不
-                // 确实存在时不透传——按隐藏态语义处理（seek）。
-                if (!ui.controlsVisible && focusProbe?.invoke() == false) {
-                    ui.closeControls()
-                } else {
-                    return false
-                }
-            }
-            // 控制条可见但焦点不在任何处（刚唤出 / 回控制条的过渡帧）：非暂停态补送焦点，别当 seek；
-            // 暂停态由暂停自动唤出的进度条，←→ 应直接快退/快进，不送焦点去展开标签菜单。
-            if (ui.controlsVisible && !paused) {
-                ui.focusBarRequested = true
-                return true
-            }
-            if (controls == null) return false
-            // 直播直链没有时长语义：seek 键吃掉不做任何事。
-            if (ui.live) return true
-            // 长按重复的节流窗内：消费但不 seek（阶梯时长照 holdMs 算）。
-            if (!seekAllowed) return true
-            val step = seekStepMs(holdMs)
-            val delta = if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -step else step
-            val target = (controls.positionMs + delta).coerceAtLeast(0)
-            controls.seekTo(target)
-            ui.showSeekHint(if (delta < 0) "快退 ${step / 1000}s" else "快进 ${step / 1000}s")
-            return true
-        }
+        // ←→ seek 统一走 routeMediaSeekKey（含菜单焦点放行与盘内菜单放行）。
+        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> return false
 
         // ---- 物理媒体键：始终有效（主流承诺），不让位抽屉 / 面板 / 条焦点 ----
 
@@ -312,10 +276,8 @@ internal fun routeTvKey(
  * 基准位取 max(当前播放位置, 上次提交目标)：上一次 seek 还在路上（引擎位置没
  * 更新）时再按，以未落地的目标做 floor，不会跳回旧位置倒走。[reset] 在换会话
  * （[TvPlaybackActivity] 的 onSession）与其它 seek 入口（onSeek，将来接进度
- * 条等控件时用）调用，清掉按下态、待提交窗口与 floor。←/→ 键的 seek 不经本
- * 状态机：媒体键提交后留下的 floor 若未清，下次媒体键按下的基准仍取两者较
- * 大值——已知小边界（只在媒体键 seek 后紧接着 ←/→ seek 再按媒体键时出现，影响
- * 是跳转基准略靠前一步）。
+ * 条等控件时用）调用，清掉按下态、待提交窗口与 floor。物理快进 / 快退键与
+ * 方向键 ←→ 共用本状态机（[routeMediaSeekKey]），跨按键的连续操作也会合并。
  *
  * 漏 UP 防御：按下态期间又收到 repeatCount=0 的 DOWN（真遥控器漏 UP / 焦点切
  * 换等），同方向不重置步数、在未落地目标上继续累计；换方向的 DOWN 视为意图
@@ -443,13 +405,13 @@ internal class TvSeekAccumulator(val stepMs: Long, val mergeWindowMs: Long) {
 }
 
 /**
- * 物理快进 / 快退键的路由（[routeTvKey] 之外单独一条路：这两个键要吃
- * ACTION_DOWN / repeat / ACTION_UP 三类事件，而 [routeTvKey] 只管 ACTION_DOWN）。
- * 返回 true = 消费；false = 不是这两个键，放给 [routeTvKey] / 默认链。
+ * 快进 / 快退路由：物理快进 / 快退键 + 方向键 ←→ 共用（[routeTvKey] 之外单独一条路：
+ * 它们要吃 ACTION_DOWN / repeat / ACTION_UP 三类事件，而 [routeTvKey] 只管 ACTION_DOWN）。
+ * 返回 true = 消费；false = 非 seek 键，或 ←→ 需放行给菜单焦点 / 盘内菜单 / 默认链。
  *
- * 键位语义（2026-12-27 改：所有 UP 进合并窗口、期满单次合并提交——单击也
- * 付出窗口延迟，产品定案优先保证按键动作期间不出现缓冲；再旧一版是单击
- * 立即提交分派，更旧一版窗口 500ms 覆盖不了拆对 / 慢速点按的真实间隔）：
+ * 键位语义（2026-12-27 统一：物理媒体键与 ←→ 都是「所有 UP 进合并窗口、期满
+ * 单次合并提交」——单击也付出窗口延迟，优先保证按键动作期间不触发引擎 seek 与
+ * 重新缓冲；合并窗口 1000ms 覆盖拆对按住与慢速点按的真实间隔）：
  * - 首次 DOWN：基准 = max(播放位置, 上次提交目标)，计一步，提示累计预览，
  *   不 seek（[TvSeekAccumulator.press]）；
  * - 重复 DOWN：每事件累计 ±一步，刷提示，不 seek；提交后的迟到 repeat
@@ -461,16 +423,17 @@ internal class TvSeekAccumulator(val stepMs: Long, val mergeWindowMs: Long) {
  * - 待提交窗口内的 repeat：按住仍在继续（漏发 UP / 拆对），恢复累计并取消
  *   待提交（[TvSeekAccumulator.repeat]）；
  * - 直播直链：无时长语义，三类事件都吃掉、不累计不 seek（同旧口径）；
- * - 无会话（还在加载 / 加载失败）：吃掉不累计（没有可 seek 的会话）。
+ * - 无会话（还在加载 / 加载失败）：媒体键吃掉不累计；←→ 放行；
+ * - ←→ 特有放行（物理媒体键不受这些限制，保持「始终有效」）：
+ *   菜单焦点里（drawerOpen / panelOpen / barFocused，带 focusProbe 残留守卫）放行
+ *   给焦点系统移焦；盘内菜单显示且控制层隐藏时放行给 [routeTvKey] 转发 discNav；
+ *   [TvPlaybackUi.focusBarRequested] 焦点请求途中消费但不 seek。
  *
  * [nowMs] 是本次事件的单调时钟时刻（ms），窗口起点 / 期满判定都用它；调用方
  * （[TvPlaybackActivity]）与窗口定时回调用同一个时钟。
  *
- * 与 ←/→ 阶梯 seek 的分工：←/→ 是「按住加速」语义（每次放行都立刻 seek，
- * 阶梯 10/30/60s），留在 [routeTvKey]；媒体键是「所有 UP 进合并窗口、期满
- * 单次合并提交」语义，走这里。两个入口共用 [TvPlaybackControls.seekTo]；
- * 换会话与 onSeek 入口 Activity 会 [TvSeekAccumulator.reset]，避免累计残留
- * （←/→ 的边界见 [TvSeekAccumulator] 类注释）。
+ * 每步累计量由 [seek.stepMs] 决定（TV 统一 10s）。换会话与 onSeek 入口 Activity 会
+ * [TvSeekAccumulator.reset]，避免累计残留。
  */
 internal fun routeMediaSeekKey(
     action: Int,
@@ -480,17 +443,39 @@ internal fun routeMediaSeekKey(
     controls: TvPlaybackControls?,
     seek: TvSeekAccumulator,
     nowMs: Long,
+    focusProbe: (() -> Boolean)? = null,
 ): Boolean {
+    val isDpad = keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
     val direction = when (keyCode) {
-        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> 1
-        KeyEvent.KEYCODE_MEDIA_REWIND -> -1
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+        KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_DPAD_LEFT -> -1
         else -> return false
     }
     // 与其它按键同口径：只刷新已可见控制层的淡出计时，不唤出控制层。
     if (action == KeyEvent.ACTION_DOWN) ui.controlsTick++
+    if (isDpad) {
+        // 菜单焦点里：左右键交给焦点系统移焦（带死状态残留守卫）。
+        if (ui.drawerOpen || ui.panelOpen || ui.barFocused) {
+            if (!ui.controlsVisible && focusProbe?.invoke() == false) {
+                ui.closeControls()
+            } else {
+                // 极端边界：按住累计途中焦点进了菜单，松开时把累计放进窗口不丢目标。
+                if (action == KeyEvent.ACTION_UP && seek.pressing) seek.release(nowMs)
+                return false
+            }
+        }
+        if (ui.focusBarRequested) return true
+        // 盘内菜单显示且控制层隐藏：放行给 routeTvKey 转发 discNav。
+        if (ui.discMenuActive && !ui.controlsVisible && controls != null) return false
+        // 会话缺失：←→ 放行（保持旧 ←→ 语义，不吃掉方向键）。
+        if (controls == null) {
+            if (action == KeyEvent.ACTION_UP) seek.reset()
+            return false
+        }
+    }
     // 直播直链没有时长语义：吃掉不累计不 seek。
     if (ui.live) return true
-    // 无会话（还在加载 / 加载失败）：吃掉；按下态不该存在，顺手清干净。
+    // 无会话（媒体键）：吃掉；按下态不该存在，顺手清干净。
     if (controls == null) {
         if (action == KeyEvent.ACTION_UP) seek.reset()
         return true
@@ -524,18 +509,6 @@ internal fun routeMediaSeekKey(
 private fun mediaSeekHint(direction: Int, steps: Int, stepMs: Long): String {
     val label = if (direction >= 0) "快进" else "快退"
     return "$label ${steps * stepMs / 1000}s"
-}
-
-/**
- * ←/→ 长按阶梯步长：单击 / 短按 10s，中按（≥0.6s）30s，长按（≥1.5s）60s。
- * 持续时长按 KeyEvent.eventTime 由调用方计时；重复事件由调用方节流
- * （间隔 ≥ [TvPlaybackActivity] 的 SEEK_REPEAT_MIN_GAP_MS），阶梯不会被
- * 高频重复淹掉。松开后下一次按下从 10s 重新起算。
- */
-internal fun seekStepMs(holdMs: Long): Long = when {
-    holdMs < 600 -> 10_000L
-    holdMs < 1_500 -> 30_000L
-    else -> 60_000L
 }
 
 /**

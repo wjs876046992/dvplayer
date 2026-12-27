@@ -9,8 +9,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -87,7 +87,18 @@ private val TabSelectedBg = Color(0xFFF2F3F5)
 private val TabSelectedInk = Color(0xFF14151A)
 
 /** 标签行下方内容区的种类（面板 / 选集抽屉 / 信息层）。 */
-private enum class TvSheetKind { NONE, INFO, EPISODES, PANEL }
+internal enum class TvSheetKind { NONE, INFO, EPISODES, PANEL }
+
+/**
+ * 控制层渲染的内容形态：可见时取实时 [current]；隐藏（退场动画期）时冻结隐藏前最后显示的
+ * [lastVisible]，绝不回退到更早的历史非空面板——否则从纯进度控制条（[TvSheetKind.NONE]）
+ * 按 BACK 时，退场帧会误切弹出形态、把标签行闪到屏幕上方。
+ */
+internal fun resolvePlaybackSheet(
+    chromeVisible: Boolean,
+    current: TvSheetKind,
+    lastVisible: TvSheetKind,
+): TvSheetKind = if (chromeVisible) current else lastVisible
 
 /**
  * TV 播放屏：整屏视频 + 顶部标题 + 控制层（飞牛播放器口径，2026-12 改）。
@@ -100,13 +111,14 @@ private enum class TvSheetKind { NONE, INFO, EPISODES, PANEL }
  *
  * 键位（[com.dvplayer.app.tv.routeTvKey] 分发，屏幕只管画）：
  * - 初始控制层隐藏；按上不唤出、任意键也不唤出；
- * - ↓ / MENU 唤出底部标签行（选集 / 原画 / 字幕 / 音轨 / 倍速 / 设置 / 信息），
- *   焦点落在标签上即自动展开对应内容（向下展开动画），不再需要 OK 确认；
+ * - 第一下 ↓ 只唤出底部进度控制条（进度 + 时长 + 标签行，不展开菜单，可 ←→ seek）；
+ *   第二下 ↓（或 MENU）把焦点送进标签行，焦点落在标签上自动展开对应内容（整体从
+ *   标签行下沿向下展开动画），不再需要 OK 确认；
  * - 标签行内 ←→ 移焦切标签、↓ / OK 进内容第一项（选集抽屉 = 当前剧集卡）；
  *   内容内 ↑ 逐项上移、首项再 ↑ 回标签行（多季抽屉剧集行 ↑ 先回季胶囊行）、OK 确认；
  *   信息标签聚焦即显示信息层；BACK 隐藏控制条；
- * - 非控制态：OK 播放/暂停（出错重试）、←/→ seek ±10s 长按阶梯加速（直播禁用）、
- *   物理媒体键照旧；暂停时屏幕中央显示大播放钮（点按 / OK 继续）；
+ * - 非控制态：OK 播放/暂停（出错重试）、←/→ 与快进/快退键同为按住累计、不按了
+ *   之后单次 seek（直播禁用）；暂停时屏幕中央显示大播放钮（点按 / OK 继续）；
  * - 播放中 4.5s 无操作自动隐藏控制层（焦点在标签行 / 面板 / 抽屉里也隐藏）。
  *
  * 准备阶段（[preparing]）：媒体库数据还没回来、会话未建立时界面就是本屏——
@@ -355,30 +367,26 @@ fun TvPlaybackScreen(
     // 控制层可见性：键路由翻（↓ / MENU 置真，BACK / 自动隐藏 / 出错置假）。
     val chromeVisible = ui.controlsVisible && error == null
 
-    // 标签内容区（面板 / 选集抽屉 / 信息）滑出动画：退场时 ui 状态已先清空，
-    // 记住最后一次的内容类型，让滑出动画期间内容不消失。
+    // 标签内容区（面板 / 选集抽屉 / 信息）收起动画：退场时 ui 状态已先清空，
+    // 记住隐藏前最后显示的形态，让退场动画期间形态与内容都不跳变。
     val sheetKind = when {
         ui.infoOpen -> TvSheetKind.INFO
         ui.panelOpen && ui.activeTab == TvPlaybackTab.EPISODES && ui.drawerOpen -> TvSheetKind.EPISODES
         ui.panelOpen -> TvSheetKind.PANEL
         else -> TvSheetKind.NONE
     }
-    var shownSheet by remember { mutableStateOf(TvSheetKind.NONE) }
+    // 只在控制层可见期间同步当前形态（含纯进度条的 NONE）；隐藏后冻结隐藏前的形态。
+    // 不能回退到「历史最后一次非空面板」：从纯进度控制条按 BACK 时若误切 popupMode，
+    // 退场帧会销毁底部控制条并把标签行闪到屏幕上方。
+    var lastVisibleSheet by remember { mutableStateOf(sheetKind) }
     androidx.compose.runtime.SideEffect {
-        if (sheetKind != TvSheetKind.NONE) shownSheet = sheetKind
+        if (chromeVisible) lastVisibleSheet = sheetKind
     }
-    // 渲染的内容类型：控制层隐藏时记住旧值（退场动画期间旧内容不消失）；控制层
-    // 可见但无内容展开（控制条形态 / 唤出后的过渡帧）时不用旧值——否则弹出形态
-    // 会拿上一次的内容闪一帧。
-    val renderedSheet = when {
-        sheetKind != TvSheetKind.NONE -> sheetKind
-        !chromeVisible -> shownSheet
-        else -> TvSheetKind.NONE
-    }
+    val effectiveSheet = resolvePlaybackSheet(chromeVisible, sheetKind, lastVisibleSheet)
     // 呈现形态：有内容展开（含退场动画期）→ 弹出形态：标签行固定顶部、内容向下
     // 展开、底部进度条让位；否则 → 控制条形态：底部锚定（标签行 + 进度条 + 提示行）。
     // 两形态互斥；切换时标签行节点随分支重建，焦点由下面的修复 effect 落回新节点。
-    val popupMode = renderedSheet != TvSheetKind.NONE
+    val popupMode = effectiveSheet != TvSheetKind.NONE
 
     // 焦点修复：控制条形态切到弹出形态时，原标签行节点随旧分支销毁、焦点系统
     // 跟着清空。等新标签行组合完成后把焦点落回当前标签。只在焦点本应留在标签行
@@ -501,9 +509,8 @@ fun TvPlaybackScreen(
         ) {
             Box(Modifier.fillMaxSize()) {
                 if (popupMode) {
-                    // 内容区滑入需要一帧「隐藏」起点：弹出形态首次组合时内容已可见
-                    // （AnimatedVisibility 首次组合不播 enter 动画），先藏一帧再翻
-                    // 可见，保住「内容从标签行往下展开」的动画。
+                    // 面板展开需要一帧「隐藏」起点：AnimatedVisibility 首次组合不播 enter
+                    // 动画，先藏一帧再翻可见，保住「面板从标签行下沿往下展开」的动画。
                     var contentShown by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) {
                         withFrameNanos { }
@@ -525,73 +532,81 @@ fun TvPlaybackScreen(
                         ) {
                             TvTabRow(ui = ui)
                         }
-                        // 内容区：向下展开；最高 = 标签行与提示条之外的剩余空间，
-                        // 满了在内容区内滚动（顶边不动，面板不越长越挡画面）。
+                        // 整块面板（内容 + 按键提示条）共用一个 PanelScrim 底衬、一起参与
+                        // expandVertically/shrinkVertically：背景与内容同步从标签行下沿向下展开/收起，
+                        // 避免外层占位不动、内层单独位移造成的中间空白与提示条分离。
                         AnimatedVisibility(
                             visible = contentShown && sheetKind != TvSheetKind.NONE,
-                            enter = slideInVertically(tween(220)) { -it } + fadeIn(tween(160)),
-                            exit = slideOutVertically(tween(180)) { -it } + fadeOut(tween(120)),
+                            enter = expandVertically(animationSpec = tween(220), expandFrom = Alignment.Top) +
+                                fadeIn(animationSpec = tween(160)),
+                            exit = shrinkVertically(animationSpec = tween(180), shrinkTowards = Alignment.Top) +
+                                fadeOut(animationSpec = tween(120)),
                             modifier = Modifier.weight(1f, fill = false),
                         ) {
-                            Box(
+                            Column(
                                 Modifier
                                     .fillMaxWidth()
                                     .background(PanelScrim),
                             ) {
-                                when (renderedSheet) {
-                                    TvSheetKind.INFO -> Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = TvSafeEdgePadding, vertical = 12.dp),
-                                    ) {
-                                        InfoPanel(title = title, state = state, spec = spec)
-                                    }
-                                    TvSheetKind.EPISODES -> TvEpisodeDrawer(
-                                        ui = ui,
-                                        seasons = seasons,
-                                        activeSeason = activeSeason,
-                                        episodes = episodes,
-                                        focusTick = ui.panelFocusTick,
-                                        focusContent = ui.panelContentFocused,
-                                        seasonRequesters = seasonRequesters,
-                                        onSeason = onSeasonSelect,
-                                        onPlayEpisode = onPlayEpisode,
-                                    )
-                                    TvSheetKind.PANEL -> Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = TvSafeEdgePadding, vertical = 12.dp),
-                                    ) {
-                                        TvControlPanel(
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f, fill = false),
+                                ) {
+                                    when (effectiveSheet) {
+                                        TvSheetKind.INFO -> Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = TvSafeEdgePadding, vertical = 12.dp),
+                                        ) {
+                                            InfoPanel(title = title, state = state, spec = spec)
+                                        }
+                                        TvSheetKind.EPISODES -> TvEpisodeDrawer(
                                             ui = ui,
-                                            state = state,
-                                            spec = spec,
-                                            settings = settings,
-                                            aspectMode = aspectMode,
-                                            subtitleNote = subtitleNote,
-                                            onSelectTrack = onSelectTrack,
-                                            onSelectDiscTitle = onSelectDiscTitle,
-                                            onSetSpeed = onSetSpeed,
-                                            onSetAspect = onSetAspect,
-                                            onToggleHdrPassthrough = onToggleHdrPassthrough,
-                                            onToggleAudioPassthrough = onToggleAudioPassthrough,
-                                            onToggleAutoNext = onToggleAutoNext,
-                                            onToggleDecodeMode = onToggleDecodeMode,
-                                            onSwitchKernel = onSwitchKernel,
+                                            seasons = seasons,
+                                            activeSeason = activeSeason,
+                                            episodes = episodes,
+                                            focusTick = ui.panelFocusTick,
+                                            focusContent = ui.panelContentFocused,
+                                            seasonRequesters = seasonRequesters,
+                                            onSeason = onSeasonSelect,
+                                            onPlayEpisode = onPlayEpisode,
                                         )
+                                        TvSheetKind.PANEL -> Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = TvSafeEdgePadding, vertical = 12.dp),
+                                        ) {
+                                            TvControlPanel(
+                                                ui = ui,
+                                                state = state,
+                                                spec = spec,
+                                                settings = settings,
+                                                aspectMode = aspectMode,
+                                                subtitleNote = subtitleNote,
+                                                onSelectTrack = onSelectTrack,
+                                                onSelectDiscTitle = onSelectDiscTitle,
+                                                onSetSpeed = onSetSpeed,
+                                                onSetAspect = onSetAspect,
+                                                onToggleHdrPassthrough = onToggleHdrPassthrough,
+                                                onToggleAudioPassthrough = onToggleAudioPassthrough,
+                                                onToggleAutoNext = onToggleAutoNext,
+                                                onToggleDecodeMode = onToggleDecodeMode,
+                                                onSwitchKernel = onSwitchKernel,
+                                            )
+                                        }
+                                        TvSheetKind.NONE -> Unit
                                     }
-                                    TvSheetKind.NONE -> Unit
+                                }
+                                // 按键提示条：与内容包在同一块 PanelScrim 和同一展开/收起动画里
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = TvSafeEdgePadding, vertical = 6.dp),
+                                ) {
+                                    TvKeyHintText(ui = ui, seasons = seasons)
                                 }
                             }
-                        }
-                        // 按键提示条：与内容区同一玻璃底，提示不裸浮在画面上。
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .background(PanelScrim)
-                                .padding(horizontal = TvSafeEdgePadding, vertical = 6.dp),
-                        ) {
-                            TvKeyHintText(ui = ui, seasons = seasons)
                         }
                     }
                 } else {

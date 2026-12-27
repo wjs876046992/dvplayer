@@ -35,6 +35,52 @@ class TvMotionTest {
     // ------------------------------------------------------------ 口径常量
 
     @Test
+    fun `纯进度控制条按 BACK 退场保持底部控制条形态不回退历史面板`() {
+        // lastVisible 在可见期同步的是实时 sheetKind：纯进度条可见时它已被同步为 NONE。
+        // 因此 BACK 隐藏后（current 已清 NONE、chromeVisible=false）应取到 lastVisible=NONE，
+        // 保持底部控制条淡出（popupMode=false），不会像旧 shownSheet（只记非 NONE 的 PANEL）那样误切弹出形态。
+        assertEquals(
+            TvSheetKind.NONE,
+            resolvePlaybackSheet(
+                chromeVisible = false,
+                current = TvSheetKind.NONE,
+                lastVisible = TvSheetKind.NONE,
+            ),
+        )
+        // 可见期 lastVisible 同步 None 的分支也直接覆盖：chromeVisible=true 时结果与 lastVisible 无关。
+        assertEquals(
+            TvSheetKind.NONE,
+            resolvePlaybackSheet(
+                chromeVisible = true,
+                current = TvSheetKind.NONE,
+                lastVisible = TvSheetKind.PANEL,
+            ),
+        )
+    }
+
+    @Test
+    fun `菜单展开时 BACK 退场保持最后展开的面板内容`() {
+        for (kind in listOf(TvSheetKind.PANEL, TvSheetKind.EPISODES, TvSheetKind.INFO)) {
+            assertEquals(
+                kind,
+                resolvePlaybackSheet(chromeVisible = false, current = TvSheetKind.NONE, lastVisible = kind),
+            )
+        }
+    }
+
+    @Test
+    fun `控制层可见时一律取实时形态不拿历史面板`() {
+        assertEquals(
+            TvSheetKind.NONE,
+            resolvePlaybackSheet(chromeVisible = true, current = TvSheetKind.NONE, lastVisible = TvSheetKind.PANEL),
+        )
+        assertEquals(
+            TvSheetKind.PANEL,
+            resolvePlaybackSheet(chromeVisible = true, current = TvSheetKind.PANEL, lastVisible = TvSheetKind.NONE),
+        )
+    }
+
+    @Test
     fun `换页时长落在 150-250 毫秒口径内`() {
         assertTrue(
             "换页时长 ${TvMotion.PAGE_DURATION_MS}ms 应在 150-250ms 内",

@@ -16,7 +16,7 @@ import org.junit.Test
  * 标签行聚焦时 OK 与 ↓ 同向进内容第一项（内容在标签行下方展开）、
  * ↓ / MENU 唤出底部标签行、↑ 不唤出，标签聚焦即展开内容后再按 ↓ 进内容
  * 第一项、内容区 ↑ 逐项上移、首项再回标签行（多季抽屉剧集行先回季胶囊行）、
- * BACK 由 Activity 处理、←→ seek ±10s 与长按阶梯加速、物理媒体键
+ * BACK 由 Activity 处理、←→ 与快进/快退媒体键共用按住累计与窗口合并 seek、物理媒体键
  * （播放暂停 / 停止 / 上下集）、会话缺失时的让位、非 ACTION_DOWN 放行。
  * 快进 / 快退媒体键的「所有 UP 进合并窗口、期满单次合并提交」单独钉在
  * [routeMediaSeekKey] + [TvSeekAccumulator]（单击 UP 不即提交窗口期满提交 /
@@ -191,8 +191,17 @@ class TvKeyRoutingTest {
     }
 
     @Test
-    fun `第一下 DOWN 把焦点送进控制条`() {
+    fun `第一下 DOWN 只唤出进度控制条第二下才送焦点展开菜单`() {
         val ui = TvPlaybackUi()
+        // 第一下 ↓：只弹底部进度控制条，不送焦点、不展开菜单
+        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_DOWN, ui, FakeControls()))
+        assertTrue(ui.controlsVisible)
+        assertFalse(ui.focusBarRequested)
+        assertFalse(ui.panelOpen)
+        assertFalse(ui.drawerOpen)
+        assertFalse(ui.barFocused)
+
+        // 第二下 ↓：送焦点进标签行（由屏幕层 focusTag 展开菜单）
         assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_DOWN, ui, FakeControls()))
         assertTrue(ui.focusBarRequested)
         assertTrue(ui.controlsVisible)
@@ -482,51 +491,101 @@ class TvKeyRoutingTest {
         assertFalse(ui.focusBarRequested)
     }
 
-    // ------------------------------------------------------------ ←→ 键
+    // ------------------------------------------------------------ ←→ 键（与快进/快退媒体键同一累计状态机）
+
+    private fun routeDpadSeek(
+        action: Int,
+        keyCode: Int,
+        ui: TvPlaybackUi,
+        controls: TvPlaybackControls?,
+        seek: TvSeekAccumulator,
+        nowMs: Long,
+        repeatCount: Int = 0,
+        focusProbe: (() -> Boolean)? = null,
+    ) = routeMediaSeekKey(action, keyCode, repeatCount, ui, controls, seek, nowMs, focusProbe)
 
     @Test
-    fun `右键快进 10 秒`() {
+    fun `右键按下只累计预览不立即 seek 松开后窗口期满才单次跳转`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 65_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls))
-        assertEquals(listOf("seekTo:75000"), controls.calls)
+        val seek = TvSeekAccumulator(10_000L, 500L)
+        assertTrue(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, 0))
         assertEquals("快进 10s", ui.seekHint)
+        assertTrue("按下时不应立即触发 seek（避免立即缓冲）", controls.calls.isEmpty())
         assertFalse(ui.controlsVisible)
+
+        assertTrue(routeDpadSeek(up, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, 80))
+        assertTrue(controls.calls.isEmpty())
+        // 窗口 80+500=580ms 期满前不提交，期满返回单次目标 75s
+        assertNull(seek.commitIfExpired(579))
+        val target = seek.commitIfExpired(580)
+        assertEquals(75_000L, target)
+        controls.seekTo(target!!)
+        assertEquals(listOf("seekTo:75000"), controls.calls)
     }
 
     @Test
-    fun `左右键同档连按也刷新 seek 提示计时`() {
-        // 提示自清以 seekHintTick 为键：同档连按出同文案「快进 10s」，
-        // 也要自增 tick 重新计时，连按期间提示持续在屏。
+    fun `方向键连续点按合并成停下后单次 seek 且刷新提示 tick`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 65_000)
-        routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls)
-        assertEquals("快进 10s", ui.seekHint)
-        assertEquals(1, ui.seekHintTick)
-        routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls)
-        assertEquals("快进 10s", ui.seekHint)
-        assertEquals(2, ui.seekHintTick)
+        val seek = TvSeekAccumulator(10_000L, 500L)
+        // 4 次快速连点（每次按 80ms、松开后再隔 100ms 按下一次，远小于 500ms 窗口）
+        var now = 0L
+        var lastUpMs = 0L
+        repeat(4) { i ->
+            val tickBefore = ui.seekHintTick
+            assertTrue(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, now))
+            assertEquals("快进 ${(i + 1) * 10}s", ui.seekHint)
+            assertEquals(tickBefore + 1, ui.seekHintTick)
+            now += 80
+            assertTrue(routeDpadSeek(up, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, now))
+            lastUpMs = now
+            now += 100
+        }
+        // 连按全程一次都没 seek；最后一次松开后 500ms 窗口期满才提交单次目标
+        assertTrue(controls.calls.isEmpty())
+        assertNull(seek.commitIfExpired(lastUpMs + 499))
+        assertEquals(105_000L, seek.commitIfExpired(lastUpMs + 500))
     }
 
     @Test
-    fun `左键快退 10 秒`() {
+    fun `方向键长按重复累计不按了才单次跳`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 65_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls))
-        assertEquals(listOf("seekTo:55000"), controls.calls)
-        assertEquals("快退 10s", ui.seekHint)
+        val seek = TvSeekAccumulator(10_000L, 500L)
+        routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, 0, repeatCount = 0)
+        routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, 60, repeatCount = 1)
+        routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, 120, repeatCount = 2)
+        assertEquals(3, seek.steps)
+        assertEquals("快进 30s", ui.seekHint)
+        assertTrue(controls.calls.isEmpty())
+        routeDpadSeek(up, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, 180)
+        assertEquals(95_000L, seek.commitIfExpired(680))
+        assertTrue(controls.calls.isEmpty()) // 纯状态机不碰会话，由 Activity 窗口回调执行
     }
 
     @Test
-    fun `暂停自动显示控制条时第一下左键直接快退不弹菜单`() {
-        // 暂停时壳层只置 controlsVisible=true（焦点未进标签行），第一下 ← 不应补送焦点展开「原画」面板。
+    fun `左键快退累计不低于零`() {
+        val ui = TvPlaybackUi()
+        val controls = FakeControls(positionMs = 15_000)
+        val seek = TvSeekAccumulator(10_000L, 500L)
+        routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls, seek, 0)
+        routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls, seek, 50, repeatCount = 1)
+        assertEquals("快退 20s", ui.seekHint)
+        assertEquals(0L, seek.targetMs)
+        assertTrue(controls.calls.isEmpty())
+        routeDpadSeek(up, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls, seek, 100)
+        assertEquals(0L, seek.commitIfExpired(600))
+    }
+
+    @Test
+    fun `纯进度控制条左右键累计 seek 不弹菜单也不送焦点`() {
         val ui = TvPlaybackUi().apply { controlsVisible = true }
         val controls = FakeControls(positionMs = 65_000)
-        assertTrue(
-            routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls, paused = true),
-        )
-        assertEquals(listOf("seekTo:55000"), controls.calls)
+        val seek = TvSeekAccumulator(10_000L, 500L)
+        assertTrue(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls, seek, 0))
         assertEquals("快退 10s", ui.seekHint)
+        assertTrue(controls.calls.isEmpty())
         assertFalse(ui.focusBarRequested)
         assertFalse(ui.panelOpen)
         assertFalse(ui.barFocused)
@@ -534,115 +593,28 @@ class TvKeyRoutingTest {
     }
 
     @Test
-    fun `暂停自动显示控制条时右键直接快进且长按阶梯生效`() {
-        val ui = TvPlaybackUi().apply { controlsVisible = true }
-        val controls = FakeControls(positionMs = 65_000)
-        assertTrue(
-            routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, holdMs = 700, paused = true),
-        )
-        assertEquals(listOf("seekTo:95000"), controls.calls)
-        assertEquals("快进 30s", ui.seekHint)
-        assertFalse(ui.focusBarRequested)
-        assertTrue(ui.controlsVisible)
-    }
-
-    @Test
-    fun `暂停下用户主动打开菜单后左右键仍交给菜单移焦`() {
+    fun `左右键在菜单焦点抽屉面板或焦点请求途中不 seek`() {
+        val seek = TvSeekAccumulator(10_000L, 500L)
         val barUi = TvPlaybackUi().apply { controlsVisible = true; barFocused = true }
         val barControls = FakeControls(positionMs = 65_000)
-        assertFalse(
-            routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, barUi, barControls, paused = true),
-        )
+        assertFalse(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_LEFT, barUi, barControls, seek, 0))
+        assertFalse(seek.pressing)
         assertTrue(barControls.calls.isEmpty())
 
         val panelUi = TvPlaybackUi().apply { controlsVisible = true; panelOpen = true }
         val panelControls = FakeControls(positionMs = 65_000)
-        assertFalse(
-            routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, panelUi, panelControls, paused = true),
-        )
+        assertFalse(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, panelUi, panelControls, seek, 0))
+        assertFalse(seek.pressing)
         assertTrue(panelControls.calls.isEmpty())
-    }
 
-    @Test
-    fun `非暂停态控制条可见无焦点仍补送标签行焦点不 seek`() {
-        val ui = TvPlaybackUi().apply { controlsVisible = true }
-        val controls = FakeControls(positionMs = 65_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls))
-        assertTrue(ui.focusBarRequested)
-        assertTrue(controls.calls.isEmpty())
-    }
-
-    @Test
-    fun `快退不低于零`() {
-        val ui = TvPlaybackUi()
-        val controls = FakeControls(positionMs = 5_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls))
-        assertEquals(listOf("seekTo:0"), controls.calls)
-    }
-
-    @Test
-    fun `长按阶梯加速 10s-30s-60s`() {
-        // 单击 10s；≥0.6s 中按 30s；≥1.5s 长按 60s。HUD 提示跟步长走。
-        val short = TvPlaybackUi()
-        val shortControls = FakeControls(positionMs = 100_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, short, shortControls, holdMs = 599))
-        assertEquals(listOf("seekTo:110000"), shortControls.calls)
-        assertEquals("快进 10s", short.seekHint)
-
-        val mid = TvPlaybackUi()
-        val midControls = FakeControls(positionMs = 100_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, mid, midControls, holdMs = 600))
-        assertEquals(listOf("seekTo:130000"), midControls.calls)
-        assertEquals("快进 30s", mid.seekHint)
-
-        val long = TvPlaybackUi()
-        val longControls = FakeControls(positionMs = 100_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, long, longControls, holdMs = 1_500))
-        assertEquals(listOf("seekTo:160000"), longControls.calls)
-        assertEquals("快进 60s", long.seekHint)
-
-        // 左键同阶梯（快退方向）。
-        val back = TvPlaybackUi()
-        val backControls = FakeControls(positionMs = 100_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, back, backControls, holdMs = 1_500))
-        assertEquals(listOf("seekTo:40000"), backControls.calls)
-        assertEquals("快退 60s", back.seekHint)
-    }
-
-    @Test
-    fun `节流窗内的长按重复消费不 seek`() {
-        // seekAllowed=false：键吃掉（不进默认链），但不 seek、不出提示。
-        val ui = TvPlaybackUi()
-        val controls = FakeControls(positionMs = 100_000)
-        assertTrue(
-            routeTvKey(
-                down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls,
-                holdMs = 800, seekAllowed = false,
-            ),
-        )
-        assertTrue(controls.calls.isEmpty())
-        assertNull(ui.seekHint)
-    }
-
-    @Test
-    fun `阶梯步长纯函数三档`() {
-        assertEquals(10_000L, seekStepMs(0))
-        assertEquals(10_000L, seekStepMs(599))
-        assertEquals(30_000L, seekStepMs(600))
-        assertEquals(30_000L, seekStepMs(1_499))
-        assertEquals(60_000L, seekStepMs(1_500))
-        assertEquals(60_000L, seekStepMs(10_000))
-    }
-
-    @Test
-    fun `左右键在抽屉面板条焦点或会话缺失时放行`() {
-        val drawerUi = TvPlaybackUi().apply { drawerOpen = true }
-        assertFalse(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, drawerUi, FakeControls()))
-        val panelUi = TvPlaybackUi().apply { panelOpen = true }
-        assertFalse(routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, panelUi, FakeControls()))
-        val barUi = TvPlaybackUi().apply { barFocused = true }
-        assertFalse(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, barUi, FakeControls()))
-        assertFalse(routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, TvPlaybackUi(), null))
+        // 焦点请求途中：消费掉但既不累计也不 seek，等焦点落标签行
+        val inflight = TvPlaybackUi().apply { controlsVisible = true; focusBarRequested = true }
+        assertTrue(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_LEFT, inflight, barControls, seek, 0))
+        assertFalse(seek.pressing)
+        assertTrue(barControls.calls.isEmpty())
+        // 抽屉 / 会话缺失放行
+        assertFalse(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_LEFT, TvPlaybackUi().apply { drawerOpen = true }, FakeControls(), seek, 0))
+        assertFalse(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, TvPlaybackUi(), null, seek, 0))
     }
 
     // ------------------------------------------------------------ 物理媒体键
@@ -1084,7 +1056,7 @@ class TvKeyRoutingTest {
         val ui = TvPlaybackUi()
         routeTvKey(down, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, ui, FakeControls())
         routeTvKey(down, KeyEvent.KEYCODE_DPAD_CENTER, ui, FakeControls())
-        routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, FakeControls(positionMs = 1_000))
+        routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, FakeControls(positionMs = 1_000), TvSeekAccumulator(10_000L, 500L), 0)
         routeTvKey(down, KeyEvent.KEYCODE_DPAD_UP, ui, FakeControls())
         routeTvKey(down, KeyEvent.KEYCODE_VOLUME_UP, ui, FakeControls())
         routeTvKey(down, KeyEvent.KEYCODE_INFO, ui, FakeControls())
@@ -1097,11 +1069,13 @@ class TvKeyRoutingTest {
 
     @Test
     fun `直播下左右键吃掉不 seek`() {
-        // 直播无时长语义：←→ 消费掉但不动会话、不出提示。
+        // 直播无时长语义：←→ 消费掉但不累计、不动会话、不出提示。
         val ui = TvPlaybackUi().apply { live = true }
         val controls = FakeControls(positionMs = 65_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls))
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls))
+        val seek = TvSeekAccumulator(10_000L, 500L)
+        assertTrue(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, 0))
+        assertTrue(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_LEFT, ui, controls, seek, 10))
+        assertFalse(seek.pressing)
         assertTrue(controls.calls.isEmpty())
         assertNull(ui.seekHint)
     }
@@ -1112,9 +1086,9 @@ class TvKeyRoutingTest {
             live = true
             barFocused = true
         }
-        assertFalse(routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, liveUi, FakeControls()))
+        assertFalse(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, liveUi, FakeControls(), TvSeekAccumulator(10_000L, 500L), 0))
         val nullControls = TvPlaybackUi().apply { live = true }
-        assertFalse(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, nullControls, null))
+        assertFalse(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_LEFT, nullControls, null, TvSeekAccumulator(10_000L, 500L), 0))
     }
 
     @Test
@@ -1160,12 +1134,15 @@ class TvKeyRoutingTest {
     }
 
     @Test
-    fun `直播下 DOWN 送焦点进控制条且再按进面板但不进选集抽屉`() {
-        // 直播无选集（episodesAvailable 恒 false）：再按 ↓ 进面板，第一个标签页是「原画」。
+    fun `直播下两次 DOWN 后标签行聚焦再按进面板但不进选集抽屉`() {
+        // 直播无选集（episodesAvailable 恒 false）：两次 ↓ 后焦点送标签行落「原画」，再按 ↓ 进面板内容。
         val ui = TvPlaybackUi().apply { live = true }
+        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_DOWN, ui, FakeControls()))
+        assertFalse(ui.focusBarRequested)
         assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_DOWN, ui, FakeControls()))
         assertTrue(ui.focusBarRequested)
         assertFalse(ui.drawerOpen)
+        ui.focusBarRequested = false
         ui.barFocused = true
         assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_DOWN, ui, FakeControls()))
         assertTrue(ui.panelOpen)
@@ -1206,14 +1183,15 @@ class TvKeyRoutingTest {
     @Test
     fun `报告序列 DOWN DOWN BACK 再按 DOWN 无死状态`() {
         val ui = TvPlaybackUi().apply { episodesAvailable = true }
-        // ↓ #1：唤出控制条并请求焦点进标签行（路由结果）。
+        // ↓ #1：唤出进度控制条（未进标签行）；↓ #2：送焦点进标签行并展开选集抽屉。
         assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_DOWN, ui, FakeControls()))
         assertTrue(ui.controlsVisible)
-        // 焦点落「选集」标签（等价焦点回调 focusTag）：抽屉自动展开。
+        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_DOWN, ui, FakeControls()))
+        assertTrue(ui.focusBarRequested)
         ui.focusBarRequested = false
         ui.focusTag(TvPlaybackTab.EPISODES)
         assertTrue(ui.drawerOpen)
-        // ↓ #2：焦点从标签行进剧集内容。
+        // ↓ #3：焦点从标签行进剧集内容。
         assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_DOWN, ui, FakeControls()))
         assertTrue(ui.panelContentFocused)
         assertTrue(ui.drawerOpen)
@@ -1228,9 +1206,9 @@ class TvKeyRoutingTest {
             down, KeyEvent.KEYCODE_DPAD_DOWN, ui, FakeControls(),
             focusProbe = { false },
         )
-        assertTrue("隐藏态 ↓ 必须消费唤出控制条", consumed)
+        assertTrue("隐藏态 ↓ 必须消费唤出进度控制条", consumed)
         assertTrue(ui.controlsVisible)
-        assertTrue(ui.focusBarRequested)
+        assertFalse(ui.focusBarRequested)
     }
 
     /**
@@ -1263,7 +1241,7 @@ class TvKeyRoutingTest {
             ),
         )
         assertTrue(ui.controlsVisible)
-        assertTrue(ui.focusBarRequested)
+        assertFalse(ui.focusBarRequested)
     }
 
     /**
@@ -1285,9 +1263,9 @@ class TvKeyRoutingTest {
             down, KeyEvent.KEYCODE_DPAD_DOWN, ui, controls,
             focusProbe = { false },
         )
-        assertTrue("守卫触发后 ↓ 消费并唤出", consumed)
+        assertTrue("守卫触发后 ↓ 消费并唤出进度控制条", consumed)
         assertTrue(ui.controlsVisible)
-        assertTrue(ui.focusBarRequested)
+        assertFalse(ui.focusBarRequested)
         assertFalse("残留抽屉标志应清掉", ui.drawerOpen)
         assertFalse("残留面板标志应清掉", ui.panelOpen)
         assertFalse(ui.panelContentFocused)
@@ -1333,16 +1311,18 @@ class TvKeyRoutingTest {
         assertEquals(listOf("togglePause"), controls.calls)
         assertFalse("残留标志应清掉", okUi.drawerOpen)
 
-        // ←→：残留标签行焦点 + 探针 false → seek。
+        // ←→：残留标签行焦点 + 探针 false → 累计 seek（松开进窗口后得到 60s 目标）。
         val seekUi = TvPlaybackUi().apply { barFocused = true }
         val seekControls = FakeControls(positionMs = 50_000)
+        val seek = TvSeekAccumulator(10_000L, 500L)
         assertTrue(
-            routeTvKey(
-                down, KeyEvent.KEYCODE_DPAD_RIGHT, seekUi, seekControls,
+            routeDpadSeek(
+                down, KeyEvent.KEYCODE_DPAD_RIGHT, seekUi, seekControls, seek, 0,
                 focusProbe = { false },
             ),
         )
-        assertEquals(listOf("seekTo:60000"), seekControls.calls)
+        assertTrue(seekControls.calls.isEmpty())
+        assertEquals(60_000L, seek.targetMs)
         assertFalse(seekUi.barFocused)
 
         // 探针 true / 无探针：照常透传（旧口径不变）。
@@ -1353,7 +1333,7 @@ class TvKeyRoutingTest {
                 focusProbe = { true },
             ),
         )
-        assertFalse(routeTvKey(down, KeyEvent.KEYCODE_DPAD_LEFT, passUi, FakeControls()))
+        assertFalse(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_LEFT, passUi, FakeControls(), seek, 10))
     }
 
     /**
@@ -1442,13 +1422,16 @@ class TvKeyRoutingTest {
     }
 
     @Test
-    fun `菜单隐藏时方向键照常 seek 不转发`() {
+    fun `菜单隐藏时方向键照常累计 seek 不转发 discNav`() {
         val ui = TvPlaybackUi()
         val controls = FakeControls(positionMs = 60_000)
-        assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls))
-        assertEquals(listOf("seekTo:70000"), controls.calls)
+        val seek = TvSeekAccumulator(10_000L, 500L)
+        assertTrue(routeDpadSeek(down, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, 0))
+        assertTrue(controls.calls.isEmpty())
+        routeDpadSeek(up, KeyEvent.KEYCODE_DPAD_RIGHT, ui, controls, seek, 50)
+        assertEquals(70_000L, seek.commitIfExpired(550))
         assertTrue(routeTvKey(down, KeyEvent.KEYCODE_DPAD_CENTER, ui, controls))
-        assertEquals(listOf("seekTo:70000", "togglePause"), controls.calls)
+        assertEquals(listOf("togglePause"), controls.calls)
     }
 
     @Test

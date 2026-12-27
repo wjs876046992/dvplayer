@@ -927,6 +927,23 @@ class TvPlaybackScreenUiTest : TvScreenTestBase() {
     }
 
     @Test
+    fun `纯进度控制条不展开菜单且播放中 4_5s 自动隐藏`() {
+        val ui = visibleUi()
+        render(ui = ui)
+        settle()
+        advanceFrames()
+        // 第一下 ↓ 对应状态：底部标签行在控制条里，但不展开任何菜单面板
+        compose.onNodeWithText("原画").assertExists()
+        compose.onNodeWithText("画面比例").assertDoesNotExist()
+        assertFalse(ui.panelOpen)
+        assertFalse(ui.focusBarRequested)
+        // 播放中 4.5s 无操作自动隐藏
+        compose.mainClock.advanceTimeBy(4_600)
+        advanceFrames()
+        assertFalse(ui.controlsVisible)
+    }
+
+    @Test
     fun `暂停自动显示控制条并保持进度可见 恢复后恢复自动隐藏`() {
         val ui = TvPlaybackUi()
         val pausedHolder = mutableStateOf(TvPlaybackState(positionMs = 90_000, durationMs = 2_700_000, started = true, paused = false))
