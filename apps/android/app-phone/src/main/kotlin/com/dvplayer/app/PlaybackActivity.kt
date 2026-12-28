@@ -65,6 +65,7 @@ import com.dvplayer.player.PlaybackMemory
 import com.dvplayer.player.TrackKind
 import com.dvplayer.data.AppearancePrefs
 import com.dvplayer.data.DvRepoHolder
+import com.dvplayer.data.NextEpisodePrefetch
 import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.childrenAll
 import com.dvplayer.ui.phone.data.SubtitleStylePrefs
@@ -412,6 +413,8 @@ class PlaybackActivity : ComponentActivity() {
         // 都保证内核被释放，不会留下后台音频。
         if (isFinishing) {
             PlaybackHolder.close()
+            // 真正退出播放页：预取的地址和服务器会话不再留着（同桌面端关窗）。
+            NextEpisodePrefetch.clear()
         }
         // 亮度还原成跟随系统，即进入播放页之前的亮度。会话亮度缓存不清：
         // 本进程内再进播放页仍沿用用户调整过的值（见 PlaybackBrightnessCache）。
@@ -1029,6 +1032,35 @@ class PlaybackActivity : ComponentActivity() {
             model.nextItemId?.let(onPlayEpisode)
         }
 
+        // 预加载下一集（设置 → 播放 →「预加载下一集」，同桌面端）：本集快播完
+        // 时后台把下一集的地址取好并预热连接；切集时 load() 直接吃缓存，省掉
+        // 一次取地址的往返。开关播放页进入时读一次（同自动连播）；网盘直链
+        // 只在用户明确点播放时解析，这里不代取。
+        val prefetchEnabled = remember { PlaybackPrefs(context).prefetchNextEpisode }
+        val prefetchScope = rememberCoroutineScope()
+        LaunchedEffect(playback.positionMs, playback.ended) {
+            val target = NextEpisodePrefetch.nextToPrefetch(
+                enabled = prefetchEnabled,
+                ended = playback.ended,
+                disc = play.disc,
+                positionMs = playback.positionMs,
+                durationMs = playback.durationMs,
+                // 片尾标记关闭时全部不生效（同标记本身的语义），剩余时长按整片算。
+                outroStartMs = marker.outroStartMs.takeIf { marker.enabled },
+                nextItemId = model.nextItemId,
+            ) ?: return@LaunchedEffect
+            val hub = mediaHub ?: return@LaunchedEffect
+            if (!NextEpisodePrefetch.canStart(target)) return@LaunchedEffect
+            val isCloud = NextEpisodePrefetch.isCloudItemId(
+                target, DvRepoHolder.repo?.configs.orEmpty(),
+            )
+            // 预取跑在独立 scope：位置每次变化都会重启上面的 effect，不能让
+            // 在途的预取跟着被取消；同一集只跑一份由预取服务自己保证。
+            prefetchScope.launch {
+                NextEpisodePrefetch.prefetch(target, isCloud, resolve = { hub.playSource(target) })
+            }
+        }
+
         // 片头片尾：按剧记在本地 json 里（同一部剧所有集通用，电影用条目 id）。
         // 标记改了要立刻反映到菜单和浮层，所以放 State。
         fun saveMarker(next: SkipMarker) {
@@ -1453,7 +1485,15 @@ class PlaybackActivity : ComponentActivity() {
                     it.isNotBlank() && itemId == intent.getStringExtra("item")
                 }
                 val playDeferred = async {
-                    timed { media.playSource(itemId) }
+                    // 下一集可能已经预取过：直接用缓存，省掉一次取地址的往返
+                    // （同桌面端）。取走即删；没命中就照常解析。
+                    val cached = NextEpisodePrefetch.take(itemId)
+                    if (cached != null) {
+                        android.util.Log.i(TAG, "[Prefetch] 用缓存 $itemId")
+                        Timed(cached, 0)
+                    } else {
+                        timed { media.playSource(itemId) }
+                    }
                 }
                 val detailDeferred = async {
                     timed { runCatching { media.detail(itemId) }.getOrNull() }

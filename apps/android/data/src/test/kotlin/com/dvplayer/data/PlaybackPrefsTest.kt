@@ -38,6 +38,19 @@ class PlaybackPrefsTest {
         assertEquals(PlaybackPrefs.DEFAULT_AUDIO_PASSTHROUGH, prefs.audioPassthrough)
         assertEquals(true, prefs.hdrPassthrough)
         assertEquals(true, prefs.audioPassthrough)
+        // 预加载下一集默认开（和桌面端一致）。
+        assertEquals(PlaybackPrefs.DEFAULT_PREFETCH_NEXT_EPISODE, prefs.prefetchNextEpisode)
+        assertEquals(true, prefs.prefetchNextEpisode)
+    }
+
+    @Test
+    fun `prefetch next episode toggle round-trips`() {
+        PlaybackPrefs(context).choosePrefetchNextEpisode(false)
+        val reloaded = PlaybackPrefs(context)
+        assertEquals(false, reloaded.prefetchNextEpisode)
+        reloaded.choosePrefetchNextEpisode(true)
+        val again = PlaybackPrefs(context)
+        assertEquals(true, again.prefetchNextEpisode)
     }
 
     @Test

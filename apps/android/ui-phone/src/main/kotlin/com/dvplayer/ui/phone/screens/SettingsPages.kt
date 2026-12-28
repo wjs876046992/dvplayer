@@ -202,6 +202,10 @@ internal fun SettingsPlaybackPage(
                 SettingRow(DvGlyph.Play, "播完自动下一集", null) {
                     DvToggle(playback.autoNext) { playback.chooseAutoNext(it) }
                 }
+                SettingDivider()
+                SettingRow(DvGlyph.Restart, "预加载下一集", null) {
+                    DvToggle(playback.prefetchNextEpisode) { playback.choosePrefetchNextEpisode(it) }
+                }
             }
         }
     }

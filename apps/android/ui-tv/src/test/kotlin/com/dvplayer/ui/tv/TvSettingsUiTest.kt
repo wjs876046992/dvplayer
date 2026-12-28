@@ -126,7 +126,7 @@ class TvSettingsUiTest : TvScreenTestBase() {
 
     /**
      * 可点且无文本语义的节点：媒体源区块「跨源搜索聚合」尾随开关 +
-     * 播放区块四枚开关 + 外观区块主题色色块（组合序即此序）。
+     * 播放区块五枚开关 + 外观区块主题色色块（组合序即此序）。
      * 色块 / 开关没有任何文本锚点，只能按序定位。
      */
     private val bareClickables = SemanticsMatcher("clickable without text") { node ->
@@ -301,8 +301,9 @@ class TvSettingsUiTest : TvScreenTestBase() {
     fun `switch controls flip the playback prefs`() {
         renderSettings()
         // 组合序：无文本可点节点先是媒体源区块「跨源搜索聚合」尾随开关，
-        // 再是播放区块四枚开关（HDR10+ / HDR 直出 / 音频直通 / 自动下一集）。
-        // 页面较长，顶部开关可能滚出视口：不先滚到底，逐个从顶部滚进视口再点。
+        // 再是播放区块五枚开关（HDR10+ / HDR 直出 / 音频直通 / 自动下一集 /
+        // 预加载下一集）。页面较长，顶部开关可能滚出视口：不先滚到底，
+        // 逐个从顶部滚进视口再点。
         val hdrBefore = playback.hdr10PlusToMedia3
         scrollSettingsIntoView("HDR10+ 切 Media3")
         compose.onAllNodes(bareClickables)[1].performClick()
@@ -323,6 +324,11 @@ class TvSettingsUiTest : TvScreenTestBase() {
         compose.onAllNodes(bareClickables)[4].performClick()
         settle()
         assertEquals("自动下一集开关应翻转", !autoBefore, playback.autoNext)
+        val prefetchBefore = playback.prefetchNextEpisode
+        scrollSettingsIntoView("预加载下一集")
+        compose.onAllNodes(bareClickables)[5].performClick()
+        settle()
+        assertEquals("预加载下一集开关应翻转", !prefetchBefore, playback.prefetchNextEpisode)
     }
 
     // ------------------------------------------------------------ 输入 / 键盘
@@ -375,9 +381,9 @@ class TvSettingsUiTest : TvScreenTestBase() {
     fun `swatch click picks the preset`() {
         renderSettings()
         scrollSettingsToBottom()
-        // 缺省未设置：行值是蓝。跨源开关 + 四枚播放开关之后的第一枚色块是琥珀。
+        // 缺省未设置：行值是蓝。跨源开关 + 五枚播放开关之后的第一枚色块是琥珀。
         compose.onNodeWithText("蓝").assertExists()
-        compose.onAllNodes(bareClickables)[5].performClick()
+        compose.onAllNodes(bareClickables)[6].performClick()
         settle()
         assertEquals(DvAccentPreset.Amber, appearance.preset)
         compose.onNodeWithText("琥珀").assertExists()

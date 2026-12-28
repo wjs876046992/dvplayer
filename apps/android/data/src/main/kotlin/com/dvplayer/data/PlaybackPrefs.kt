@@ -14,6 +14,8 @@ import androidx.compose.runtime.setValue
  * - 「缓存时长」：预读按分钟约束的档位（2 / 5 / 10 / 30 分钟、无限制）。
  *   实际预算 = min(MB 硬上限, 估算码率 × 分钟数)，见 [com.dvplayer.player.CacheBudget]。
  * - 「播完自动下一集」：播放页在内核报 `ended` 后自动切到选集里的下一集。
+ * - 「预加载下一集」：本集快播完时提前解析下一集播放地址并预热连接，切集
+ *   更顺（见 [NextEpisodePrefetch]），默认开（和桌面端一致）。
  * - 「HDR10+ 切 Media3」：关掉后路由即使探测到 ST2094-40 也留在 mpv。
  * - 「HDR 直出」：关掉后 HDR10 / HLG / DV 一律 SDR tone mapping（默认开：
  *   显示端支持对应 HDR 类型就直出，不支持自动降 SDR）。
@@ -21,7 +23,7 @@ import androidx.compose.runtime.setValue
  *   `audio-spdif`；设备不支持时自动回落解码），默认开。
  *
  * 改动在下一次新建播放会话时生效（播放中进不了设置页，所以不用热切换），
- * 只有自动下一集是播放页进入时读一次。
+ * 只有自动下一集 / 预加载下一集是播放页进入时读一次。
  */
 class PlaybackPrefs(context: Context) {
 
@@ -30,6 +32,7 @@ class PlaybackPrefs(context: Context) {
         private const val KEY_BUFFER_MB = "buffer_size_mb"
         private const val KEY_CACHE_MINUTES = "cache_minutes"
         private const val KEY_AUTO_NEXT = "auto_next"
+        private const val KEY_PREFETCH_NEXT_EPISODE = "prefetch_next_episode"
         private const val KEY_HDR10_PLUS_TO_MEDIA3 = "hdr10plus_to_media3"
         private const val KEY_HDR_PASSTHROUGH = "hdr_passthrough"
         private const val KEY_AUDIO_PASSTHROUGH = "audio_passthrough"
@@ -44,6 +47,9 @@ class PlaybackPrefs(context: Context) {
 
         /** 默认自动连播：一集播完自动切到下一集（最后一集 / 电影停住）。 */
         const val DEFAULT_AUTO_NEXT = true
+
+        /** 默认预加载下一集（和桌面端一致）。 */
+        const val DEFAULT_PREFETCH_NEXT_EPISODE = true
 
         /** 默认把 HDR10+ 交给 Media3（平台解码器才能送动态元数据）。 */
         const val DEFAULT_HDR10_PLUS_TO_MEDIA3 = true
@@ -96,6 +102,12 @@ class PlaybackPrefs(context: Context) {
     var autoNext by mutableStateOf(sp.getBoolean(KEY_AUTO_NEXT, DEFAULT_AUTO_NEXT))
         private set
 
+    /** 预加载下一集开关（见 [NextEpisodePrefetch]）。改动下一次播放会话生效。 */
+    var prefetchNextEpisode by mutableStateOf(
+        sp.getBoolean(KEY_PREFETCH_NEXT_EPISODE, DEFAULT_PREFETCH_NEXT_EPISODE),
+    )
+        private set
+
     var hdr10PlusToMedia3 by mutableStateOf(
         sp.getBoolean(KEY_HDR10_PLUS_TO_MEDIA3, DEFAULT_HDR10_PLUS_TO_MEDIA3),
     )
@@ -137,6 +149,11 @@ class PlaybackPrefs(context: Context) {
     fun chooseAutoNext(enabled: Boolean) {
         autoNext = enabled
         sp.edit().putBoolean(KEY_AUTO_NEXT, enabled).apply()
+    }
+
+    fun choosePrefetchNextEpisode(enabled: Boolean) {
+        prefetchNextEpisode = enabled
+        sp.edit().putBoolean(KEY_PREFETCH_NEXT_EPISODE, enabled).apply()
     }
 
     fun chooseHdr10PlusToMedia3(enabled: Boolean) {

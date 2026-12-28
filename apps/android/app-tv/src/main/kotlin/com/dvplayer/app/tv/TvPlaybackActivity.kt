@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +54,7 @@ import com.dvplayer.core.PlaySource
 import com.dvplayer.data.AppearancePrefs
 import com.dvplayer.data.DvRepoHolder
 import com.dvplayer.data.DvRepository
+import com.dvplayer.data.NextEpisodePrefetch
 import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.PlayerTitles
 import com.dvplayer.data.childrenAll
@@ -83,6 +85,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.dvplayer.data.runCatchingNoCancellation
 
@@ -301,7 +304,11 @@ class TvPlaybackActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) sessionRef?.close()
+        if (isFinishing) {
+            sessionRef?.close()
+            // 真正退出播放页：预取的地址和服务器会话不再留着（同手机 / 桌面端）。
+            NextEpisodePrefetch.clear()
+        }
         seekWindowHandler.removeCallbacks(seekWindowCommit)
         runCatching { window.attributes = window.attributes.apply { screenBrightness = -1f } }
         super.onDestroy()
@@ -1083,6 +1090,31 @@ private fun ReadyPlayback(
         onPlayEpisode(nextId)
     }
 
+    // 预加载下一集（设置 → 播放 →「预加载下一集」，同手机 / 桌面端）：本集
+    // 快播完时后台把下一集的地址取好并预热连接；切集时 load 直接吃缓存。
+    // TV 没有片头片尾标记，剩余时长按整片长算；网盘直链只在用户明确点播放
+    // 时解析，这里不代取。预取目标与自动连播同口径（当前季下一集）。
+    val prefetchEnabled = playbackPrefs?.prefetchNextEpisode ?: true
+    val prefetchScope = rememberCoroutineScope()
+    LaunchedEffect(state.positionMs, state.ended, episodes) {
+        val target = NextEpisodePrefetch.nextToPrefetch(
+            enabled = prefetchEnabled,
+            ended = state.ended,
+            disc = load.play.disc,
+            positionMs = state.positionMs,
+            durationMs = state.durationMs,
+            outroStartMs = null,
+            nextItemId = autoNextEpisodeId(episodes),
+        ) ?: return@LaunchedEffect
+        if (!NextEpisodePrefetch.canStart(target)) return@LaunchedEffect
+        val isCloud = NextEpisodePrefetch.isCloudItemId(target, repo.configs)
+        // 预取跑在独立 scope：位置每次变化都会重启上面的 effect，不能让在途
+        // 的预取跟着被取消；同一集只跑一份由预取服务自己保证。
+        prefetchScope.launch {
+            NextEpisodePrefetch.prefetch(target, isCloud, resolve = { repo.playSource(target) })
+        }
+    }
+
     // 物理下一集 / 上一集键入口：读最新的季列表 / 当前集 / 播放回调（换季、
     // 换集后自动跟新）；离场清掉——错误页 / 直播页没有选集，键忽略不报错。
     val navEpisodes by rememberUpdatedState(episodes)
@@ -1662,7 +1694,17 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
 
         val sourceId = itemId.substringBefore(':', "")
         coroutineScope {
-            val playDeferred = async { timed { repo.playSource(itemId) } }
+            val playDeferred = async {
+                // 下一集可能已经预取过：直接用缓存，省掉一次取地址的往返
+                // （同手机 / 桌面端）。取走即删；没命中就照常解析。
+                val cached = NextEpisodePrefetch.take(itemId)
+                if (cached != null) {
+                    Log.i("DvTvPlayback", "[Prefetch] 用缓存 $itemId")
+                    Timed(cached, 0)
+                } else {
+                    timed { repo.playSource(itemId) }
+                }
+            }
             val detailDeferred = async {
                 timed { runCatchingNoCancellation { repo.detail(itemId) }.getOrNull() }
             }

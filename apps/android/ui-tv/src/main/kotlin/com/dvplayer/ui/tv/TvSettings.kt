@@ -420,6 +420,12 @@ fun TvSettingsScreen(
                     hint = "一集播完自动切到选集里的下一集",
                     trailing = { TvSwitch(playback.autoNext) { playback.chooseAutoNext(it) } },
                 )
+                TvSettingRow(
+                    DvGlyph.Restart,
+                    "预加载下一集",
+                    hint = "本集快播完时提前取好下一集地址，切集更顺",
+                    trailing = { TvSwitch(playback.prefetchNextEpisode) { playback.choosePrefetchNextEpisode(it) } },
+                )
             }
 
             // ---------------------------------------------------------- 输入
