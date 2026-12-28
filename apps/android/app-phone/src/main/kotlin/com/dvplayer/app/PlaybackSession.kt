@@ -460,7 +460,9 @@ class PlaybackSession(
         }
         engine.setListener(::onEvent)
         loadAtMs = SystemClock.elapsedRealtime()
-        engine.load(source.url)
+        // 起播位置前置：续播点直接交给内核（mpv 的 start 选项 / Media3 的
+        // setMediaItem 起点），首帧即落在续播点，不再先闪 00:00 首帧再跳。
+        engine.load(source.url, startPositionMs)
         audioControl.start()
         engine.play()
         // 上次开着弹幕就自动加载（有剧名时有意义；短视频规则只在自动加载时生效）。
@@ -658,7 +660,9 @@ class PlaybackSession(
     }
 
     private fun loadCurrent() {
-        engine.load(source.url)
+        // 重试同样把续播点前置给内核（prepareReload 已把它记在 pendingSeekMs）：
+        // 重开直接落在原位置，不闪 00:00 首帧；pendingSeek 兜底随后落地。
+        engine.load(source.url, pendingSeekMs)
         engine.play()
         // 重开后内核的轨道被清空，弹幕要重挂（用内存里的弹幕，不重新联网）。
         if (isDanmakuVisible && danmakuSupported) loadDanmaku(manual = true)
@@ -1096,7 +1100,13 @@ class PlaybackSession(
                     // （上一轮播到结尾），不这么兜会直接落在最后一帧。
                     val target = if (pendingSeekMs >= s.durationMs - 5_000) 0L else pendingSeekMs
                     observed = progress.seekTo(target)
-                    engine.seekTo(target)
+                    // 内核已按 load 的 startPositionMs 从续播点起播（首帧即在续播点）：
+                    // 上报位置已落在目标附近就不要再 seek——对同一位置重复 seek 会
+                    // 重建解码链，起播平白多一次缓冲顿挫。位置还没跟上（时长先报出、
+                    // 起播定位还没落地）时照发，兜底不变。
+                    if (!resumeSeekLanded(s.positionMs, target)) {
+                        engine.seekTo(target)
+                    }
                     // 上报的起点跟着实际 seek 走：否则「起播即 0」会把服务端
                     // 刚读出来的续播点覆盖掉。这一次事件里的位置还是 seek 前的
                     // （可能是 0~999ms），节流时钟也从这里起算，对齐桌面版
@@ -1569,6 +1579,15 @@ class PlaybackSession(
         )
     }
 }
+
+/**
+ * 续播位置是否已经落位：内核按 load 的 startPositionMs 从续播点起播（首帧即在
+ * 续播点），当前上报位置与目标相差在追平窗容差以内即视为已落位，调用方不必再
+ * seek。容差与 [PlaybackProgress.CATCH_UP_TOLERANCE_MS] 同值：进度层判定追上的
+ * 那一刻，这层守卫也恰好解除，两层不打架。
+ */
+internal fun resumeSeekLanded(positionMs: Long, targetMs: Long): Boolean =
+    kotlin.math.abs(positionMs - targetMs) <= PlaybackProgress.CATCH_UP_TOLERANCE_MS
 
 /**
  * Media3 的源鉴权头：请求头按 name → value 成对透传（Emby 的 X-Emby-Token 等）。

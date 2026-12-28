@@ -111,4 +111,42 @@ class TvPlaybackResumeSeekTest {
             embedSurfaceReattachDue(true, false, false, true, 5_000),
         )
     }
+
+    // ---- 非盘源续播消费：起播位置已前置给内核 ----
+
+    @Test
+    fun `无挂起或时长未就绪时不动`() {
+        assertEquals(EngineStartResume.Wait, engineStartResume(pendingMs = 0, positionMs = 0, durationMs = 5_316_000))
+        assertEquals(EngineStartResume.Wait, engineStartResume(pendingMs = 1_745_000, positionMs = 0, durationMs = 0))
+    }
+
+    @Test
+    fun `引擎已落在续播点只消费不重复 seek`() {
+        // 首帧即续播点（起播位置前置生效）：位置在目标附近，判 Landed。
+        assertEquals(EngineStartResume.Landed, engineStartResume(pendingMs = 1_745_000, positionMs = 1_745_200, durationMs = 5_316_000))
+        assertEquals(EngineStartResume.Landed, engineStartResume(pendingMs = 1_745_000, positionMs = 1_744_000, durationMs = 5_316_000))
+    }
+
+    @Test
+    fun `retry 过渡期旧实例报旧位置可提前消费`() {
+        // 旧实例仍上报旧位置（≈ 挂起点），新实例已按起播位置起播：判 Landed
+        // 提前消费是安全的，不需要等位置回退。
+        assertEquals(EngineStartResume.Landed, engineStartResume(pendingMs = 1_745_000, positionMs = 1_745_100, durationMs = 5_316_000))
+    }
+
+    @Test
+    fun `位置没跟上时补 seek 兜底`() {
+        // 内核忽略了起播位置（从 0 起播）：补 seek 到续播点。
+        val landing = engineStartResume(pendingMs = 1_745_000, positionMs = 0, durationMs = 5_316_000)
+        assertEquals(EngineStartResume.Seek(1_745_000L), landing)
+    }
+
+    @Test
+    fun `距片尾 5s 内的续播点从头播`() {
+        // 片尾兜底目标变 0：引擎在续播点（≈ 片尾）必须真的 seek 到 0。
+        val landing = engineStartResume(pendingMs = 5_313_000, positionMs = 5_313_200, durationMs = 5_316_000)
+        assertEquals(EngineStartResume.Seek(0L), landing)
+        // 引擎忽略了起播位置、本来就在 0：从头播正是目标，判 Landed。
+        assertEquals(EngineStartResume.Landed, engineStartResume(pendingMs = 5_313_000, positionMs = 0, durationMs = 5_316_000))
+    }
 }
