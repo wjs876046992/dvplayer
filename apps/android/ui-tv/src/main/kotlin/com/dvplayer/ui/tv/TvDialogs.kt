@@ -7,16 +7,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,7 +34,15 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,12 +50,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvTheme
+import com.dvplayer.design.SourceIcon
 
 // ------------------------------------------------------------------ 弹层共用件
 // 源管理（TvSourceForm）与设置页共用；设置页原有的弹层
 // 原样搬到这里，视觉与 BACK 语义不变。
 
-/** 弹层外壳：全屏压暗 + 居中卡片。BACK 由各弹层自己的 BackHandler 接。 */
+/**
+ * 弹层外壳：全屏压暗 + 居中卡片。BACK 由各弹层自己的 BackHandler 接。
+ *
+ * 卡片最高取屏高的 88%：内容再长也只压缩弹层自己（内部滚动），不会被
+ * 屏边裁掉半行。全屏按 dp 计屏高（3840×2160 @640 这类 4K 电视可用高度
+ * 只有 540dp），弹层都靠这一条确定能放下多少。
+ */
 @Composable
 fun DialogShell(content: @Composable () -> Unit) {
     Box(
@@ -50,13 +71,17 @@ fun DialogShell(content: @Composable () -> Unit) {
             .background(Color.Black.copy(alpha = 0.65f)),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier
-                .background(DvTheme.palette.surface, RoundedCornerShape(16.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
-                .padding(20.dp),
-        ) {
-            content()
+        BoxWithConstraints {
+            val maxHeight = maxHeight * 0.88f
+            Box(
+                Modifier
+                    .heightIn(max = maxHeight)
+                    .background(DvTheme.palette.surface, RoundedCornerShape(16.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                    .padding(20.dp),
+            ) {
+                content()
+            }
         }
     }
 }
@@ -117,57 +142,177 @@ fun TvPickerDialog(
     selected: Int,
     onPick: (Int) -> Unit,
     onDismiss: () -> Unit,
+    optionIcons: List<String> = emptyList(),
+) {
+    TvPickerCard(
+        title = title,
+        subtitle = subtitle,
+        selected = selected,
+        optionCount = options.size,
+        onDismiss = onDismiss,
+    ) { navigate ->
+        options.forEachIndexed { index, option ->
+            TvPickerOption(
+                text = option,
+                selected = index == selected,
+                iconKind = optionIcons.getOrNull(index),
+                navigate = navigate,
+                index = index,
+                onClick = { onPick(index) },
+            )
+        }
+    }
+}
+
+/**
+ * 单列选择卡片的骨架：标题 + 可滚动选项区 +「取消」。
+ *
+ * 屏幕矮 / 选项多时只压缩滚动选项区，标题与「取消」始终完整；聚焦项由
+ * [TvPickerOption] 自己滚到完整可见。上下左右键在卡片内部显式改焦：
+ * 到顶 / 到底停住不往后页面跑，左右键吃掉（单列卡片没有横向目标）。
+ */
+@Composable
+private fun TvPickerCard(
+    title: String,
+    subtitle: String?,
+    selected: Int,
+    optionCount: Int,
+    onDismiss: () -> Unit,
+    options: @Composable (navigate: TvPickerNav) -> Unit,
 ) {
     val palette = DvTheme.palette
     BackHandler(enabled = true) { onDismiss() }
-    val selectedFocus = remember(selected) { FocusRequester() }
+    val scrollState = rememberScrollState()
+    // 当前聚焦项：0..optionCount-1 为选项，optionCount 为「取消」。
+    var focusedIndex by remember(optionCount) { mutableStateOf(0) }
+    val optionFocus = remember(optionCount) { List(optionCount) { FocusRequester() } }
+    val cancelFocus = remember { FocusRequester() }
+    fun request(index: Int) {
+        runCatching {
+            if (index >= optionCount) cancelFocus.requestFocus() else optionFocus[index].requestFocus()
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        runCatching { selectedFocus.requestFocus() }
+        focusedIndex = selected.coerceIn(0, (optionCount - 1).coerceAtLeast(0))
+        request(focusedIndex)
+    }
+    val navigate = remember(optionCount, focusedIndex) {
+        TvPickerNav(
+            focusRequesterOf = { index -> optionFocus[index] },
+            moveUp = {
+                val target = if (focusedIndex >= optionCount) optionCount - 1 else focusedIndex - 1
+                if (target >= 0 && target != focusedIndex) request(target)
+            },
+            moveDown = {
+                val target = focusedIndex + 1
+                if (target <= optionCount && target != focusedIndex) request(target)
+            },
+            onFocused = { index, focused ->
+                if (focused) {
+                    focusedIndex = index
+                } else if (focusedIndex == index) {
+                    focusedIndex = -1
+                }
+            },
+        )
     }
     DialogShell {
-        Column(Modifier.widthIn(max = 420.dp)) {
+        Column(
+            Modifier
+                .widthIn(max = 420.dp)
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (event.key) {
+                        Key.DirectionUp -> {
+                            navigate.moveUp()
+                            true
+                        }
+                        Key.DirectionDown -> {
+                            navigate.moveDown()
+                            true
+                        }
+                        Key.DirectionLeft, Key.DirectionRight -> true
+                        else -> false
+                    }
+                },
+        ) {
             Text(title, color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             if (subtitle != null) {
                 Spacer(Modifier.height(6.dp))
                 Text(subtitle, color = palette.faint, fontSize = 12.sp)
             }
-            Spacer(Modifier.height(14.dp))
-            options.forEachIndexed { index, option ->
-                TvPickerOption(
-                    text = option,
-                    selected = index == selected,
-                    focusRequester = if (index == selected) selectedFocus else null,
-                    onClick = { onPick(index) },
-                )
+            Spacer(Modifier.height(8.dp))
+            // 列表占满标题与「取消」之间的剩余高度：屏高固定时列表区先收缩、
+            // 内部滚动，标题与「取消」始终完整；聚焦项由 bringIntoView 滚进来。
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(scrollState),
+            ) {
+                options(navigate)
             }
-            Spacer(Modifier.height(14.dp))
-            TvDialogButton(text = "取消", onClick = onDismiss)
+            Spacer(Modifier.height(8.dp))
+            TvDialogButton(
+                text = "取消",
+                focusRequester = cancelFocus,
+                onClick = onDismiss,
+                modifier = Modifier.onFocusChanged { state ->
+                    navigate.onFocused(optionCount, state.isFocused)
+                },
+            )
         }
     }
 }
+
+/** 选择卡片里的键路由：卡片自己持有当前聚焦项，按键只改焦不离开卡片。 */
+private class TvPickerNav(
+    val focusRequesterOf: (index: Int) -> FocusRequester,
+    val moveUp: () -> Unit,
+    val moveDown: () -> Unit,
+    val onFocused: (index: Int, focused: Boolean) -> Unit,
+)
 
 @Composable
 private fun TvPickerOption(
     text: String,
     selected: Boolean,
     onClick: () -> Unit,
-    focusRequester: FocusRequester? = null,
+    iconKind: String? = null,
+    navigate: TvPickerNav,
+    index: Int,
 ) {
     val palette = DvTheme.palette
     var focused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(9.dp)
+    val bringIntoView = remember { BringIntoViewRequester() }
+    androidx.compose.runtime.LaunchedEffect(focused) {
+        if (focused) runCatching { bringIntoView.bringIntoView() }
+    }
     Row(
         Modifier
-            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .focusRequester(navigate.focusRequesterOf(index))
             .fillMaxWidth()
-            .onFocusChanged { focused = it.isFocused }
+            .bringIntoViewRequester(bringIntoView)
+            .onFocusChanged {
+                focused = it.isFocused
+                navigate.onFocused(index, it.isFocused)
+            }
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .background(if (focused) palette.glass else Color.Transparent, shape)
             .tvFocusRing(focused, shape)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (!iconKind.isNullOrBlank()) {
+            SourceIcon(
+                kind = iconKind,
+                size = 22.dp,
+                modifier = Modifier.testTag("tv-picker-icon").semantics { contentDescription = "源图标" },
+            )
+            Spacer(Modifier.width(10.dp))
+        }
         Text(
             text,
             color = if (selected) palette.accentInk else palette.text,

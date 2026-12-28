@@ -76,6 +76,7 @@ fun TvSourceManagerDialogs(
             title = "添加源",
             subtitle = "选择源类型",
             options = TvSourceKinds.ids.map { sourceKindLabel(it) },
+            optionIcons = TvSourceKinds.ids,
             selected = 0,
             onPick = { index ->
                 val kind = TvSourceKinds.ids[index]
