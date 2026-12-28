@@ -218,7 +218,7 @@ private fun TvCustomToggleRow(
             }
         }
         Spacer(Modifier.width(8.dp))
-        TvSwitch(on, onChange)
+        TvSwitch(on, onChange = onChange)
     }
 }
 

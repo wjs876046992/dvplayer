@@ -105,12 +105,17 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 作品为空提示不进页。作品列表里 OK 某部作品交 [onOpenDetail] 开它的详情。
  * 弹层开着时 BACK 先收弹层，再按详情页默认行为退出。
  */
+/** 隐私会话内打开 TV 详情时由宿主经 Intent extra 传入的会话源 id。 */
+const val TV_DETAIL_PRIVATE_SESSION_EXTRA = "private_session_source"
+
 @Composable
 fun TvDetailScreen(
     itemId: String,
     onPlay: (String) -> Unit,
     /** 演职人员作品列表选中某部作品的落点：打开该作品的详情。 */
     onOpenDetail: (String) -> Unit,
+    /** 内存隐私会话源 id：非空且与条目源前缀一致时放行本源版本行；默认 null 全量排除隐私版本。 */
+    privateSessionSourceId: String? = null,
 ) {
     val repo = LocalDvRepo.current
     val palette = DvTheme.palette
@@ -217,7 +222,7 @@ fun TvDetailScreen(
         if (!repo.ready && !repo.connecting) repo.connect()
         withTimeoutOrNull(10_000) {
             snapshotFlow {
-                !repo.connecting && repo.connections.keys.containsAll(repo.configs.map { it.id })
+                !repo.connecting && repo.connections.keys.containsAll(repo.normalConfigs.map { it.id })
             }.filter { it }.first()
         }
         connectionsReady = true
@@ -245,14 +250,24 @@ fun TvDetailScreen(
     LaunchedEffect(versionTargetId, currentOnly, detail?.kind, detail?.tmdbId, versionTick, connectionsReady) {
         if (!connectionsReady || versionTargetId.isBlank()) return@LaunchedEffect
         val rows = runCatchingNoCancellation {
-            repo.detailVersions(versionTargetId, currentOnly)
+            if (privateSessionSourceId != null) {
+                repo.detailVersions(versionTargetId, currentOnly, privateSessionSourceId)
+            } else {
+                repo.detailVersions(versionTargetId, currentOnly)
+            }
         }.getOrDefault(emptyList())
         sources = if (rows.isNotEmpty()) {
             rows
         } else if (currentOnly) {
             emptyList()
         } else {
-            runCatching { repo.itemSources(itemId) }.getOrDefault(emptyList())
+            runCatching {
+                if (privateSessionSourceId != null) {
+                    repo.itemSources(itemId, privateSessionSourceId)
+                } else {
+                    repo.itemSources(itemId)
+                }
+            }.getOrDefault(emptyList())
         }
         if (rows.isNotEmpty()) {
             val picked = pickedVersionId?.let { id ->
@@ -317,7 +332,13 @@ fun TvDetailScreen(
         scope.launch {
             val rows = if (ep.id == versionTargetId) sources else emptyList()
             val loaded = if (rows.isNotEmpty()) rows else {
-                runCatchingNoCancellation { repo.detailVersions(ep.id, currentOnly) }
+                runCatchingNoCancellation {
+                    if (privateSessionSourceId != null) {
+                        repo.detailVersions(ep.id, currentOnly, privateSessionSourceId)
+                    } else {
+                        repo.detailVersions(ep.id, currentOnly)
+                    }
+                }
                     .getOrDefault(emptyList())
             }
             val available = loaded.filter { it.available }
@@ -444,8 +465,13 @@ fun TvDetailScreen(
                                                 // item_sources 按 is_watched 兜底成看完，但本页
                                                 // sources 是进页时的快照，不重取源卡会停在旧
                                                 // 进度，和动作行按钮打架。失败就留旧列表。
-                                                sources = runCatching { repo.itemSources(itemId) }
-                                                    .getOrDefault(sources)
+                                                sources = runCatching {
+                                                    if (privateSessionSourceId != null) {
+                                                        repo.itemSources(itemId, privateSessionSourceId)
+                                                    } else {
+                                                        repo.itemSources(itemId)
+                                                    }
+                                                }.getOrDefault(sources)
                                             }
                                             .onFailure { err ->
                                                 watched = !next
@@ -594,7 +620,7 @@ fun TvDetailScreen(
         if (showVersionPrefs) {
             TvVersionPrefsDialog(
                 prefs = repo.versionPrefs,
-                sourceOptions = repo.configs.map { it.id to it.name },
+                sourceOptions = repo.normalConfigs.map { it.id to it.name },
                 onDismiss = { showVersionPrefs = false },
             )
         }

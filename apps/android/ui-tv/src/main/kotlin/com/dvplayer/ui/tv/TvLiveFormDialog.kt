@@ -458,7 +458,7 @@ private fun TvLiveToggleRow(
         Spacer(Modifier.width(118.dp))
         Text(title, color = palette.text, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
-        TvSwitch(on, onChange)
+        TvSwitch(on, onChange = onChange)
     }
 }
 

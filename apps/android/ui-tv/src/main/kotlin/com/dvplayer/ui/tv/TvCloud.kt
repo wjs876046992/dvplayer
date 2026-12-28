@@ -60,6 +60,7 @@ import com.dvplayer.core.CatalogNode
 import com.dvplayer.core.CatalogProfile
 import com.dvplayer.core.CatalogScanStatus
 import com.dvplayer.core.SourceConfig
+import com.dvplayer.data.CloudCatalogRepository
 import com.dvplayer.data.CloudNodes
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.friendlyError
@@ -90,12 +91,17 @@ private fun tvCapacityLabel(used: Long?, total: Long?): String {
  * 账号资料卡 + 快捷入口 / 媒体库首页、DPAD 友好的目录浏览、创建媒体库向导、
  * 媒体库浏览与管理（扫描 / 刮削 / 偏好 / 来源目录 / 移除）。
  */
+internal fun tvCloudCatalogFor(repo: DvRepository, sourceId: String?): CloudCatalogRepository =
+    if (sourceId == null) repo.catalog else repo.catalog.scopedForSource(sourceId)
+
 @Composable
 fun TvCloudHost(
     repo: DvRepository,
     sourceId: String,
     onClose: () -> Unit,
     onOpenDetail: (String) -> Unit,
+    /** 非空时网盘查询只放行该云源（隐私云会话），null 保持常规聚合目录行为。 */
+    scopedCatalogSourceId: String? = null,
 ) {
     val stack = remember(sourceId) { mutableStateListOf<TvCloudRoute>(TvCloudRoute.Home(sourceId)) }
     val current = stack.lastOrNull() ?: TvCloudRoute.Home(sourceId)
@@ -115,6 +121,7 @@ fun TvCloudHost(
                 onOpenLibrary = { lib -> push(TvCloudRoute.Library(lib.id, lib.name)) },
                 onOpenDetail = onOpenDetail,
                 onBack = onClose,
+                scopedCatalogSourceId = scopedCatalogSourceId,
             )
             is TvCloudRoute.Files -> TvCloudFiles(
                 repo = repo,
@@ -124,11 +131,16 @@ fun TvCloudHost(
                 onOpenLibrary = { lib -> push(TvCloudRoute.Library(lib.id, lib.name)) },
                 onOpenDetail = onOpenDetail,
                 onBack = pop,
+                scopedCatalogSourceId = scopedCatalogSourceId,
             )
             is TvCloudRoute.Create -> TvCloudCreateScreen(
                 repo = repo,
                 initialRoots = route.roots,
-                configs = repo.configs.filter { it.kind == "p115" || it.kind == "quark" },
+                configs = if (scopedCatalogSourceId != null) {
+                    repo.configs.filter { it.id == scopedCatalogSourceId }
+                } else {
+                    repo.normalConfigs.filter { it.kind == "p115" || it.kind == "quark" }
+                },
                 onBack = pop,
                 onCreated = { id ->
                     // 创建完成：替换为媒体库页，便于立即看扫描状态。
@@ -136,6 +148,7 @@ fun TvCloudHost(
                     stack.removeAt(stack.lastIndex)
                     push(TvCloudRoute.Library(id, roots.firstOrNull()?.name ?: "网盘媒体库"))
                 },
+                scopedCatalogSourceId = scopedCatalogSourceId,
             )
             is TvCloudRoute.Library -> TvCloudLibrary(
                 repo = repo,
@@ -143,6 +156,7 @@ fun TvCloudHost(
                 initialTitle = route.title,
                 onOpenDetail = onOpenDetail,
                 onBack = pop,
+                scopedCatalogSourceId = scopedCatalogSourceId,
             )
         }
     }
@@ -159,8 +173,10 @@ private fun TvCloudHome(
     onOpenLibrary: (CatalogLibrary) -> Unit,
     onOpenDetail: (String) -> Unit,
     onBack: () -> Unit,
+    scopedCatalogSourceId: String? = null,
 ) {
     val palette = DvTheme.palette
+    val catalog = remember(repo, scopedCatalogSourceId) { tvCloudCatalogFor(repo, scopedCatalogSourceId) }
     val scope = rememberCoroutineScope()
     val cfg = remember(repo.configs.toList(), sourceId) { repo.configs.firstOrNull { it.id == sourceId } }
     val isCloud = cfg?.let { it.kind == "p115" || it.kind == "quark" } == true
@@ -176,7 +192,7 @@ private fun TvCloudHome(
 
     LaunchedEffect(sourceId, refreshTick, repo.catalogRevision) {
         loading = true
-        runCatchingNoCancellation { repo.catalog.home() }
+        runCatchingNoCancellation { catalog.home() }
             .onSuccess {
                 home = it
                 error = null
@@ -195,7 +211,7 @@ private fun TvCloudHome(
         }
         pendingProfile = true
         profileError = null
-        runCatchingNoCancellation { repo.catalog.profile(sourceId, refresh = profileTick > 0) }
+        runCatchingNoCancellation { catalog.profile(sourceId, refresh = profileTick > 0) }
             .onSuccess { profile = it }
             .onFailure { profileError = it.message ?: "账号资料暂时不可用" }
         pendingProfile = false
@@ -404,10 +420,14 @@ private fun TvCloudHome(
 }
 
 /** 等一次扫描 / 刮削任务结束后触发一次本机 WebDAV 同步，避免只改本地不落远端。 */
-private suspend fun awaitTvCatalogIdle(repo: DvRepository, libraryId: Long) {
+private suspend fun awaitTvCatalogIdle(
+    repo: DvRepository,
+    libraryId: Long,
+    catalog: CloudCatalogRepository = repo.catalog,
+) {
     kotlinx.coroutines.delay(800)
     repeat(600) {
-        val status = runCatching { repo.catalog.status(libraryId) }.getOrNull()
+        val status = runCatching { catalog.status(libraryId) }.getOrNull()
         if (status?.running != true) {
             repo.notifyCatalogChanged()
             repo.onCatalogLocalChange?.invoke()
@@ -436,8 +456,10 @@ private fun TvCloudFiles(
     onOpenLibrary: (CatalogLibrary) -> Unit,
     onOpenDetail: (String) -> Unit,
     onBack: () -> Unit,
+    scopedCatalogSourceId: String? = null,
 ) {
     val palette = DvTheme.palette
+    val catalog = remember(repo, scopedCatalogSourceId) { tvCloudCatalogFor(repo, scopedCatalogSourceId) }
     val scope = rememberCoroutineScope()
     val sourceId = route.sourceId
     val current = route.path.last()
@@ -462,7 +484,7 @@ private fun TvCloudFiles(
     var pickingLibrary by remember(sourceId) { mutableStateOf(false) }
 
     LaunchedEffect(sourceId, refreshTick) {
-        runCatchingNoCancellation { repo.catalog.home() }
+        runCatchingNoCancellation { catalog.home() }
             .onSuccess { home = it }
     }
 
@@ -471,7 +493,7 @@ private fun TvCloudFiles(
         loading = true
         error = null
         val result = runCatchingNoCancellation {
-            repo.catalog.page(current, cursor = cursor, limit = 100, sort = sort, descending = descending)
+            catalog.page(current, cursor = cursor, limit = 100, sort = sort, descending = descending)
         }
         if (generation != loadGeneration) return
         result.onSuccess { page ->
@@ -501,7 +523,7 @@ private fun TvCloudFiles(
             onPick = { mode ->
                 scrapeTarget = null
                 scope.launch {
-                    runCatchingNoCancellation { repo.catalog.scrape(lib.id, mode, node) }
+                    runCatchingNoCancellation { catalog.scrape(lib.id, mode, node) }
                         .onSuccess { DvToasts.show("已开始刮削目录") }
                         .onFailure { DvToasts.show(it.message ?: "刮削失败") }
                 }
@@ -525,12 +547,12 @@ private fun TvCloudFiles(
                     var failure: String? = null
                     var bound = false
                     for (node in nodes) {
-                        runCatchingNoCancellation { repo.catalog.bind(lib.id, node) }
+                        runCatchingNoCancellation { catalog.bind(lib.id, node) }
                             .onSuccess { bound = true }
                             .onFailure { failure = it.message }
                     }
                     if (bound && failure == null) {
-                        runCatchingNoCancellation { repo.catalog.scan(lib.id) }
+                        runCatchingNoCancellation { catalog.scan(lib.id) }
                             .onFailure { failure = it.message }
                     }
                     refreshTick++
@@ -549,7 +571,7 @@ private fun TvCloudFiles(
             libraries = libraries,
             onPin = {
                 scope.launch {
-                    runCatchingNoCancellation { repo.catalog.pin(menuNode) }
+                    runCatchingNoCancellation { catalog.pin(menuNode) }
                         .onSuccess {
                             DvToasts.show("已固定到首页")
                             refreshTick++
@@ -561,13 +583,13 @@ private fun TvCloudFiles(
             onAddToLibrary = { lib ->
                 scope.launch {
                     runCatchingNoCancellation {
-                        repo.catalog.bind(lib.id, menuNode)
-                        repo.catalog.scan(lib.id, menuNode)
+                        catalog.bind(lib.id, menuNode)
+                        catalog.scan(lib.id, menuNode)
                     }
                         .onSuccess {
                             DvToasts.show("已添加到「${lib.name}」并开始扫描")
                             refreshTick++
-                            scope.launch { awaitTvCatalogIdle(repo, lib.id) }
+                            scope.launch { awaitTvCatalogIdle(repo, lib.id, catalog = catalog) }
                         }
                         .onFailure { DvToasts.show(it.message ?: "添加失败") }
                 }
@@ -575,10 +597,10 @@ private fun TvCloudFiles(
             onOpenLibrary = { lib -> onOpenLibrary(lib) },
             onScan = { lib ->
                 scope.launch {
-                    runCatchingNoCancellation { repo.catalog.scan(lib.id, menuNode) }
+                    runCatchingNoCancellation { catalog.scan(lib.id, menuNode) }
                         .onSuccess {
                             DvToasts.show("已开始扫描目录")
-                            awaitTvCatalogIdle(repo, lib.id)
+                            awaitTvCatalogIdle(repo, lib.id, catalog = catalog)
                         }
                         .onFailure { DvToasts.show(it.message ?: "扫描失败") }
                 }
@@ -586,7 +608,7 @@ private fun TvCloudFiles(
             onScrape = { lib -> scrapeTarget = lib to menuNode },
             onUnbind = { lib ->
                 scope.launch {
-                    runCatchingNoCancellation { repo.catalog.unbind(lib.id, menuNode) }
+                    runCatchingNoCancellation { catalog.unbind(lib.id, menuNode) }
                         .onSuccess {
                             DvToasts.show("已从「${lib.name}」解绑")
                             refreshTick++
@@ -727,8 +749,10 @@ internal fun TvCloudLibrary(
     initialTitle: String,
     onOpenDetail: (String) -> Unit,
     onBack: () -> Unit,
+    scopedCatalogSourceId: String? = null,
 ) {
     val palette = DvTheme.palette
+    val catalog = remember(repo, scopedCatalogSourceId) { tvCloudCatalogFor(repo, scopedCatalogSourceId) }
     val scope = rememberCoroutineScope()
     var home by remember(libraryId) { mutableStateOf<CatalogHome?>(null) }
     var status by remember(libraryId) { mutableStateOf<CatalogScanStatus?>(null) }
@@ -759,9 +783,9 @@ internal fun TvCloudLibrary(
     val title = lib?.name ?: initialTitle
 
     LaunchedEffect(libraryId, refreshTick, repo.catalogRevision) {
-        runCatchingNoCancellation { repo.catalog.home() }
+        runCatchingNoCancellation { catalog.home() }
             .onSuccess { home = it }
-        runCatchingNoCancellation { repo.catalog.status(libraryId) }
+        runCatchingNoCancellation { catalog.status(libraryId) }
             .onSuccess {
                 status = it
                 if (it.running) polling = true
@@ -771,7 +795,7 @@ internal fun TvCloudLibrary(
         loading = true
         error = null
         runCatchingNoCancellation {
-            repo.catalog.list(
+            catalog.list(
                 id = libraryId,
                 kind = kind,
                 status = statusFilter,
@@ -801,7 +825,7 @@ internal fun TvCloudLibrary(
     LaunchedEffect(libraryId, polling) {
         if (!polling) return@LaunchedEffect
         while (polling) {
-            val next = runCatchingNoCancellation { repo.catalog.status(libraryId) }.getOrNull()
+            val next = runCatchingNoCancellation { catalog.status(libraryId) }.getOrNull()
             if (next != null) status = next
             if (next?.running != true) {
                 polling = false
@@ -814,7 +838,11 @@ internal fun TvCloudLibrary(
         }
     }
 
-    val dirs = repo.configs.filter { it.kind == "p115" || it.kind == "quark" }
+    val dirs = if (scopedCatalogSourceId != null) {
+        repo.configs.filter { it.id == scopedCatalogSourceId }
+    } else {
+        repo.normalConfigs.filter { it.kind == "p115" || it.kind == "quark" }
+    }
     val kindOptions = listOf(
         "all" to "全部类型", "movie" to "电影", "tv" to "剧集", "home" to "家庭视频", "unknown" to "未识别",
     )
@@ -840,13 +868,14 @@ internal fun TvCloudLibrary(
         TvCloudDirectoryPickerDialog(
             repo = repo,
             configs = dirs,
+            scopedCatalogSourceId = scopedCatalogSourceId,
             onPick = { node ->
                 addRoot = false
                 rootsOpen = false
                 scope.launch {
                     runCatchingNoCancellation {
-                        repo.catalog.bind(libraryId, node)
-                        repo.catalog.scan(libraryId, node)
+                        catalog.bind(libraryId, node)
+                        catalog.scan(libraryId, node)
                     }.onSuccess {
                         DvToasts.show("已添加来源目录并开始扫描")
                         polling = true
@@ -865,6 +894,7 @@ internal fun TvCloudLibrary(
             repo = repo,
             libraryId = libraryId,
             row = matching.first,
+            scopedCatalogSourceId = scopedCatalogSourceId,
             postersOnly = matching.second,
             onDismiss = { matchTarget = null },
             onDone = {
@@ -882,7 +912,7 @@ internal fun TvCloudLibrary(
             onPick = { mode ->
                 scrapeOpen = false
                 scope.launch {
-                    runCatchingNoCancellation { repo.catalog.scrape(libraryId, mode, null) }
+                    runCatchingNoCancellation { catalog.scrape(libraryId, mode, null) }
                         .onSuccess {
                             DvToasts.show("已开始刮削")
                             polling = true
@@ -899,6 +929,7 @@ internal fun TvCloudLibrary(
         TvCloudScrapePrefsDialog(
             repo = repo,
             libraryId = libraryId,
+            scopedCatalogSourceId = scopedCatalogSourceId,
             onDismiss = { prefsOpen = false },
             onSaved = {
                 prefsOpen = false
@@ -927,7 +958,7 @@ internal fun TvCloudLibrary(
                         onClick = {
                             if (roots.size > 1) {
                                 scope.launch {
-                                    runCatchingNoCancellation { repo.catalog.unbind(libraryId, root) }
+                                    runCatchingNoCancellation { catalog.unbind(libraryId, root) }
                                         .onSuccess {
                                             DvToasts.show("已解绑来源目录")
                                             rootsOpen = false
@@ -960,7 +991,7 @@ internal fun TvCloudLibrary(
             onConfirm = {
                 removeConfirm = false
                 scope.launch {
-                    runCatchingNoCancellation { repo.catalog.remove(libraryId) }
+                    runCatchingNoCancellation { catalog.remove(libraryId) }
                         .onSuccess { onBack() }
                         .onFailure { DvToasts.show(it.message ?: "移除失败") }
                 }
@@ -1015,7 +1046,7 @@ internal fun TvCloudLibrary(
                         TvCloudRow("恢复自动识别（解锁匹配）", subtitle = "撤销手动匹配，保留修订号") {
                             actionRow = null
                             scope.launch {
-                                runCatchingNoCancellation { repo.catalog.unlock(libraryId, selectedRow.asset, selectedRow.revision) }
+                                runCatchingNoCancellation { catalog.unlock(libraryId, selectedRow.asset, selectedRow.revision) }
                                     .onSuccess {
                                         DvToasts.show("已恢复自动识别")
                                         refreshTick++
@@ -1075,7 +1106,7 @@ internal fun TvCloudLibrary(
             TvDialogButton(if (status?.running == true) "扫描中…" else "重新扫描", color = palette.accentInk, onClick = {
                 if (status?.running != true) {
                     scope.launch {
-                        runCatchingNoCancellation { repo.catalog.scan(libraryId) }
+                        runCatchingNoCancellation { catalog.scan(libraryId) }
                             .onSuccess {
                                 DvToasts.show("已开始扫描")
                                 polling = true
@@ -1088,7 +1119,7 @@ internal fun TvCloudLibrary(
             if (status?.running == true) {
                 TvDialogButton("取消任务", color = palette.warning, onClick = {
                     scope.launch {
-                        runCatchingNoCancellation { repo.catalog.cancel(libraryId) }
+                        runCatchingNoCancellation { catalog.cancel(libraryId) }
                             .onSuccess {
                                 status = it
                                 polling = false
@@ -1183,7 +1214,7 @@ internal fun TvCloudLibrary(
                                         scope.launch {
                                             loading = true
                                             runCatchingNoCancellation {
-                                                repo.catalog.list(
+                                                catalog.list(
                                                     id = libraryId,
                                                     kind = kind,
                                                     status = statusFilter,

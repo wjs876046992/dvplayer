@@ -40,6 +40,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,6 +50,7 @@ import com.dvplayer.core.SourceConfig
 import com.dvplayer.data.SourceAddress
 import com.dvplayer.data.friendlyError
 import com.dvplayer.data.lockedSourceKind
+import com.dvplayer.data.privacy.PrivacyRules
 import com.dvplayer.data.sourceKindLabel
 import com.dvplayer.design.DvTheme
 import kotlinx.coroutines.launch
@@ -76,6 +79,11 @@ fun TvSourceFormDialog(
     /** 网盘编辑态的「删除」入口；null = 不显示。 */
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
+    /**
+     * 隐私开启时的外部事务保存回调（写隐私记录 + 保存源配置、失败回滚）。
+     * 未传时表单直接调 `repo.savePrivateSource`。返回成功才关弹窗，失败留弹窗显示错误。
+     */
+    onSavePrivate: (suspend (SourceConfig, String, (Boolean, String?) -> Unit) -> Unit)? = null,
 ) {
     val repo = LocalDvRepo.current
     val palette = DvTheme.palette
@@ -94,7 +102,12 @@ fun TvSourceFormDialog(
     val isCloud = TvSourceKinds.isCloud(kind)
     // 网盘源的编辑态：不给字段编辑，只给重新登录 / 删除，走独立弹层。
     if (editing && isCloud) {
-        TvCloudSourceEditDialog(cfg = initial!!, onDelete = onDelete, onDismiss = onDismiss)
+        TvCloudSourceEditDialog(
+            cfg = initial!!,
+            onDelete = onDelete,
+            onDismiss = onDismiss,
+            onSavePrivate = onSavePrivate,
+        )
         return
     }
     var name by remember {
@@ -164,6 +177,11 @@ fun TvSourceFormDialog(
 
     var testing by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
+    // 隐私开关与独立隐私密码草稿：只存本地草稿，关闭开关时禁用并清空密码草稿。
+    var privateEnabled by remember { mutableStateOf(false) }
+    var privacyPasswordDraft by remember { mutableStateOf("") }
+    var privacyPasswordOpen by remember { mutableStateOf(false) }
+    val privacyRowFocus = remember { FocusRequester() }
     // 本次弹层会话已落盘的源 id：测连失败再提交时复用（见 [submitSourceId]）。
     var savedId by remember { mutableStateOf<String?>(null) }
 
@@ -368,6 +386,36 @@ fun TvSourceFormDialog(
             credential = if (savedCloud) cloudCredential else initial?.credential.orEmpty(),
             account = if (savedCloud) cloudAccount else initial?.account.orEmpty(),
         )
+        // 隐私分支：不自行 addSource / reconnect，只把构造好的配置与隐私密码交给事务回调。
+        // 不在关表单前写持久当前源指针；若持久指针原本就指向它，重置为「全部源」。
+        if (privateEnabled) {
+            formError = null
+            testing = true
+            scope.launch {
+                val tx: suspend (SourceConfig, String, (Boolean, String?) -> Unit) -> Unit =
+                    onSavePrivate ?: { cfg, pw, done ->
+                        val result = repo.savePrivateSource(cfg, pw)
+                        done(result.isSuccess, result.exceptionOrNull()?.message)
+                    }
+                try {
+                    tx(saved, privacyPasswordDraft) { ok, message ->
+                        testing = false
+                        if (ok) {
+                            savedId = id
+                            onDismiss()
+                        } else {
+                            formError = message ?: "保存隐私设置失败"
+                        }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (err: Exception) {
+                    testing = false
+                    formError = err.message ?: "保存隐私设置失败"
+                }
+            }
+            return
+        }
         // 先落盘再测连：Keystore / 写入失败时弹层留在原处、说明原因。
         val failure = runCatching { repo.addSource(saved) }.exceptionOrNull()
         if (failure != null) {
@@ -699,6 +747,29 @@ fun TvSourceFormDialog(
                         )
                         TvFormHint("代理对这个源的接口、海报和播放都生效；留空直连。")
                     }
+                    if (PrivacyRules.supportsPrivacyKind(kind)) {
+                        TvFormToggleRow(
+                            title = "隐私服务器",
+                            hint = "从常规列表、首页与搜索隐藏；长按「媒体源」标题进入",
+                            on = privateEnabled,
+                            onChange = { next ->
+                                privateEnabled = next
+                                if (!next) privacyPasswordDraft = ""
+                            },
+                        )
+                        TvFormRow(
+                            label = "隐私密码",
+                            value = privacyPasswordDraft,
+                            placeholder = if (privateEnabled) "留空免密" else "开启隐私服务器后可设置",
+                            focusRequester = privacyRowFocus,
+                            focused = false,
+                            enabled = privateEnabled && !testing,
+                            isSecret = true,
+                            onClick = {
+                                if (privateEnabled && !testing) privacyPasswordOpen = true
+                            },
+                        )
+                    }
                 }
                 // 报错文案放滚动区外：校验失败时恒在按钮上方可见，不用滚动找。
                 formError?.let { error ->
@@ -832,6 +903,27 @@ fun TvSourceFormDialog(
         }
     }
 
+    // 隐私密码草稿独立弹层录入（与登录密码完全分开；只改草稿不写盘，留空即免密）。
+    if (privacyPasswordOpen) {
+        TvInputDialog(
+            title = "设置隐私密码（留空免密）",
+            initial = privacyPasswordDraft,
+            symbols = true,
+            chinese = false,
+            secret = true,
+            onConfirm = { value ->
+                privacyPasswordOpen = false
+                if (value.length <= 256) {
+                    privacyPasswordDraft = value
+                    formError = null
+                } else {
+                    formError = "隐私密码最长 256 个字符"
+                }
+            },
+            onDismiss = { privacyPasswordOpen = false },
+        )
+    }
+
     // 目录浏览器：本地源的主选路入口，叠在表单弹层之上；BACK 层级语义见弹层内。
     if (browsingDirs) {
         TvFolderBrowserDialog(
@@ -861,10 +953,11 @@ fun TvSourceFormDialog(
  * 再开确认，避免删除后弹层还停在已删的源上。
  */
 @Composable
-private fun TvCloudSourceEditDialog(
+internal fun TvCloudSourceEditDialog(
     cfg: SourceConfig,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
+    onSavePrivate: (suspend (SourceConfig, String, (Boolean, String?) -> Unit) -> Unit)? = null,
 ) {
     val repo = LocalDvRepo.current
     val palette = DvTheme.palette
@@ -874,13 +967,48 @@ private fun TvCloudSourceEditDialog(
     var formError by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     var loginGeneration by remember { mutableIntStateOf(0) }
+    var privateEnabled by remember { mutableStateOf(false) }
+    var privacyPasswordDraft by remember { mutableStateOf("") }
+    var privacyPasswordOpen by remember { mutableStateOf(false) }
 
     BackHandler(enabled = !testing) { onDismiss() }
+
+    fun savePrivateTx(saved: SourceConfig) {
+        if (testing) return
+        formError = null
+        testing = true
+        scope.launch {
+            val tx: suspend (SourceConfig, String, (Boolean, String?) -> Unit) -> Unit =
+                onSavePrivate ?: { c, pw, done ->
+                    val result = repo.savePrivateSource(c, pw)
+                    done(result.isSuccess, result.exceptionOrNull()?.message)
+                }
+            try {
+                tx(saved, privacyPasswordDraft) { ok, message ->
+                    testing = false
+                    if (ok) {
+                        onDismiss()
+                    } else {
+                        formError = message ?: "保存隐私设置失败"
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                testing = false
+                formError = err.message ?: "保存隐私设置失败"
+            }
+        }
+    }
 
     // 重新登录成功：落盘新凭据 → 测连 → 成功收弹层 / 失败留弹层说明。
     fun saveAfterRelogin(newCredential: String, newAccount: String) {
         if (testing) return
         val saved = cfg.copy(credential = newCredential, account = newAccount)
+        if (privateEnabled) {
+            savePrivateTx(saved)
+            return
+        }
         val failure = runCatching { repo.addSource(saved) }.exceptionOrNull()
         if (failure != null) {
             formError = "保存源失败：${failure.message ?: "请重试"}"
@@ -945,6 +1073,29 @@ private fun TvCloudSourceEditDialog(
                         },
                     )
                 }
+                if (PrivacyRules.supportsPrivacyKind(cfg.kind)) {
+                    TvFormToggleRow(
+                        title = "隐私服务器",
+                        hint = "从常规列表、首页与搜索隐藏；长按「媒体源」标题进入",
+                        on = privateEnabled,
+                        onChange = { next ->
+                            privateEnabled = next
+                            if (!next) privacyPasswordDraft = ""
+                        },
+                    )
+                    TvFormRow(
+                        label = "隐私密码",
+                        value = privacyPasswordDraft,
+                        placeholder = if (privateEnabled) "留空免密" else "开启隐私服务器后可设置",
+                        focusRequester = remember { FocusRequester() },
+                        focused = false,
+                        enabled = privateEnabled && !testing,
+                        isSecret = true,
+                        onClick = {
+                            if (privateEnabled && !testing) privacyPasswordOpen = true
+                        },
+                    )
+                }
             }
             // 报错文案放滚动区外（同主表单口径）。
             formError?.let { error ->
@@ -956,6 +1107,17 @@ private fun TvCloudSourceEditDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (privateEnabled) {
+                    TvFormButton(
+                        text = "保存隐私设置",
+                        enabled = !testing,
+                        accent = true,
+                        onClick = {
+                            savePrivateTx(cfg.copy(credential = credential, account = account))
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 if (onDelete != null) {
                     TvFormButton(
                         text = "删除",
@@ -972,6 +1134,26 @@ private fun TvCloudSourceEditDialog(
                 )
             }
         }
+    }
+
+    if (privacyPasswordOpen) {
+        TvInputDialog(
+            title = "设置隐私密码（留空免密）",
+            initial = privacyPasswordDraft,
+            symbols = true,
+            chinese = false,
+            secret = true,
+            onConfirm = { value ->
+                privacyPasswordOpen = false
+                if (value.length <= 256) {
+                    privacyPasswordDraft = value
+                    formError = null
+                } else {
+                    formError = "隐私密码最长 256 个字符"
+                }
+            },
+            onDismiss = { privacyPasswordOpen = false },
+        )
     }
 }
 
@@ -992,6 +1174,7 @@ private fun TvFormRow(
     placeholder: String,
     focusRequester: FocusRequester,
     focused: Boolean,
+    enabled: Boolean = true,
     isSecret: Boolean = false,
     revealed: Boolean = false,
     onToggleReveal: (() -> Unit)? = null,
@@ -1026,7 +1209,7 @@ private fun TvFormRow(
                 .bringIntoViewRequester(bringIntoView)
                 .focusRequester(focusRequester)
                 .onFocusChanged { hasFocus = it.isFocused }
-                .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+                .clickable(interactionSource = interactionSource, indication = null, enabled = enabled, onClick = onClick)
                 .background(palette.surfaceAlt, shape)
                 .tvFocusRing(hasFocus, shape)
                 .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -1071,7 +1254,11 @@ private fun TvFormToggleRow(
             Text(hint, color = palette.faint, fontSize = 11.5.sp, modifier = Modifier.padding(top = 1.dp))
         }
         Spacer(Modifier.width(8.dp))
-        TvSwitch(on, onChange)
+        TvSwitch(
+            on,
+            modifier = Modifier.semantics { contentDescription = title },
+            onChange = onChange,
+        )
     }
 }
 

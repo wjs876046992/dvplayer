@@ -63,6 +63,7 @@ import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvToastHost
 import com.dvplayer.design.R
+import kotlinx.coroutines.delay
 
 /** 侧边抽屉的导航项，镜像手机端六个页签（docs/M2-ANDROID.md §10）：直播紧随首页，与手机同 index 语义。 */
 private val TvTabs = listOf("首页", "直播", "观看", "发现", "搜索", "设置")
@@ -95,6 +96,9 @@ fun TvApp(
     /** 直播频道行 OK 起播：直链 + 标题 + 请求头 JSON + 代理（同手机 extras 约定）。 */
     onPlayLive: (url: String, title: String, headersJson: String, proxy: String) -> Unit =
         { _, _, _, _ -> },
+    /** 隐私会话覆盖层内打开详情：把会话源 id 一并带出，默认回退到普通详情入口。 */
+    onOpenPrivateDetail: (itemId: String, privateSourceId: String) -> Unit =
+        { itemId, _ -> onOpenDetail(itemId) },
 ) {
     val context = LocalContext.current
     // 挂到 holder 上：播放页 Activity 共用同一个仓库（和手机侧 PhoneApp 同款）。
@@ -131,6 +135,7 @@ fun TvApp(
                 onOpenDetail,
                 onPlayItem,
                 onPlayLive = onPlayLive,
+                onOpenPrivateDetail = onOpenPrivateDetail,
             )
         }
     }
@@ -200,6 +205,9 @@ internal fun TvRoot(
     /** 直播频道行 OK 起播（透传给 [TvLiveScreen]，路由在宿主 MainActivity）。 */
     onPlayLive: (url: String, title: String, headersJson: String, proxy: String) -> Unit =
         { _, _, _, _ -> },
+    /** 隐私会话内打开详情（带会话源 id），默认回退普通详情入口。 */
+    onOpenPrivateDetail: (itemId: String, privateSourceId: String) -> Unit =
+        { itemId, _ -> onOpenDetail(itemId) },
 ) {
     val palette = DvTheme.palette
     val repo = LocalDvRepo.current
@@ -226,6 +234,10 @@ internal fun TvRoot(
     var hubLibraryOpen by rememberSaveable { mutableStateOf(false) }
     var hubLibraryId by rememberSaveable { mutableStateOf("") }
     var hubLibraryTitle by rememberSaveable { mutableStateOf("") }
+    // 内存态隐私会话源 id 与隐藏入口弹窗链状态：绝不 rememberSaveable、绝不写持久当前源。
+    var privateSourceId by remember { mutableStateOf<String?>(null) }
+    var privateFlow by remember { mutableStateOf<TvPrivateFlow>(TvPrivateFlow.None) }
+    val privateAnchorFocus = remember { FocusRequester() }
     // 播放按钮焦点请求器：进首页初始焦点落它（信息区第一个可交互元素；
     // 环不能干等顶部胶囊）。
     val heroPlayFocus = remember { FocusRequester() }
@@ -261,17 +273,38 @@ internal fun TvRoot(
     // 逐层退出（收抽屉 / 回首页 / 关覆盖层）不算退出双击：状态一变就 [TvBackExitGate.reset]，
     // 下一次 BACK 重新从第一下起算（那些操作说明用户另有意图，不应累积成退出）。
     val exitGate = remember { TvBackExitGate() }
+    val privateFlowVisible = privateSourceId != null || privateFlow != TvPrivateFlow.None
+    // 切到普通 tab 或打开抽屉（切到普通导航）即结束隐私会话与隐私弹窗。
+    androidx.compose.runtime.LaunchedEffect(tab, drawerOpen) {
+        if (tab != TvTabSettings || drawerOpen) {
+            privateSourceId = null
+            privateFlow = TvPrivateFlow.None
+        }
+    }
+    // 隐私 overlay / 弹窗全部关闭后把焦点送回设置页「媒体源」长按锚点。
+    var privateWasVisible by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(privateFlowVisible) {
+        if (privateFlowVisible) {
+            privateWasVisible = true
+        } else if (privateWasVisible) {
+            privateWasVisible = false
+            if (tab == TvTabSettings) {
+                delay(32)
+                runCatching { privateAnchorFocus.requestFocus() }
+            }
+        }
+    }
     // 暗色退出提示的触发计数（SHOW_HINT 递增，[TvExitHint] 据此显示并自动消失）。
     var exitHintTick by remember { mutableIntStateOf(0) }
     // Activity 引用在组合期取好（CompositionLocal 只能在 composable 上下文读），
     // 退出双击的回调里直接用。
     val activity = androidx.activity.compose.LocalActivity.current
-    androidx.compose.runtime.LaunchedEffect(drawerOpen, tab, libraryOpen, hubLibraryOpen) {
+    androidx.compose.runtime.LaunchedEffect(drawerOpen, tab, libraryOpen, hubLibraryOpen, privateFlowVisible) {
         exitGate.reset()
     }
     BackHandler(enabled = drawerOpen) { drawerOpen = false }
-    BackHandler(enabled = !drawerOpen && tab != 0) { tab = 0 }
-    BackHandler(enabled = !drawerOpen && tab == 0 && !libraryOpen && !hubLibraryOpen) {
+    BackHandler(enabled = !drawerOpen && tab != 0 && privateSourceId == null) { tab = 0 }
+    BackHandler(enabled = !drawerOpen && tab == 0 && !libraryOpen && !hubLibraryOpen && privateSourceId == null) {
         when (exitGate.onBack()) {
             TvBackExitGate.Decision.SHOW_HINT -> exitHintTick++
             TvBackExitGate.Decision.EXIT ->
@@ -290,14 +323,14 @@ internal fun TvRoot(
                 // 「当前源」胶囊悬浮盖在 Hero 左上、随内容滚动（组合在
                 // HomeScreen 内），OK 跳设置页的媒体源区块（源管理入口，
                 // 弹出层观感已撤）。
-                val activeId = sourcePrefs.activeSourceId.takeIf { id -> repo.configs.any { it.id == id } }
+                val activeId = tvNormalActiveSourceId(sourcePrefs.activeSourceId, repo.normalConfigs)
                 HomeScreen(
                     feed = feed,
                     onOpenDetail = onOpenDetail,
                     onPlayItem = onPlayItem,
                     onAddSource = openSettingsPage,
                     heroPlayFocus = heroPlayFocus,
-                    sourceLabel = repo.configs.firstOrNull { it.id == activeId }?.name ?: "全部源",
+                    sourceLabel = repo.normalConfigs.firstOrNull { it.id == activeId }?.name ?: "全部源",
                     // 源胶囊左侧设置按钮：开侧边抽屉（与菜单键同一套 TvNavDrawer）。
                     onOpenDrawer = { drawerOpen = true },
                     // 行区首行封面卡：写目标库并开宫格页覆盖层。
@@ -336,10 +369,28 @@ internal fun TvRoot(
                             onOpenDetail = onOpenDetail,
                             onPlayItem = onPlayItem,
                             onPlayLive = onPlayLive,
+                            privateAnchorFocus = privateAnchorFocus,
+                            onPrivateLongPress = {
+                                if (privateFlow == TvPrivateFlow.None && privateSourceId == null &&
+                                    repo.liveHiddenConfigs.isNotEmpty()
+                                ) {
+                                    privateFlow = TvPrivateFlow.SourceList()
+                                }
+                            },
                         )
                     }
                 }
             }
+        }
+        // 隐私会话覆盖层：渲染在全局 rememberSaveable 宫格 overlay 之前，库网格用 overlay
+        // 内部普通 remember 状态，绝不与全局 hubLibraryOpen 共享，也不跨 Activity 重建恢复。
+        if (privateSourceId != null) {
+            TvPrivateSessionOverlay(
+                repo = repo,
+                sourceId = privateSourceId!!,
+                onClose = { privateSourceId = null },
+                onOpenDetail = { itemId -> onOpenPrivateDetail(itemId, privateSourceId!!) },
+            )
         }
         // 媒体库宫格页覆盖层：首页封面卡打开，盖在页面内容上、抽屉之下。
         // 页内操作弹层（搜索 / 匹配 / 刮削等）的 BackHandler 组合更晚先命中，
@@ -377,6 +428,19 @@ internal fun TvRoot(
                     onBack = { hubLibraryOpen = false },
                 )
             }
+        }
+        // 隐藏入口弹窗链（列表 / 密码 / 管理 / 解锁），只挂一份且互斥渲染内部层。
+        if (privateFlow != TvPrivateFlow.None) {
+            TvPrivateSourceDialogs(
+                repo = repo,
+                flow = privateFlow,
+                onFlowChange = { privateFlow = it },
+                onOpenSource = { cfg ->
+                    privateFlow = TvPrivateFlow.None
+                    privateSourceId = cfg.id
+                },
+                onClose = { privateFlow = TvPrivateFlow.None },
+            )
         }
         // 侧边导航抽屉：菜单键弹出，含品牌标 + 六个页签 + 源管理入口。
         TvNavDrawer(

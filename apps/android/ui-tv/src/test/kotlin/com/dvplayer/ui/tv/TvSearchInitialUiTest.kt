@@ -69,6 +69,7 @@ class TvSearchInitialUiTest {
         server: List<MediaItem> = emptyList(),
     ) = FakeDvRepo(context).apply {
         seedSource("s1", "主源")
+        markConnected("s1", "主源")
         makeReady()
         browseResult = DiscoveryResult(items = browse, total = browse.size, more = false)
         searchResult = SearchResult(items = server)

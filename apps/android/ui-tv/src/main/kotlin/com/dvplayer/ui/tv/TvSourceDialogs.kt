@@ -68,6 +68,7 @@ fun TvSourceManagerDialogs(
     onPlayItem: (String) -> Unit = {},
     onPlayLive: (url: String, title: String, headersJson: String, proxy: String) -> Unit =
         { _, _, _, _ -> },
+    onSavePrivate: (suspend (SourceConfig, String, (Boolean, String?) -> Unit) -> Unit)? = null,
 ) {
     val repo = LocalDvRepo.current
 
@@ -95,20 +96,24 @@ fun TvSourceManagerDialogs(
 
     manager.form?.let { target ->
         val initialCfg = target.initial
-        TvSourceFormDialog(
-            initial = initialCfg,
-            presetKind = target.presetKind,
-            // 网盘源编辑态的「删除」入口：先收编辑弹层，再开删除确认。
-            onDelete = if (initialCfg != null && TvSourceKinds.isCloud(initialCfg.kind)) {
-                {
-                    manager.form = null
-                    manager.openDelete(initialCfg)
-                }
-            } else {
-                null
-            },
-            onDismiss = { manager.form = null },
-        )
+        // 普通编辑入口拒绝打开已隐藏源（回调收到隐私 id 也不弹表单）。
+        if (initialCfg == null || !repo.isPrivateSource(initialCfg.id)) {
+            TvSourceFormDialog(
+                initial = initialCfg,
+                presetKind = target.presetKind,
+                // 网盘源编辑态的「删除」入口：先收编辑弹层，再开删除确认。
+                onDelete = if (initialCfg != null && TvSourceKinds.isCloud(initialCfg.kind)) {
+                    {
+                        manager.form = null
+                        manager.openDelete(initialCfg)
+                    }
+                } else {
+                    null
+                },
+                onDismiss = { manager.form = null },
+                onSavePrivate = onSavePrivate,
+            )
+        }
     }
 
     manager.custom?.let { target ->
@@ -119,6 +124,7 @@ fun TvSourceManagerDialogs(
     }
 
     manager.actionsFor?.let { cfg ->
+      if (!repo.isPrivateSource(cfg.id)) {
         val liveLibrary = repo.libraryOf(cfg.id).firstOrNull { it.category == "live" }
         TvSourceActionSheet(
             cfg = cfg,
@@ -139,6 +145,7 @@ fun TvSourceManagerDialogs(
             },
             onDismiss = { manager.actionsFor = null },
         )
+      }
     }
 
     manager.live?.let { target ->

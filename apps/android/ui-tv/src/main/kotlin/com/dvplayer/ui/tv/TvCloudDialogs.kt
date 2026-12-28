@@ -46,6 +46,7 @@ import com.dvplayer.core.CatalogNode
 import com.dvplayer.core.CatalogPreferences
 import com.dvplayer.core.CatalogRule
 import com.dvplayer.core.SourceConfig
+import com.dvplayer.data.CloudCatalogRepository
 import com.dvplayer.data.CloudNodes
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.ScrapePrefs
@@ -289,8 +290,10 @@ internal fun TvCloudDirectoryPickerDialog(
     configs: List<SourceConfig>,
     onPick: (CatalogNode) -> Unit,
     onDismiss: () -> Unit,
+    scopedCatalogSourceId: String? = null,
 ) {
     val palette = DvTheme.palette
+    val catalog = remember(repo, scopedCatalogSourceId) { tvCloudCatalogFor(repo, scopedCatalogSourceId) }
     val scope = rememberCoroutineScope()
     val stack = remember { mutableStateListOf<CatalogNode>() }
     var entries by remember { mutableStateOf<List<CatalogNode>>(emptyList()) }
@@ -307,7 +310,7 @@ internal fun TvCloudDirectoryPickerDialog(
         error = null
         val node = current ?: return@LaunchedEffect
         loading = true
-        runCatchingNoCancellation { repo.catalog.page(node, cursor = 0, limit = 100, sort = "name") }
+        runCatchingNoCancellation { catalog.page(node, cursor = 0, limit = 100, sort = "name") }
             .onSuccess {
                 entries = it.nodes.filter { child -> child.isFolder }
                 next = it.next
@@ -364,7 +367,7 @@ internal fun TvCloudDirectoryPickerDialog(
                         scope.launch {
                             loading = true
                             runCatchingNoCancellation {
-                                repo.catalog.page(current, cursor = cursor, limit = 100, sort = "name")
+                                catalog.page(current, cursor = cursor, limit = 100, sort = "name")
                             }.onSuccess {
                                 entries = entries + it.nodes.filter { child -> child.isFolder }
                                 next = it.next
@@ -404,8 +407,10 @@ internal fun TvCloudCreateScreen(
     configs: List<SourceConfig>,
     onBack: () -> Unit,
     onCreated: (Long) -> Unit,
+    scopedCatalogSourceId: String? = null,
 ) {
     val palette = DvTheme.palette
+    val catalog = remember(repo, scopedCatalogSourceId) { tvCloudCatalogFor(repo, scopedCatalogSourceId) }
     val scope = rememberCoroutineScope()
     var name by remember(initialRoots) { mutableStateOf(initialRoots.firstOrNull()?.name?.takeIf { it.isNotBlank() && it != "根目录" } ?: "网盘媒体库") }
     var mode by remember { mutableStateOf("auto") }
@@ -432,7 +437,7 @@ internal fun TvCloudCreateScreen(
         val root = roots.firstOrNull() ?: return
         val cursor = if (append) ruleCursor ?: return else 0L
         loadingRules = true
-        runCatchingNoCancellation { repo.catalog.page(root, cursor = cursor, limit = 100, sort = "name") }
+        runCatchingNoCancellation { catalog.page(root, cursor = cursor, limit = 100, sort = "name") }
             .onSuccess { page ->
                 page.nodes.filter { it.isFolder }.forEach { node ->
                     if (!rules.containsKey(node.key)) rules[node.key] = TvRuleDraft(node)
@@ -478,6 +483,7 @@ internal fun TvCloudCreateScreen(
         TvCloudDirectoryPickerDialog(
             repo = repo,
             configs = configs,
+            scopedCatalogSourceId = scopedCatalogSourceId,
             onPick = { node ->
                 if (roots.none { it.key == node.key }) roots.add(node)
                 rules.clear()
@@ -741,14 +747,14 @@ internal fun TvCloudCreateScreen(
                                 } else {
                                     overrides.toList()
                                 }
-                                val id = repo.catalog.create(
+                                val id = catalog.create(
                                     name = groupName,
                                     mode = selectedMode,
                                     roots = groupRoots,
                                     online = allow,
                                     rules = groupRules,
                                 )
-                                repo.catalog.scan(id)
+                                catalog.scan(id)
                                 if (first == 0L) first = id
                             }
                         } catch (err: Throwable) {
@@ -774,8 +780,10 @@ internal fun TvCloudScrapePrefsDialog(
     libraryId: Long?,
     onDismiss: () -> Unit,
     onSaved: () -> Unit,
+    scopedCatalogSourceId: String? = null,
 ) {
     val palette = DvTheme.palette
+    val catalog = remember(repo, scopedCatalogSourceId) { tvCloudCatalogFor(repo, scopedCatalogSourceId) }
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -787,7 +795,7 @@ internal fun TvCloudScrapePrefsDialog(
 
     LaunchedEffect(libraryId) {
         if (libraryId != null) {
-            runCatchingNoCancellation { repo.catalog.preferences(libraryId) }
+            runCatchingNoCancellation { catalog.preferences(libraryId) }
                 .onSuccess { data: CatalogPreferences ->
                     inherit = data.inherit
                     online = data.online
@@ -942,7 +950,7 @@ internal fun TvCloudScrapePrefsDialog(
                                 if (libraryId == null) {
                                     repo.scrapePrefs.update(normalized)
                                 } else {
-                                    repo.catalog.savePreferences(libraryId, online, inherit, normalized)
+                                    catalog.savePreferences(libraryId, online, inherit, normalized)
                                 }
                             }.exceptionOrNull()
                             saving = false
@@ -969,8 +977,10 @@ internal fun TvCloudMatchDialog(
     postersOnly: Boolean,
     onDismiss: () -> Unit,
     onDone: () -> Unit,
+    scopedCatalogSourceId: String? = null,
 ) {
     val palette = DvTheme.palette
+    val catalog = remember(repo, scopedCatalogSourceId) { tvCloudCatalogFor(repo, scopedCatalogSourceId) }
     val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf(row.title.ifBlank { row.node.name }) }
     var year by remember { mutableStateOf(row.year?.toString().orEmpty()) }
@@ -1027,9 +1037,9 @@ internal fun TvCloudMatchDialog(
         scope.launch {
             runCatchingNoCancellation {
                 if (postersOnly) {
-                    repo.catalog.posters(libraryId, row.asset, kind, tmdb!!)
+                    catalog.posters(libraryId, row.asset, kind, tmdb!!)
                 } else {
-                    repo.catalog.searchTmdb(
+                    catalog.searchTmdb(
                         id = libraryId,
                         asset = row.asset,
                         kind = kind,
@@ -1062,7 +1072,7 @@ internal fun TvCloudMatchDialog(
             busy = true
             scope.launch {
                 runCatchingNoCancellation {
-                    repo.catalog.applyPoster(
+                    catalog.applyPoster(
                         id = libraryId,
                         asset = row.asset,
                         revision = row.revision,
@@ -1094,7 +1104,7 @@ internal fun TvCloudMatchDialog(
         busy = true
         scope.launch {
             runCatchingNoCancellation {
-                repo.catalog.applyMatch(
+                catalog.applyMatch(
                     id = libraryId,
                     asset = row.asset,
                     revision = row.revision,

@@ -16,6 +16,8 @@ import com.dvplayer.core.SearchResult
 import com.dvplayer.core.SourceConfig
 import com.dvplayer.core.SourceConnection
 import com.dvplayer.data.DvRepository
+import com.dvplayer.data.LibraryCollageOptions
+import com.dvplayer.data.privacy.PrivacyRules
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CopyOnWriteArrayList
@@ -200,8 +202,18 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
     override suspend fun itemSources(itemId: String): List<ItemSource> {
         sourcesCalls.incrementAndGet()
         sourcesError?.let { throw it }
-        return sourcesResult
+        return PrivacyRules.filterItemSources(sourcesResult, fakePrivateIds(), itemId, null)
     }
+
+    override suspend fun itemSources(itemId: String, privateSessionSourceId: String?): List<ItemSource> {
+        if (privateSessionSourceId == null) return itemSources(itemId)
+        sourcesCalls.incrementAndGet()
+        sourcesError?.let { throw it }
+        return PrivacyRules.filterItemSources(sourcesResult, fakePrivateIds(), itemId, privateSessionSourceId)
+    }
+
+    private fun fakePrivateIds(): Set<String> =
+        configs.mapNotNull { if (isPrivateSource(it.id)) it.id else null }.toSet()
 
     override suspend fun people(itemId: String): List<Person> {
         peopleCalls.incrementAndGet()
@@ -228,6 +240,68 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
     override suspend fun reconnect(sourceId: String) {
         reconnectCalls += sourceId
         reconnectResult?.let { connections[sourceId] = it }
+    }
+
+    // ------------------------------------------------------------ 隐私服务器注入点
+
+    /** 非空时 [addSource] 抛它（测事务回滚：隐私记录写入成功但源保存抛错）。 */
+    var addSourceError: Throwable? = null
+
+    /** [savePrivateSource] 的调用记录（源 id 与隐私密码草稿）；[savePrivateResult] 非空时直接返回它。 */
+    val savePrivateCalls = CopyOnWriteArrayList<Pair<String, String>>()
+    var savePrivateResult: Result<Unit>? = null
+
+    /** [unlockPrivateSource] 的自定义返回；默认返回 ok=true 并写入 [connections]（避开 JNI）。 */
+    var unlockBehavior: ((SourceConfig) -> SourceConnection?)? = null
+    val unlockCalls = CopyOnWriteArrayList<String>()
+
+    override fun addSource(config: SourceConfig, coverOptions: LibraryCollageOptions?) {
+        addSourceError?.let { throw it }
+        super.addSource(config, coverOptions)
+    }
+
+    override suspend fun savePrivateSource(config: SourceConfig, privacyPassword: String): Result<Unit> {
+        savePrivateCalls += config.id to privacyPassword
+        savePrivateResult?.let { return it }
+        return super.savePrivateSource(config, privacyPassword)
+    }
+
+    override suspend fun unlockPrivateSource(config: SourceConfig): SourceConnection? {
+        unlockCalls += config.id
+        val custom = unlockBehavior
+        val conn = if (custom != null) {
+            custom.invoke(config)
+        } else {
+            SourceConnection(id = config.id, name = config.name, kind = config.kind, ok = true)
+        }
+        if (conn != null) connections[config.id] = conn
+        return conn
+    }
+
+    /** [unhidePrivateSource] 的调用记录；测试替身不做真实 hub 增量挂载（JNI 不可用）。 */
+    val unhideCalls = CopyOnWriteArrayList<String>()
+
+    override suspend fun unhidePrivateSource(sourceId: String): Boolean {
+        unhideCalls += sourceId
+        val removed = privacyStore.remove(sourceId)
+        if (!removed) return false
+        reloadPrivacyRecords()
+        val cfg = configs.firstOrNull { it.id == sourceId }
+        if (cfg != null) {
+            connections[sourceId] = SourceConnection(id = cfg.id, name = cfg.name, kind = cfg.kind, ok = true)
+        }
+        return true
+    }
+
+    /** 往本机隐私存储写一条记录并刷新可观察快照（模拟长按列表数据源）。 */
+    fun seedPrivateRecord(sourceId: String, password: String? = null) {
+        val record = if (password.isNullOrEmpty()) {
+            com.dvplayer.core.privacy.PrivacySourceRecord.passwordless()
+        } else {
+            com.dvplayer.core.privacy.PrivacySourceRecord.passwordProtected(password, iterations = 1_000)
+        }
+        privacyStore.save(sourceId, record)
+        reloadPrivacyRecords()
     }
 
     /** 落一个源进 SourceStore（configs 同步；不触发建连）。 */

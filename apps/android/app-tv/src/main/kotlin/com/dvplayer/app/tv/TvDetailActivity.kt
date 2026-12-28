@@ -15,6 +15,7 @@ import com.dvplayer.data.DvRepository
 import com.dvplayer.design.DvTheme
 import com.dvplayer.ui.tv.LocalDvRepo
 import com.dvplayer.ui.tv.TvDensityScale
+import com.dvplayer.ui.tv.TV_DETAIL_PRIVATE_SESSION_EXTRA
 import com.dvplayer.ui.tv.TvDetailScreen
 
 /**
@@ -35,6 +36,7 @@ class TvDetailActivity : ComponentActivity() {
         TvTransitions.registerDetailTransitions(this)
         goFullscreen()
         val itemId = intent.getStringExtra("item").orEmpty()
+        val privateSessionSourceId = intent.getStringExtra(TV_DETAIL_PRIVATE_SESSION_EXTRA)
         setContent {
             TvDensityScale {
                 val context = LocalContext.current
@@ -54,10 +56,16 @@ class TvDetailActivity : ComponentActivity() {
                             onOpenDetail = { openId ->
                                 startActivity(
                                     Intent(this, TvDetailActivity::class.java)
-                                        .putExtra("item", openId),
+                                        .putExtra("item", openId)
+                                        .apply {
+                                            if (privateSessionSourceId != null) {
+                                                putExtra(TV_DETAIL_PRIVATE_SESSION_EXTRA, privateSessionSourceId)
+                                            }
+                                        },
                                 )
                                 TvTransitions.openDetail(this)
                             },
+                            privateSessionSourceId = privateSessionSourceId,
                         )
                     }
                 }
