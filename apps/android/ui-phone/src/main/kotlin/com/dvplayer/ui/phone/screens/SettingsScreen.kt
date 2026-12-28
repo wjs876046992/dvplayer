@@ -59,6 +59,41 @@ import com.dvplayer.ui.phone.data.SubtitleStylePrefs
 import com.dvplayer.ui.phone.data.SyncPrefs
 
 /**
+ * 设置页图标配色（iOS 设置页思路）：每行一个固定色相，和主题强调色解耦——
+ * 强调色用户可改、不跟图标身份绑死，同时打破「所有图标同色同底」的单调。
+ *
+ * 瓦片底取同色相低饱和填充（浅 10% / 深 16%，与 accentSoft 同档），字形用同色相
+ * 墨色、深浅各一个值：字形在瓦片上清晰，瓦片又不与卡片底混色。色相取值浅色
+ * 700 档 / 深色 300 档，保证相邻行换色后一眼可分。
+ */
+internal enum class SettingTone(
+    private val lightInk: Color,
+    private val darkInk: Color,
+) {
+    Blue(Color(0xFF1D4ED8), Color(0xFF93C5FD)),
+    Violet(Color(0xFF6D28D9), Color(0xFFC4B5FD)),
+    Rose(Color(0xFFBE185D), Color(0xFFF9A8D4)),
+    Amber(Color(0xFFB45309), Color(0xFFFCD34D)),
+    Green(Color(0xFF15803D), Color(0xFF86EFAC)),
+    Teal(Color(0xFF0E7490), Color(0xFF67E8F9)),
+    Indigo(Color(0xFF4338CA), Color(0xFFA5B4FC)),
+    Slate(Color(0xFF475569), Color(0xFFCBD5E1)),
+    ;
+
+    /** 图标瓦片底：浅 / 深取墨色 10% / 16% 填充。 */
+    @Composable
+    fun tile(): Color {
+        val p = DvTheme.palette
+        return (if (p.isDark) darkInk else lightInk)
+            .copy(alpha = if (p.isDark) 0.16f else 0.10f)
+    }
+
+    /** 字形颜色：浅取深档、深取亮档，对瓦片底都有足够对比。 */
+    @Composable
+    fun ink(): Color = if (DvTheme.palette.isDark) darkInk else lightInk
+}
+
+/**
  * 设置子页面路由：设置主页只放分组入口，点进来在本 tab 内
  * 切到对应子页面配置该组。分组与原设置页的分组标题一一对应，不增删参数。
  */
@@ -231,82 +266,97 @@ private fun SettingsHome(
                 bottom = TabReserve,
             ),
         ) {
+            // 三组卡片：组题在卡外（与子页同一规格）。带图标的入口行之间
+            // 不画分割线（§11.4），靠分组卡片和图标色相拉开层级。
             item {
+                GroupTitle("内容与源")
+                Spacer(Modifier.height(8.dp))
                 CardBox {
-                SettingRow(
-                    glyph = DvGlyph.Folder,
-                    label = "媒体源",
-                    subtitle = if (sourceCount == 0) "还没有源" else "$sourceCount 个源",
-                    onClick = { onOpen(SettingsRoute.Sources) },
-                    trailing = { EntryChevron() },
-                )
-                SettingDivider()
-                SettingRow(
-                    glyph = DvGlyph.Play,
-                    label = "播放",
-                    subtitle = "缓存 ${PlaybackPrefs.cacheLabel(playback.cacheMinutes)}" +
-                        " · 缓冲 ${PlaybackPrefs.label(playback.bufferSizeMb)}",
-                    onClick = { onOpen(SettingsRoute.Playback) },
-                    trailing = { EntryChevron() },
-                )
-                SettingDivider()
-                SettingRow(
-                    glyph = DvGlyph.Subtitle,
-                    label = "字幕",
-                    subtitle = "当前样式：${subtitleStyle.style.preset.label}",
-                    onClick = { onOpen(SettingsRoute.Subtitle) },
-                    trailing = { EntryChevron() },
-                )
-                SettingDivider()
-                SettingRow(
-                    glyph = DvGlyph.Audio,
-                    label = "弹幕",
-                    subtitle = if (danmaku.settings.enabled) "已启用" else "已关闭",
-                    onClick = { onOpen(SettingsRoute.Danmaku) },
-                    trailing = { EntryChevron() },
-                )
-                SettingDivider()
-                SettingRow(
-                    glyph = DvGlyph.Star,
-                    label = "外观",
-                    subtitle = "${appearance.mode.label} · $accentLabel",
-                    onClick = { onOpen(SettingsRoute.Appearance) },
-                    trailing = { EntryChevron() },
-                )
-                SettingDivider()
-                SettingRow(
-                    glyph = DvGlyph.Link,
-                    label = "发现",
-                    subtitle = discoverSummary,
-                    onClick = { onOpen(SettingsRoute.Discover) },
-                    trailing = { EntryChevron() },
-                )
-                SettingDivider()
-                SettingRow(
-                    glyph = DvGlyph.Star,
-                    label = "网盘媒体库与刮削",
-                    subtitle = "自动刮削、TMDB 与搜索范围",
-                    onClick = { onOpen(SettingsRoute.CloudScrape) },
-                    trailing = { EntryChevron() },
-                )
-                SettingDivider()
-                SettingRow(
-                    glyph = DvGlyph.Refresh,
-                    label = "同步",
-                    subtitle = syncSummary,
-                    onClick = { onOpen(SettingsRoute.Sync) },
-                    trailing = { EntryChevron() },
-                )
-                SettingDivider()
-                SettingRow(
-                    glyph = DvGlyph.Settings,
-                    label = "关于",
-                    subtitle = version,
-                    onClick = { onOpen(SettingsRoute.About) },
-                    trailing = { EntryChevron() },
-                )
+                    SettingRow(
+                        glyph = DvGlyph.Folder,
+                        tone = SettingTone.Blue,
+                        label = "媒体源",
+                        subtitle = if (sourceCount == 0) "还没有源" else "$sourceCount 个源",
+                        onClick = { onOpen(SettingsRoute.Sources) },
+                        trailing = { EntryChevron() },
+                    )
+                    SettingRow(
+                        glyph = DvGlyph.Link,
+                        tone = SettingTone.Rose,
+                        label = "发现",
+                        subtitle = discoverSummary,
+                        onClick = { onOpen(SettingsRoute.Discover) },
+                        trailing = { EntryChevron() },
+                    )
+                    SettingRow(
+                        glyph = DvGlyph.Grid,
+                        tone = SettingTone.Indigo,
+                        label = "网盘媒体库与刮削",
+                        subtitle = "自动刮削、TMDB 与搜索范围",
+                        onClick = { onOpen(SettingsRoute.CloudScrape) },
+                        trailing = { EntryChevron() },
+                    )
+                    SettingRow(
+                        glyph = DvGlyph.Refresh,
+                        tone = SettingTone.Teal,
+                        label = "同步",
+                        subtitle = syncSummary,
+                        onClick = { onOpen(SettingsRoute.Sync) },
+                        trailing = { EntryChevron() },
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                GroupTitle("播放与显示")
+                Spacer(Modifier.height(8.dp))
+                CardBox {
+                    SettingRow(
+                        glyph = DvGlyph.Play,
+                        tone = SettingTone.Amber,
+                        label = "播放",
+                        subtitle = "缓存 ${PlaybackPrefs.cacheLabel(playback.cacheMinutes)}" +
+                            " · 缓冲 ${PlaybackPrefs.label(playback.bufferSizeMb)}",
+                        onClick = { onOpen(SettingsRoute.Playback) },
+                        trailing = { EntryChevron() },
+                    )
+                    SettingRow(
+                        glyph = DvGlyph.Subtitle,
+                        tone = SettingTone.Violet,
+                        label = "字幕",
+                        subtitle = "当前样式：${subtitleStyle.style.preset.label}",
+                        onClick = { onOpen(SettingsRoute.Subtitle) },
+                        trailing = { EntryChevron() },
+                    )
+                    SettingRow(
+                        glyph = DvGlyph.Audio,
+                        tone = SettingTone.Green,
+                        label = "弹幕",
+                        subtitle = if (danmaku.settings.enabled) "已启用" else "已关闭",
+                        onClick = { onOpen(SettingsRoute.Danmaku) },
+                        trailing = { EntryChevron() },
+                    )
+                    SettingRow(
+                        glyph = DvGlyph.Star,
+                        tone = SettingTone.Blue,
+                        label = "外观",
+                        subtitle = "${appearance.mode.label} · $accentLabel",
+                        onClick = { onOpen(SettingsRoute.Appearance) },
+                        trailing = { EntryChevron() },
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                GroupTitle("系统")
+                Spacer(Modifier.height(8.dp))
+                CardBox {
+                    SettingRow(
+                        glyph = DvGlyph.Settings,
+                        tone = SettingTone.Slate,
+                        label = "关于",
+                        subtitle = version,
+                        onClick = { onOpen(SettingsRoute.About) },
+                        trailing = { EntryChevron() },
+                    )
+                }
             }
-        }
 
             item { Spacer(Modifier.height(12.dp)) }
         }
@@ -327,7 +377,8 @@ private fun EntryChevron() {
 // ------------------------------------------------------------------ 统一行样式
 //
 // 设置页风格基线（UI-DESIGN v4 令牌化，数值对账见 DesignTokensTests）：
-//   行内边距 横 12dp / 竖 12dp（4dp 节奏，行高 ≥48dp）；图标 32dp 圆角 9dp 槽 + 8dp 间距；
+//   行内边距 横 12dp / 竖 12dp（4dp 节奏，行高 ≥48dp）；图标 32dp 圆角 9dp 槽 + 8dp 间距，
+//   图标槽按 [SettingTone] 固定色相分色（相邻行不同色相），不与主题强调色绑死；
 //   行标题 15sp（Body）+ Medium；副标题 12.5sp（Caption）、muted（≥4.5:1），与标题间距 4dp；
 //   右侧静态当前值 12.5sp（Caption）一律 p.text（accent 只留给选中/激活态；添加/清除这类
 //   动作链接才用 accentInk）；
@@ -353,6 +404,7 @@ internal fun SettingRow(
     label: String,
     value: String? = null,
     subtitle: String? = null,
+    tone: SettingTone = SettingTone.Blue,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -364,7 +416,7 @@ internal fun SettingRow(
             .padding(horizontal = DvSpace.CardPad, vertical = DvSpace.CardPad),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconBox(glyph)
+        IconBox(glyph, tone)
         Spacer(Modifier.width(8.dp))
         if (subtitle != null) {
             Column(Modifier.weight(1f)) {
@@ -524,18 +576,20 @@ internal fun CardBox(content: @Composable () -> Unit) {
     }
 }
 
-/** 设置行左侧的图标槽：32dp 主色浅底、圆角 9dp + 16dp 图标（触控/对比规格）。 */
+/**
+ * 设置行左侧的图标槽：32dp 色相浅底、圆角 9dp + 16dp 图标（触控/对比规格）。
+ * 底色与字形取 [SettingTone] 同一色相的深浅两档，不再全页一个主色。
+ */
 @Composable
-internal fun IconBox(glyph: DvGlyph) {
-    val p = DvTheme.palette
+internal fun IconBox(glyph: DvGlyph, tone: SettingTone = SettingTone.Blue) {
     Box(
         modifier = Modifier
             .size(32.dp)
             .clip(RoundedCornerShape(DvRadius.Control))
-            .background(p.accentSoft),
+            .background(tone.tile()),
         contentAlignment = Alignment.Center,
     ) {
-        DvGlyph(glyph, tint = p.accentInk, sizeDp = 16)
+        DvGlyph(glyph, tint = tone.ink(), sizeDp = 16)
     }
 }
 

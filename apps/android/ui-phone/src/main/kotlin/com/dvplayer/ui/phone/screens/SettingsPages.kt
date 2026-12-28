@@ -197,21 +197,21 @@ internal fun SettingsPlaybackPage(
         item {
             CardBox {
                 // 分组卡内行与行之间留细线（用户裁决：线条留着）。
-                SettingRow(DvGlyph.Media, "默认内核", "自动")
+                SettingRow(DvGlyph.Media, "默认内核", "自动", tone = SettingTone.Blue)
                 SettingDivider()
                 CacheDurationRow(playback)
                 SettingDivider()
                 BufferSizeRow(playback)
                 SettingDivider()
-                SettingRow(DvGlyph.CheckCircle, "HDR10+ 切 Media3", null) {
+                SettingRow(DvGlyph.CheckCircle, "HDR10+ 切 Media3", null, tone = SettingTone.Green) {
                     DvToggle(playback.hdr10PlusToMedia3) { playback.chooseHdr10PlusToMedia3(it) }
                 }
                 SettingDivider()
-                SettingRow(DvGlyph.Play, "播完自动下一集", null) {
+                SettingRow(DvGlyph.Play, "播完自动下一集", null, tone = SettingTone.Rose) {
                     DvToggle(playback.autoNext) { playback.chooseAutoNext(it) }
                 }
                 SettingDivider()
-                SettingRow(DvGlyph.Restart, "预加载下一集", null) {
+                SettingRow(DvGlyph.Restart, "预加载下一集", null, tone = SettingTone.Violet) {
                     DvToggle(playback.prefetchNextEpisode) { playback.choosePrefetchNextEpisode(it) }
                 }
             }
@@ -238,6 +238,7 @@ private fun CacheDurationRow(prefs: PlaybackPrefs) {
         label = "缓存时长",
         value = PlaybackPrefs.cacheLabel(prefs.cacheMinutes),
         subtitle = "只预读这些分钟，小片不拉满",
+        tone = SettingTone.Amber,
         onClick = { sheet = true },
     )
     if (sheet) {
@@ -275,6 +276,7 @@ private fun BufferSizeRow(prefs: PlaybackPrefs) {
         label = "播放缓冲",
         value = PlaybackPrefs.label(prefs.bufferSizeMb),
         subtitle = "单文件缓存上限，原盘调大",
+        tone = SettingTone.Teal,
         onClick = { sheet = true },
     )
     if (sheet) {
@@ -743,13 +745,13 @@ internal fun SettingsAboutPage(
     SettingsSubPage(title = "关于", onBack = onBack) {
         item {
             CardBox {
-                SettingRow(DvGlyph.Star, "版本", version)
+                SettingRow(DvGlyph.Star, "版本", version, tone = SettingTone.Blue)
                 SettingDivider()
-                SettingRow(DvGlyph.Grid, "核心", coreVersion)
+                SettingRow(DvGlyph.Grid, "核心", coreVersion, tone = SettingTone.Indigo)
                 SettingDivider()
                 UpdateProxyRow(updatePrefs)
                 SettingDivider()
-                UpdateRow(updateState) {
+                UpdateRow(updateState, tone = SettingTone.Teal) {
                     when (val state = updateState) {
                         is UpdateUiState.Available -> updateDialog = state.release
                         is UpdateUiState.Checking, is UpdateUiState.Downloading -> Unit
