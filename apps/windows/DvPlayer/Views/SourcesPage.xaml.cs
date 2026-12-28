@@ -65,8 +65,23 @@ public partial class SourcesPage : Page
 
     private static async Task<DriveProfile> FetchProfileAsync(SourceConfig source, bool refresh)
     {
-        var data = await CloudCatalog.Call(new { op = "profile", source = source.Id, refresh }).ConfigureAwait(false);
-        return ParseProfile(data, source.Kind);
+        // 逐源计时日志（对齐建连日志的「source X -> ok/fail in Y ms」口径）：
+        // 服务器页打开时网盘资料是并发拉的，player.log 的时间戳能直接看出
+        // 各源是否重叠、谁最慢，排查「打开慢」不用靠总耗时猜。
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var data = await CloudCatalog.Call(new { op = "profile", source = source.Id, refresh }).ConfigureAwait(false);
+            System.Diagnostics.Trace.Write(
+                $"profile {source.Name} ({source.Kind}) -> ok in {sw.ElapsedMilliseconds} ms");
+            return ParseProfile(data, source.Kind);
+        }
+        catch (InvalidOperationException e)
+        {
+            System.Diagnostics.Trace.Write(
+                $"profile {source.Name} ({source.Kind}) -> fail in {sw.ElapsedMilliseconds} ms: {e.Message}");
+            throw;
+        }
     }
 
     private static DriveProfile ParseProfile(JsonElement data, string kind)
@@ -119,27 +134,46 @@ public partial class SourcesPage : Page
     {
         var refresh = _refreshProfiles;
         _refreshProfiles = false;
+        // 先把所有源的任务都发出去（单飞：已在飞的复用同一个任务），再逐个 await：
+        // 整页资料耗时 = 最慢一个源，而不是各源耗时之和；某个源失败只影响它
+        // 自己的卡片（兜底文案），与手机 / TV 端口径一致。
+        var started = new List<(SourceConfig Source, Task<DriveProfile> Pending)>();
         foreach (var source in sources)
         {
-            if (generation != _cardDataGeneration) return;
+            if (generation != _cardDataGeneration) break;
             if (!_loadingProfiles.TryGetValue(source, out var pending))
                 _loadingProfiles[source] = pending = FetchProfileAsync(source, refresh);
+            started.Add((source, pending));
+        }
+        foreach (var (source, pending) in started)
+        {
+            if (generation != _cardDataGeneration) break;
+            DriveProfile? profile = null;
             try
             {
-                var profile = await pending;
-                if (generation != _cardDataGeneration) return;
-                _profiles[source.Id] = (source, profile);
+                profile = await pending;
             }
             catch (InvalidOperationException)
             {
-                if (generation != _cardDataGeneration) return;
-                _profiles[source.Id] = (source, new(AddressSummary(source), "", null, "", 0, "账号资料暂时无法刷新"));
+                profile = null;
             }
             finally
             {
                 if (_loadingProfiles.GetValueOrDefault(source) == pending) _loadingProfiles.Remove(source);
             }
+            if (generation != _cardDataGeneration) break;
+            _profiles[source.Id] = profile != null
+                ? (source, profile)
+                : (source, new(AddressSummary(source), "", null, "", 0, "账号资料暂时无法刷新"));
             RefreshSources();
+        }
+        // 代际变了（源列表被改）就收尾：在飞的任务留在字典里给下一轮复用，
+        // 只清掉已不在列表里的源的条目，不留悬挂引用。
+        if (generation != _cardDataGeneration)
+        {
+            var live = sources.ToHashSet();
+            foreach (var stale in _loadingProfiles.Keys.Where(key => !live.Contains(key)).ToList())
+                _loadingProfiles.Remove(stale);
         }
     }
 

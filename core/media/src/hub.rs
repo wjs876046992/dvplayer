@@ -4643,4 +4643,171 @@ mod tests {
         );
         assert!(!error.contains("条线路"), "单线路不该带线路数前缀：{error}");
     }
+
+    /// 登录响应按用户名延时的桩服务：`uN` 的登录请求延时 N × `step`，其它请求立即回。
+    ///
+    /// 给 [`connect_many`] 做并发口径用：延时由源的用户名决定，多个源同时登录
+    /// 时各延各的、互不排队（每个连接一个线程），墙钟时间就能区分「并发」与「串行」。
+    fn spawn_delayed_login_server(
+        step: Duration,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_server = stop.clone();
+        let server = std::thread::spawn(move || {
+            while !stop_server.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        // 每个连接一个线程：多源并发登录时各自的延时互不阻塞。
+                        std::thread::spawn(move || {
+                            socket.set_nonblocking(false).unwrap();
+                            socket
+                                .set_read_timeout(Some(Duration::from_secs(5)))
+                                .unwrap();
+                            // 收完头部 + Content-Length 声明的正文。
+                            let mut buf: Vec<u8> = Vec::new();
+                            let mut chunk = [0u8; 1024];
+                            let mut need: Option<usize> = None;
+                            loop {
+                                let read = match socket.read(&mut chunk) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => n,
+                                };
+                                buf.extend_from_slice(&chunk[..read]);
+                                if need.is_none() {
+                                    if let Some(pos) =
+                                        buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                    {
+                                        let head = String::from_utf8_lossy(&buf[..pos])
+                                            .to_ascii_lowercase();
+                                        let len = head
+                                            .lines()
+                                            .find_map(|line| {
+                                                line.strip_prefix("content-length:")
+                                            })
+                                            .and_then(|v| v.trim().parse::<usize>().ok())
+                                            .unwrap_or(0);
+                                        need = Some(pos + 4 + len);
+                                    }
+                                }
+                                if buf.len() >= need.unwrap_or(usize::MAX) {
+                                    break;
+                                }
+                            }
+                            let text = String::from_utf8_lossy(&buf).into_owned();
+                            // 只有登录（POST）才延时；延迟探测的 GET 立即回，
+                            // 免得把「建连并发」的口径污染成「探测并发」。
+                            let delay = if text.starts_with("POST") {
+                                let n = text
+                                    .find("\"username\":\"u")
+                                    .and_then(|p| text.as_bytes().get(p + 13).copied())
+                                    .map(|b| b.saturating_sub(b'0') as u32)
+                                    .unwrap_or(0);
+                                step * n
+                            } else {
+                                Duration::ZERO
+                            };
+                            if !delay.is_zero() {
+                                std::thread::sleep(delay);
+                            }
+                            let body = r#"{"code":0,"data":{"token":"t"}}"#;
+                            let reply = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = socket.write_all(reply.as_bytes());
+                            let _ = socket.flush();
+                        });
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        (url, stop, server)
+    }
+
+    /// 并发建连必须真并行、回调必须逐源流式：4 个源登录分别延时 0 / 300 / 600 / 900ms。
+    ///
+    /// 串行的话整轮至少 0+300+600+900 = 1.8s；并发的话整轮约等于最慢的一档
+    /// （~0.9s），且最快源的回调远早于最慢源登录完成就要到达——界面靠这个
+    /// 逐条点亮卡片，谁连完谁先显示，不等最慢的。
+    #[test]
+    fn connect_many_logs_in_parallel() {
+        use std::sync::Mutex;
+
+        let (url, stop, server) = spawn_delayed_login_server(Duration::from_millis(300));
+
+        let configs: Vec<SourceConfig> = (0..4)
+            .map(|i| SourceConfig {
+                id: format!("s{i}"),
+                name: format!("源{i}"),
+                kind: "fnos".into(),
+                base: url.clone(),
+                username: format!("u{i}"),
+                password: "p".into(),
+                data_dir: String::new(),
+                paths: Vec::new(),
+                proxy: String::new(),
+                online_scrape: false,
+                lines: Vec::new(),
+                line_names: Default::default(),
+                ..SourceConfig::default()
+            })
+            .collect();
+
+        let started = Instant::now();
+        let callback_at = Mutex::new(Vec::<(String, Duration)>::new());
+        let results = connect_many(&configs, |_config, result, info| {
+            if result.is_ok() {
+                callback_at
+                    .lock()
+                    .unwrap()
+                    .push((info.id.clone(), started.elapsed()));
+            }
+        });
+        let elapsed = started.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        server.join().unwrap();
+
+        assert!(
+            results.iter().all(|r| r.ok),
+            "有源没连上：{:?}",
+            results.iter().map(|r| (&r.id, &r.ok, &r.error)).collect::<Vec<_>>()
+        );
+        // 并发口径用「各源登录耗时之和 vs 整轮墙钟」判断，不依赖机器绝对速度：
+        // 延时设计 0/300/600/900ms，串行时两者约等于 1:1；并发时各源重叠，
+        // 之和应明显超过墙钟（这里要求至少多出 30%）。
+        let total_ms: u64 = results.iter().map(|r| r.ms).sum();
+        eprintln!(
+            "connect_many 并发口径：整轮 {elapsed:?}，各源耗时之和 {total_ms}ms（串行应 ≈ 1:1）"
+        );
+        assert!(
+            u128::from(total_ms) * 10 > elapsed.as_millis() * 13,
+            "建连没有重叠（疑似串行）：各源耗时之和 {total_ms}ms，整轮 {:?}",
+            elapsed
+        );
+        let calls = callback_at.lock().unwrap();
+        assert_eq!(calls.len(), 4, "每个源都应回调一次：{calls:?}");
+        let first = calls.iter().min_by_key(|(_, at)| *at).expect("没有回调");
+        assert_eq!(first.0, "s0", "最先回调的应是无延时的源：{calls:?}");
+        // 流式语义：快源的回调必须早于慢源登录完成（慢源自己的耗时），
+        // 而不是整轮结束才一起到——界面靠这个逐条点亮卡片。
+        let slowest_ms = results.iter().map(|r| r.ms).max().unwrap_or(0);
+        assert!(
+            first.1.as_millis() < u128::from(slowest_ms),
+            "快源的回调被慢源拖住了：{:?}，最慢源耗时 {slowest_ms}ms",
+            calls
+        );
+    }
 }

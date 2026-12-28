@@ -440,6 +440,17 @@ open class DvRepository(context: Context) {
                     // 不要改回转主线程。
                     h.addManyStream(padded) { conn ->
                         connections[conn.id] = conn
+                        // 逐源计时日志：哪个源慢、慢在哪一眼可见（对齐桌面端
+                        // player.log 的「source X -> ok/fail in Y ms」口径），
+                        // 排查「打开慢」时不用靠总耗时猜。
+                        Log.d(
+                            "DvSource",
+                            "source ${conn.name} (${conn.kind}) -> " +
+                                (if (conn.ok) "ok" else "fail") + " in ${conn.ms} ms" +
+                                (conn.error?.takeIf { it.isNotBlank() }?.let { ": $it" }
+                                    ?: conn.latencyMs?.let { " · 延迟 ${it}ms" }
+                                    ?: ""),
+                        )
                         // early refresh（对齐桌面端 applyConnection）：第一个源连上
                         // 就预取一轮库列表，内容首页不必等最慢的源把整轮建连拖完。
                         // 调度只置标志 + 起后台协程，不在建连线程里同步跑 FFI。
@@ -468,10 +479,13 @@ open class DvRepository(context: Context) {
                 }
                 applyLibraries(h)
                 val libAt = System.currentTimeMillis()
+                // 最慢源单列：整轮耗时约等于它（各源并发），排查「打开慢」先看它。
+                val slowest = list.maxByOrNull { it.ms }
                 Log.d(
                     "DvSource",
                     "connect 耗时：配置 ${cfgAt - t0}ms · 建连 ${connAt - cfgAt}ms" +
-                        " · 库 ${libAt - connAt}ms · 合计 ${libAt - t0}ms",
+                        " · 库 ${libAt - connAt}ms · 合计 ${libAt - t0}ms" +
+                        (slowest?.let { " · 最慢 ${it.name}(${it.kind}) ${it.ms}ms" } ?: ""),
                 )
                 list
             }

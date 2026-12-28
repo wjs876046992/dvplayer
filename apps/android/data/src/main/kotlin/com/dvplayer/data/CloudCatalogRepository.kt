@@ -18,6 +18,8 @@ import com.dvplayer.core.CatalogRequest
 import com.dvplayer.core.CloudCatalogApi
 import com.dvplayer.core.SourceConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -124,6 +126,33 @@ class CloudCatalogRepository(
             },
             CatalogProfile.serializer(),
         )
+
+    /**
+     * 批量取网盘账号资料：各源并发拉取、逐源隔离失败、完成一个回报一个。
+     *
+     * 服务器列表页打开时要把所有 p115 / quark 源的头像 / 昵称 / 会员 / 容量
+     * 刷一遍。串行 await 会让整页资料加载时间变成各源网络耗时之和（一个慢
+     * 源拖住后面全部）；核心的 profile 缓存只短暂持锁、网络请求在锁外，
+     * 并发调用安全（TV 端卡片各自拉取已是这个口径）。
+     *
+     * [onResult] 在每个源拉取结束时回调（回到调用方协程的调度器上，可安全
+     * 写 UI 状态）：成功给 [CatalogProfile]，失败给异常——只标记对应源，
+     * 不影响其它源；协程取消（[CancellationException]）原样上抛，不当作
+     * 单源失败吞掉。
+     */
+    suspend fun profiles(
+        refresh: Boolean = false,
+        onResult: (sourceId: String, result: Result<CatalogProfile>) -> Unit,
+    ): Unit = coroutineScope {
+        configs()
+            .filter { it.kind == "p115" || it.kind == "quark" }
+            .forEach { cfg ->
+                async {
+                    val result = runCatchingNoCancellation { profile(cfg.id, refresh) }
+                    onResult(cfg.id, result)
+                }
+            }
+    }
 
     suspend fun home(): CatalogHome =
         typed(buildJsonObject { put("op", JsonPrimitive("home")) }, CatalogHome.serializer())

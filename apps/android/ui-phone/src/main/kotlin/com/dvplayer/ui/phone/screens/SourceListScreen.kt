@@ -103,7 +103,6 @@ import com.dvplayer.data.SourceAddress
 import com.dvplayer.data.SourceState
 import com.dvplayer.data.sourceErrorLine
 import com.dvplayer.data.sourceBrandColor
-import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.ui.phone.ui.rememberCustomSourceVersion
 import com.dvplayer.data.sourceOfflineIndexText
 import com.dvplayer.data.sourceSubtitle
@@ -197,15 +196,15 @@ fun SourceListScreen(
         // 旧结果不能冒充新一轮的（与 CloudFolderScreen.fetchPage 同一约定）。
         val tickAtRequest = state.profileTick
         val refresh = tickAtRequest > 0
-        for (cfg in targets) {
-            runCatchingNoCancellation { repo.catalog.profile(cfg.id, refresh) }
-                .onSuccess {
-                    state.cloudProfiles = state.cloudProfiles + (cfg.id to it)
-                    state.cloudProfileErrors = state.cloudProfileErrors - cfg.id
-                }
-                .onFailure {
-                    state.cloudProfileErrors = state.cloudProfileErrors + (cfg.id to "账号资料暂时无法刷新")
-                }
+        // 各源并发拉资料、完成一个点亮一个（与 TV 逐卡拉取同口径）；
+        // 串行 await 会让整页资料时间变成各源网络耗时之和。
+        repo.catalog.profiles(refresh) { id, result ->
+            result.onSuccess {
+                state.cloudProfiles = state.cloudProfiles + (id to it)
+                state.cloudProfileErrors = state.cloudProfileErrors - id
+            }.onFailure {
+                state.cloudProfileErrors = state.cloudProfileErrors + (id to "账号资料暂时无法刷新")
+            }
         }
         state.profilesLoadedKey = cloudProfileKey
         state.profilesLoadedTick = tickAtRequest
