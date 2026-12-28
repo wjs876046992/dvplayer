@@ -224,6 +224,13 @@ public final class Core: @unchecked Sendable {
         try await perform { hub in dv_hub_libraries(hub) }
     }
 
+    /// 媒体库列表 + 各源读取失败原因（[libraries] 的带失败清单口径）：
+    /// 登录成功而库列表请求被服务端拒绝的源（如 403）会带在 errors 里，
+    /// 界面据此解释「已连接却没内容」，不再静默缺源。
+    public func librariesDetailed() async throws -> LibrariesDetailed {
+        try await perform { hub in dv_hub_libraries_detailed(hub) }
+    }
+
     /// 自定义源 v2 首页；只查询指定源，返回的条目 ID 已带源前缀。
     public func customHome(_ sourceId: String) async throws -> HomeFeed {
         try await perform { hub in sourceId.withCString { dv_hub_custom_home(hub, $0) } }

@@ -693,8 +693,38 @@
           <!-- 内容区 -->
           <StackPanel x:Name="OverviewContent" Margin="32,26,32,44">
 
+            <!-- 错误卡态的顶部占位：hero 收起后滚动内容顶到窗口顶，会钻到悬浮
+                 顶栏（52px）底下；这块透明占位只在错误卡态显示，给卡片让出
+                 顶栏下方的间距。 -->
+            <Border x:Name="HomeErrorTopSpacer" Height="56" Visibility="Collapsed" />
+
+            <!-- 加载失败错误态（库列表 / 自定义源首页）：与 mac 首页错误卡同版式
+                 （图标 + 标题 + 逐源原因 + 重试胶囊钮，居中、surface 底 + 细描边），
+                 真全空时接管主区域；hero 一并收起，不留半截横幅。有内容时不出卡，
+                 失败信息只进底部 StatusText 诊断行（见代码）。 -->
+            <Border x:Name="HomeErrorCard" Visibility="Collapsed" Margin="0,0,0,16"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"
+                    CornerRadius="{StaticResource TokenRadiusCard}">
+              <StackPanel Margin="24,56" HorizontalAlignment="Center">
+                <TextBlock Text="&#xE72C;" FontFamily="{StaticResource IconFont}"
+                           FontSize="34" Foreground="{DynamicResource LineBrush}"
+                           HorizontalAlignment="Center" />
+                <TextBlock x:Name="HomeErrorTitle" FontSize="16" FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextBrush}"
+                           HorizontalAlignment="Center" Margin="0,14,0,0" />
+                <TextBlock x:Name="HomeErrorReasons" FontSize="12.5"
+                           Foreground="{DynamicResource FaintBrush}" TextAlignment="Center"
+                           TextWrapping="Wrap" MaxWidth="720"
+                           HorizontalAlignment="Center" Margin="0,14,0,0" />
+                <Button x:Name="HomeErrorRetry" Style="{StaticResource AccentButton}"
+                        Content="重试" Padding="20,9" HorizontalAlignment="Center"
+                        Margin="0,14,0,0" Click="OnHomeRetryClick" />
+              </StackPanel>
+            </Border>
+
             <!-- 继续观看（参考图：hero 下面第一块） -->
-            <Grid Margin="0,0,0,11">
+            <Grid x:Name="ContinueHeader" Margin="0,0,0,11">
               <TextBlock Text="继续观看" Style="{StaticResource SectionTitle}" FontSize="16" />
               <!-- 计数和 mac 的 SectionTitle trailing 同一档（14），不跟着 Caption 走。
                    有去处时箭头由按钮统一画（UI-DESIGN §6.3），文案里不拼 ›。 -->
@@ -711,7 +741,7 @@
                 </StackPanel>
               </Button>
             </Grid>
-            <Grid>
+            <Grid x:Name="ContinueRowGrid">
               <controls:HorizontalRow>
                 <ItemsControl x:Name="ContinueRow" ItemTemplate="{StaticResource ContinueTemplate}">
                   <ItemsControl.ItemsPanel>

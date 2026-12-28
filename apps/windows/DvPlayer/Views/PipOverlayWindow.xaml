@@ -24,7 +24,7 @@
         MouseEnter="OnOverlayMouseEnter" MouseLeave="OnOverlayMouseLeave">
     <!-- 左上角标题徽标：当前集标题（信息类常显；无标题隐藏；不吃点击）。 -->
     <Border x:Name="TitleBadge" HorizontalAlignment="Left" VerticalAlignment="Top"
-            Margin="6" CornerRadius="4" Background="#80000000" Padding="6,2"
+            Margin="6" CornerRadius="{StaticResource TokenRadiusBadge}" Background="#80000000" Padding="6,2"
             MaxWidth="260" IsHitTestVisible="False" Visibility="Collapsed">
       <TextBlock x:Name="TitleText" Foreground="#F2FFFFFF" FontSize="11"
                  TextTrimming="CharacterEllipsis" />

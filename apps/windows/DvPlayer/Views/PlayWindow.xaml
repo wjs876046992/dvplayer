@@ -295,7 +295,7 @@
             <Grid.Effect>
               <DropShadowEffect Color="Black" BlurRadius="8" ShadowDepth="0" Opacity="0.7" />
             </Grid.Effect>
-            <Border BorderBrush="#E6FFFFFF" BorderThickness="1.5" CornerRadius="2.5" />
+            <Border BorderBrush="#E6FFFFFF" BorderThickness="1.5" CornerRadius="3" />
             <Border Width="9" Height="6.5" Background="#E6FFFFFF" CornerRadius="1.5"
                     HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,2,2" />
           </Grid>

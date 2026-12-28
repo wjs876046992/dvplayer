@@ -418,6 +418,17 @@ public sealed partial class MediaCore : IDisposable
         return Read(ptr, root => root.Deserialize<List<MediaLibraryDto>>(Json) ?? new());
     }
 
+    /// <summary>
+    /// <see cref="Libraries"/> 的带失败清单口径：登录成功（显示已连接）但库列表
+    /// 请求被服务端拒绝的源（如 403），把失败源 id 与原因一并带回，界面据此
+    /// 解释「已连接却没内容」，不再静默缺源。
+    /// </summary>
+    public ApiResult<LibrariesDetailedDto> LibrariesDetailed()
+    {
+        var ptr = dv_hub_libraries_detailed(_handle);
+        return Read(ptr, root => root.Deserialize<LibrariesDetailedDto>(Json)!);
+    }
+
     /// <summary>自定义源 v2 首页；只查询指定源，条目 ID 已带源前缀。</summary>
     public ApiResult<HomeFeedDto> CustomHome(string sourceId)
     {
@@ -807,6 +818,9 @@ public sealed partial class MediaCore : IDisposable
 
     [DllImport(Lib, EntryPoint = "dv_hub_libraries", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr dv_hub_libraries(HubHandle handle);
+
+    [DllImport(Lib, EntryPoint = "dv_hub_libraries_detailed", CallingConvention = CallingConvention.Cdecl)]
+    private static extern IntPtr dv_hub_libraries_detailed(HubHandle handle);
 
     [DllImport(Lib, EntryPoint = "dv_hub_custom_home", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr dv_hub_custom_home(
@@ -1238,6 +1252,14 @@ public sealed record MediaLibraryDto(
     string? PosterPath,
     string Category,
     int? ItemCount = null);
+
+/// <summary>媒体库列表 + 各源读取失败原因（dv_hub_libraries_detailed 的口径）。
+/// Libraries 是成功源返回的库（整表口径会跳过失败源）；Errors 是失败源 id 与
+/// 原因——登录成功（显示已连接）但库列表请求被服务端拒绝的源靠它解释
+/// 「已连接却没内容」，不再静默落成空态。</summary>
+public sealed record LibrariesDetailedDto(
+    List<MediaLibraryDto> Libraries,
+    List<SourceFailureDto>? Errors = null);
 
 public sealed record HomeFeedDto(List<HomeSectionDto> Sections);
 
