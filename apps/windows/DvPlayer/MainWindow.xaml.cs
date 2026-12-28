@@ -824,6 +824,76 @@ public partial class MainWindow : FluentWindow
                 await filePlayer.RunChapterProbeAsync(chapterDir);
                 await Task.Delay(300);
             }
+            else if (ArgumentAfter("--play-pip-shot") is { Length: > 0 } pipDir)
+            {
+                // 画中画自检：开 PiP → 悬停控件行取证 → 切集验证 → 收尾。
+                // 测试机锁屏时桌面 BitBlt 只能拍到锁屏，悬浮窗形态改走
+                // WPF 树渲染（RenderTargetBitmap，锁屏可用）；视频续播靠
+                // time-pos 日志 + mpv 解码帧（video-frame.png）作证。
+                Directory.CreateDirectory(pipDir);
+                await Task.Delay(9000);
+                filePlayer.ShowChromeForShot();
+                filePlayer.BringToFrontForShot();
+                await Task.Delay(600);
+                filePlayer.OpenPipForTest();
+                await Task.Delay(500);
+                filePlayer.LogPipWindowTruth("open+0.5");
+                // 悬停收敛验证：系统鼠标移进浮层 + ShowHoverForShot 兜底
+                // （合成输入到不了 WPF 事件链），截悬停态控件行。
+                filePlayer.HoverPipForShot(true);
+                await Task.Delay(700);
+                filePlayer.RaisePipForShot();
+                filePlayer.CapturePipOverlayForShot(Path.Combine(pipDir, "pip-hover.png"));
+                filePlayer.LogPipWindowTruth("hover");
+                // 控件行通道验证：快进 / 暂停 / 恢复播放，全走主窗同一出口
+                // （SeekBy ±10 / TogglePause），结果写 player.log。
+                filePlayer.TapPipControlForShot("forward");
+                await Task.Delay(800);
+                Trace.Write($"pipctl forward pos={filePlayer.PositionForShot:0.0}");
+                filePlayer.TapPipControlForShot("play");
+                await Task.Delay(400);
+                Trace.Write($"pipctl paused={filePlayer.PausedForShot}");
+                filePlayer.TapPipControlForShot("play");
+                await Task.Delay(400);
+                // 剧集态：注入双标题 playlist + 切集 override（同文件重载，
+                // 绕开核心取地址）；悬停行应显出左右切集钮。
+                filePlayer.EnableEpisodeSwitchOverrideForShot(localFile);
+                filePlayer.AttachEpisodePlaylistForShot(new List<PlayEpisode>
+                {
+                    new PlayEpisode($"file:{localFile}", "", "", null, "第一集"),
+                    new PlayEpisode("shot:next", "", "", null, "第二集"),
+                });
+                filePlayer.HoverPipForShot(true);
+                await Task.Delay(700);
+                filePlayer.RaisePipForShot();
+                filePlayer.CapturePipOverlayForShot(Path.Combine(pipDir, "pip-hover-series.png"));
+                // 点下一集：同一窗口重载新源，悬浮窗不关、视频在里面继续播。
+                filePlayer.TapPipControlForShot("next");
+                await Task.Delay(2500);
+                var posAfterSwitch1 = filePlayer.PositionForShot;
+                await Task.Delay(1500);
+                var posAfterSwitch2 = filePlayer.PositionForShot;
+                Trace.Write($"pipctl episode-switched continues=" +
+                            $"{posAfterSwitch2 > posAfterSwitch1 + 0.2} " +
+                            $"pos={posAfterSwitch1:0.0}->{posAfterSwitch2:0.0}");
+                // 视频帧证据：mpv 自己解码出的一帧（锁屏也能拍）。
+                Trace.Write("frame requested " +
+                            (filePlayer.SaveVideoFrameForShot(
+                                Path.Combine(pipDir, "video-frame.png")) ? "ok" : "no ipc"));
+                await Task.Delay(1500);
+                filePlayer.LogPipWindowTruth("episode-switched");
+                filePlayer.CapturePipOverlayForShot(Path.Combine(pipDir, "pip-episode-switched.png"));
+                filePlayer.HoverPipForShot(false);
+                await Task.Delay(700);
+                filePlayer.CapturePipOverlayForShot(Path.Combine(pipDir, "pip-unhover.png"));
+                filePlayer.ClosePipForTest();
+                await Task.Delay(1000);
+                filePlayer.LogPipWindowTruth("closed+1.0");
+                await Task.Delay(300);
+                filePlayer.Close();
+                Close();
+                return;
+            }
             else if (ArgumentAfter("--play-fullscreen-keys") is { Length: > 0 })
             {
                 // 回车 / Esc / F11 全屏快捷键回归：真实键盘事件，结果写 player.log。

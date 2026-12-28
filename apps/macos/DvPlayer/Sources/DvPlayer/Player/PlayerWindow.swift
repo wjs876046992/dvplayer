@@ -677,6 +677,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private var fittedAspect: Double = 0
     /// 视频画布（窗口最底层）。
     private var videoView: MpvVideoView?
+    /// 主窗内容容器：画中画开 / 关时视频画布在它和悬浮窗之间重挂。
+    private var contentContainer: NSView?
+    /// 控制条宿主（SwiftUI）：画布重挂回主窗时要保持在它下面。
+    private var chromeHost: NSView?
+    /// 画中画悬浮窗（nil = 没开）。
+    private var pipController: PipWindowController?
 
     /// 新播放窗的初始位置：居中，最多 1280×720，四周留点边。
     static func preferredFrame() -> NSRect {
@@ -732,6 +738,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         session.onToggleFullscreen = { [weak self] in self?.toggleFullscreen() }
         session.onToggleAlwaysOnTop = { [weak self] in self?.applyWindowLevel() }
         session.onVideoAspect = { [weak self] aspect in self?.fitWindowToVideo(aspect) }
+        session.onTogglePip = { [weak self] in self?.togglePip() }
+        // 引擎换实例（错误面板重试）：旧画布作废，画中画跟着收。
+        session.onEngineReplaced = { [weak self] in self?.closePip(reattach: false) }
 
         buildContentView()
         installKeyMonitor()
@@ -756,6 +765,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         container.autoresizingMask = [.width, .height]
         container.wantsLayer = true
         container.layer?.backgroundColor = NSColor.black.cgColor
+        contentContainer = container
 
         video.frame = container.bounds
         video.autoresizingMask = [.width, .height]
@@ -778,6 +788,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.layer?.isOpaque = false
         container.addSubview(hosting)
+        chromeHost = hosting
 
         window.contentView = container
         window.initialFirstResponder = hosting
@@ -877,6 +888,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     func toggleFullscreen() {
         guard let window else { return }
 
+        // 进全屏先把画中画收掉：悬浮窗会盖在全屏画面上，画布也得回主窗。
+        if session.isPipOpen {
+            closePip(reattach: true)
+        }
+
         session.isFullscreenSwitching = true
 
         if let saved = savedFrame, session.isFullscreen {
@@ -899,6 +915,99 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         // 先把「正在切全屏」清掉再同步：applyGeometry 会因这个标志直接返回，
         // 否则进出全屏后 mpv 的子窗口停在旧尺寸上。
         session.isFullscreenSwitching = false
+    }
+
+    // MARK: 画中画
+
+    /// 画中画开关：视频画布在主窗口和悬浮窗之间重挂。
+    /// mpv 的 render API 只允许一个渲染上下文，画面没法同时出现在两处，
+    /// 所以是「搬」不是「复制」。
+    func togglePip() {
+        if session.isPipOpen {
+            closePip(reattach: true)
+        } else {
+            openPip()
+        }
+    }
+
+    /// 开画中画：画布搬进播放窗所在屏右下角的无边框悬浮窗（默认置顶）；
+    /// 主窗口留黑底 + 控制条当控制壳。全屏中不开（悬浮窗会盖全屏画面）。
+    func openPip() {
+        guard let window, !session.isPipOpen, !session.isFullscreen,
+              let video = session.mpv?.videoView else { return }
+
+        let screen = window.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 720)
+        let pip = PipWindowController(visible: visible, videoAspect: session.videoAspect)
+        pip.onRequestClose = { [weak self] in self?.closePip(reattach: true) }
+
+        // 重挂画布：先从主窗容器摘下（画布的窗口观察者随之解绑），再挂进
+        // 悬浮窗（观察者重绑到悬浮窗）。GL 上下文不随重挂销毁，渲染接着走。
+        video.removeFromSuperview()
+        pip.insertVideo(video)
+
+        pipController = pip
+        session.pipController = pip
+        session.setPipOpen(true)
+        // 悬浮窗进度条的数据源 / 跳转出口（iina 口径：主窗收起后进度只看这里）。
+        pip.progressProvider = { [weak self] in
+            guard let session = self?.session else { return (0, 0) }
+            return (session.position, session.duration)
+        }
+        pip.onSeekRatio = { [weak self] ratio in
+            guard let session = self?.session, session.duration > 0 else { return }
+            session.seek(to: ratio * session.duration)
+        }
+        // 悬停控件行：切集 / 播放暂停 / 快进快退全走 session 现有通道
+        // （和主窗控制条、键盘同一出口），不另起路径。
+        pip.onPrevEpisode = { [weak self] in self?.session.previousEpisode() }
+        pip.onNextEpisode = { [weak self] in self?.session.nextEpisode() }
+        pip.onTogglePause = { [weak self] in self?.session.togglePause() }
+        pip.onSeekDelta = { [weak self] delta in self?.session.skip(delta) }
+        pip.stateProvider = { [weak self] in
+            guard let session = self?.session else { return (false, false, "") }
+            return (session.paused, session.playlist.count > 1,
+                    session.seriesTitle ?? session.title)
+        }
+        // orderFront 不抢 key：键盘焦点留在主窗，控制条快捷键照常。
+        //（showWindow 会把悬浮窗置 key，不用。）
+        pip.window?.orderFront(nil)
+        // 主窗收起：画中画期间不留大黑壳（控制收进悬浮窗悬停层）。
+        // 关画中画时画布回主窗、主窗跟着回来（closePip）。
+        window.orderOut(nil)
+        NSLog("[Play] pip open windowNumber=\(pip.window?.windowNumber ?? 0) " +
+              "frame=\(pip.window?.frame ?? .zero) aspect=\(session.videoAspect)")
+    }
+
+    /// 关画中画。
+    /// - Parameter reattach: `true` = 画布搬回主窗容器继续播（用户关悬浮窗 /
+    ///   进全屏）；`false` = 会话要结束了（主窗关闭 / 引擎被换），画布跟着
+    ///   悬浮窗走，不搬回。
+    func closePip(reattach: Bool) {
+        guard let pip = pipController else { return }
+        pipController = nil
+        session.pipController = nil
+        session.setPipOpen(false)
+
+        if reattach, let video = session.mpv?.videoView,
+           let container = contentContainer {
+            // 先搬回再关悬浮窗：画布的 close 观察者先重绑回主窗，悬浮窗的
+            // willClose 就不会误触 shutdownRenderContext。
+            video.removeFromSuperview()
+            video.frame = container.bounds
+            video.autoresizingMask = [.width, .height]
+            // 画布保持最底层（SwiftUI 控制条盖在上面）。
+            if let chromeHost {
+                container.addSubview(video, positioned: .below, relativeTo: chromeHost)
+            } else {
+                container.addSubview(video)
+            }
+            video.scheduleRender()
+            // 开画中画时主窗收起了：画布回主窗的同时主窗回来。
+            window?.makeKeyAndOrderFront(nil)
+        }
+        pip.closeWindow()
+        NSLog("[Play] pip closed reattach=\(reattach)")
     }
 
     // MARK: 窗口层级
@@ -1031,6 +1140,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             case 46: // m
                 session.toggleMute()
                 return true
+            case 35: // p：画中画开关
+                session.togglePip()
+                return true
             case 3: // f
                 session.toggleFullscreen()
                 return true
@@ -1109,6 +1221,12 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         }
         if savedFrame != nil {
             NSApp.presentationOptions = []
+        }
+
+        // 主窗关了，画中画跟着关：不留悬空悬浮窗。会话马上要停，画布不用
+        // 搬回（reattach = false，随悬浮窗一起走）。
+        if session.isPipOpen {
+            closePip(reattach: false)
         }
 
         // 刚播的那一集：详情页收到关闭通知后让选中集 / 媒体信息跟着它——
