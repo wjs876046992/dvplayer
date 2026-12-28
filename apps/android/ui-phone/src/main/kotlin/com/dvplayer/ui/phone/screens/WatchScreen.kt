@@ -92,11 +92,16 @@ fun WatchScreen(
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
 
-    LaunchedEffect(revision, resumeTick) {
+    LaunchedEffect(revision, resumeTick, repo.privacyRevision) {
         records = runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
+            .filterNot { repo.isPrivateSource(it.sourceId) }
         favorites = runCatchingNoCancellation { repo.favorites() }.getOrNull()?.items.orEmpty()
+            .filterNot { repo.isPrivateSource(it.sourceId) }
         loaded = true
     }
+    // 内存里已挂载解锁的隐私源也会出现在 records()/favorites() 原始返回里，渲染前再按当前隐私快照过滤一次。
+    val shownRecords = records.filterNot { repo.isPrivateSource(it.sourceId) }
+    val shownFavorites = favorites.filterNot { repo.isPrivateSource(it.sourceId) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.padding(horizontal = DvSpace.Gutter)) {
@@ -119,13 +124,13 @@ fun WatchScreen(
                 DvPill(
                     text = "继续观看",
                     selected = !showFavorites,
-                    badge = records.size,
+                    badge = shownRecords.size,
                     onClick = { showFavorites = false },
                 )
                 DvPill(
                     text = "收藏",
                     selected = showFavorites,
-                    badge = favorites.size,
+                    badge = shownFavorites.size,
                     onClick = { showFavorites = true },
                 )
             }
@@ -137,7 +142,7 @@ fun WatchScreen(
             // 播放记录在本地，正常很快；数据没回来时先铺骨架，别让页面空着。
             WatchSkeleton(wide = !showFavorites)
         } else if (showFavorites) {
-            if (favorites.isEmpty()) {
+            if (shownFavorites.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     EmptyHint(
                         glyph = DvGlyph.Heart,
@@ -158,7 +163,7 @@ fun WatchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(favorites, key = { it.id }) { item ->
+                    items(shownFavorites, key = { it.id }) { item ->
                         PosterCard(
                             item = item,
                             onClick = { onOpenDetail(item.id) },
@@ -171,7 +176,7 @@ fun WatchScreen(
                 }
             }
         } else {
-            if (records.isEmpty()) {
+            if (shownRecords.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     EmptyHint(
                         glyph = DvGlyph.Watch,
@@ -193,7 +198,7 @@ fun WatchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(records, key = { it.itemId }) { record ->
+                    items(shownRecords, key = { it.itemId }) { record ->
                         WideCard(
                             record = record,
                             onClick = { onPlay(record.itemId, record.parentId, record.title) },

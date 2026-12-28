@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -115,7 +116,8 @@ import java.util.UUID
 @Composable
 fun AddSourceSheet(
     onDismiss: () -> Unit,
-    onConfirm: (SourceConfig, LibraryCollageOptions) -> Unit,
+    /** 回调参数依次是源配置、海报墙选项、是否设为隐私、本次隐私密码（空即免密）；返回非空错误文案则保留表单与输入。 */
+    onConfirm: suspend (SourceConfig, LibraryCollageOptions, Boolean, String) -> String?,
     initial: SourceConfig? = null,
     /** 新增时「添加」弹框选中的类型；编辑时以 [initial] 为准。 */
     presetKind: String? = null,
@@ -185,6 +187,10 @@ fun AddSourceSheet(
     var proxy by remember { mutableStateOf(initial?.proxy.orEmpty()) }
     // 默认沿用旧行为：接受自签名证书（mpv 的 tls-verify=no）。只有 https 源才显示。
     var allowSelfSigned by remember { mutableStateOf(initial?.allowSelfSigned ?: true) }
+    // 普通表单只服务可见源，隐私开关默认关；隐私密码独立于登录密码，空字符串即免密。
+    var privateEnabled by remember { mutableStateOf(false) }
+    var privacyPassword by remember { mutableStateOf("") }
+    var submitError by remember { mutableStateOf<String?>(null) }
     var collage by remember(initial?.id, initialCollage) { mutableStateOf(initialCollage) }
     var collageStyleExpanded by remember { mutableStateOf(false) }
 
@@ -418,6 +424,8 @@ fun AddSourceSheet(
         if (closing) return
         closing = true
         val confirmedCollage = collage
+        val confirmedPrivate = privateEnabled
+        val confirmedPrivacyPassword = if (privateEnabled) privacyPassword else ""
         scope.launch {
             // 和 macOS / Windows 对齐：关掉面板就把进行中的 Plex 登录会话丢掉。
             plexSession?.let { session ->
@@ -425,12 +433,25 @@ fun AddSourceSheet(
                 withContext(Dispatchers.IO) { PlexLogin.cancel(session) }
             }
             progress.animateTo(0f, tween(230, easing = FastOutLinearInEasing))
-            if (confirm != null) onConfirm(confirm, confirmedCollage) else onDismiss()
+            if (confirm != null) {
+                val error = onConfirm(confirm, confirmedCollage, confirmedPrivate, confirmedPrivacyPassword)
+                if (error != null) {
+                    submitError = error
+                    closing = false
+                    progress.animateTo(
+                        1f,
+                        spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMedium),
+                    )
+                }
+            } else {
+                onDismiss()
+            }
         }
     }
 
     fun submit() {
         if (!canSubmit) return
+        submitError = null
         // 编辑已有源时类型锁定：沿用原类型（含 feiniu 旧别名），只有新增才用
         // 弹框里选的类型。#26 的规则，和 DvRepository 保存前的兜底同一份。
         val savedKind = lockedSourceKind(initial, kind)
@@ -1032,6 +1053,45 @@ fun AddSourceSheet(
                             color = p.faint,
                         )
                     }
+                    // 通用选项区（网盘、本地与媒体服务器都渲染）：隐私开关与独立密码草稿。
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("隐私服务器", style = DvType.Caption, color = p.text)
+                            Text(
+                                "从常规列表、搜索和观看记录中隐藏；长按「媒体库」标题进入",
+                                style = DvType.Micro,
+                                color = p.faint,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Box(Modifier.testTag("privacy-server-toggle")) {
+                            DvToggle(privateEnabled) { on ->
+                                privateEnabled = on
+                                if (!on) privacyPassword = ""
+                                submitError = null
+                            }
+                        }
+                    }
+                    Field(
+                        "隐私密码",
+                        privacyPassword,
+                        { if (it.length <= 256) privacyPassword = it },
+                        "留空则无需隐私密码",
+                        isSecret = true,
+                        enabled = privateEnabled,
+                        modifier = Modifier.testTag("privacy-password-input"),
+                    )
+                    if (submitError != null) {
+                        Text(
+                            submitError!!,
+                            style = DvType.Micro,
+                            color = p.danger,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                     // 和设置页的开关行同一套版式：左侧主文案 + 说明，右侧控件。
                     Row(
                         Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -1589,12 +1649,15 @@ private fun Field(
     placeholder: String,
     isSecret: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     val p = DvTheme.palette
     val (revealed, toggleReveal) = rememberSecretReveal()
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
+        enabled = enabled,
         singleLine = true,
         label = { Text(label, style = DvType.Micro, color = p.faint) },
         placeholder = { Text(placeholder, style = DvType.Caption, color = p.faint) },
@@ -1616,6 +1679,6 @@ private fun Field(
             trailing
         },
         shape = RoundedCornerShape(DvRadius.Control),
-        modifier = Modifier.fillMaxWidth().imeBringIntoView(),
+        modifier = modifier.fillMaxWidth().imeBringIntoView(),
     )
 }

@@ -70,6 +70,7 @@ class DetailSkeletonUiTest {
         override suspend fun detailVersions(
             itemId: String,
             currentOnly: Boolean,
+            privateSessionSourceId: String?,
         ): List<ItemSource> = emptyList()
     }
 

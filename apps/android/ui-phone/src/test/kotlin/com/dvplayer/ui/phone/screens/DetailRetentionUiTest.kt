@@ -111,6 +111,7 @@ class DetailRetentionUiTest {
         override suspend fun detailVersions(
             itemId: String,
             currentOnly: Boolean,
+            privateSessionSourceId: String?,
         ): List<ItemSource> {
             versionsCalls++
             return versionRows[itemId] ?: fallbackVersions

@@ -702,11 +702,20 @@ class PlaybackActivity : ComponentActivity() {
         val recordScope = rememberCoroutineScope()
         val refreshEpisodeRecords: () -> Unit = {
             recordScope.launch {
+                val repo = DvRepoHolder.repo
                 val fresh = withContext(Dispatchers.IO) {
-                    runCatchingNoCancellation { DvRepoHolder.repo?.records() }.getOrNull()
+                    runCatchingNoCancellation { repo?.records() }.getOrNull()
                 }
                 // 拿到才覆盖：核心没就绪 / 请求失败时保留上一份快照。
-                if (fresh != null) episodeRecords = fresh
+                // 历史上下文只放行非隐私源记录；正在播放的隐私源自身记录照常放行。
+                if (fresh != null) {
+                    val currentSourceId = playingItemId.substringBefore(':')
+                    episodeRecords = if (repo != null) {
+                        fresh.filter { !repo.isPrivateSource(it.sourceId) || it.sourceId == currentSourceId }
+                    } else {
+                        fresh
+                    }
+                }
             }
         }
         // 有选集才值得拉：电影没有集，面板也不会停在选集上。

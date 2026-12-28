@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dvplayer.core.CatalogProfile
 import com.dvplayer.data.CloudNodes
+import com.dvplayer.data.CloudCatalogRepository
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.design.DvGlyph
@@ -271,6 +272,7 @@ fun CloudProfileCard(
     sourceId: String,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
+    catalog: CloudCatalogRepository = repo.catalog,
 ) {
     val p = DvTheme.palette
     val scope = rememberCoroutineScope()
@@ -287,7 +289,7 @@ fun CloudProfileCard(
         // 刷新计数记发请求时的快照：响应在飞期间用户再点刷新，这份
         // 旧一轮的资料不能冒充新一轮的结果（否则那一轮被静默吞掉）。
         val tickAtRequest = state.tick
-        runCatchingNoCancellation { repo.catalog.profile(sourceId, refresh) }
+        runCatchingNoCancellation { catalog.profile(sourceId, refresh) }
             .onSuccess {
                 state.profile = it
                 state.warning = it.warning.takeIf { w -> w.isNotBlank() }

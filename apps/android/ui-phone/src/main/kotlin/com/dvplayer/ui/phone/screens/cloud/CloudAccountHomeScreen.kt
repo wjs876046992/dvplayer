@@ -49,6 +49,7 @@ import com.dvplayer.core.CatalogNode
 import com.dvplayer.core.CatalogShortcut
 import com.dvplayer.core.MediaLibrary
 import com.dvplayer.core.PlayRecord
+import com.dvplayer.data.CloudCatalogRepository
 import com.dvplayer.data.CloudNodes
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.runCatchingNoCancellation
@@ -82,6 +83,10 @@ fun CloudAccountHomeScreen(
     onOpenLibrary: (Long, String) -> Unit,
     onOpenDetail: (String) -> Unit,
     onOpenWatch: () -> Unit,
+    /** 网盘查询视图：默认非隐私聚合视图；隐私会话传仅放行该源的 scoped 视图。 */
+    catalog: CloudCatalogRepository = repo.catalog,
+    /** 私有云会话归属源 id；普通会话为 null。 */
+    privateSourceId: String? = null,
 ) {
     val p = DvTheme.palette
     val context = LocalContext.current
@@ -118,7 +123,7 @@ fun CloudAccountHomeScreen(
         // 的 fetchPage 同一约定）。
         val revisionAtRequest = repo.catalogRevision
         val tickAtRequest = state.tick
-        runCatchingNoCancellation { repo.catalog.home() }
+        runCatchingNoCancellation { catalog.home() }
             .onSuccess { state.home = it; state.error = null }
             .onFailure { state.error = it.message }
         state.records = runCatchingNoCancellation { repo.records() }
@@ -192,7 +197,7 @@ fun CloudAccountHomeScreen(
             }
         }
         item(key = "profile-$sourceId") {
-            CloudProfileCard(repo = repo, sourceId = sourceId)
+            CloudProfileCard(repo = repo, sourceId = sourceId, catalog = catalog)
         }
         // 和桌面网盘首页同序：继续观看在媒体库 / 文件之前，首屏就能看到，
         // 不再被底部浮空 tab 挡住；没有记录时整段隐藏，减少无效占位。
@@ -303,6 +308,8 @@ fun CloudAccountHomeScreen(
     if (manageShortcuts) {
         CloudShortcutManagerDialog(
             repo = repo,
+            catalog = catalog,
+            privateSourceId = privateSourceId,
             shortcuts = shortcuts,
             onDismiss = { manageShortcuts = false },
             onChanged = { state.tick++ },
