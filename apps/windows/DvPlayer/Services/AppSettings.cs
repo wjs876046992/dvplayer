@@ -28,6 +28,7 @@ public sealed class AppSettings
     public List<SourceConfig> Sources { get; set; } = new();
 
     /// <summary>设备本地隐私源记录（源 id → 盐哈希记录）。不进 SourceConfig，不随 WebDAV 同步导出。</summary>
+    [JsonConverter(typeof(PrivacySourcesJsonConverter))]
     public Dictionary<string, PrivacySourceRecord> PrivacySources { get; set; } = new();
 
     public string? LastSourceId { get; set; }
@@ -293,10 +294,11 @@ public sealed class AppSettings
         }
     }
 
-    public static AppSettings Load()
-    {
-        var path = FilePath;
+    public static AppSettings Load() => LoadFrom(FilePath);
 
+    /// <summary>从指定路径加载（测试用临时文件，不碰用户真实配置）。</summary>
+    public static AppSettings LoadFrom(string path)
+    {
         try
         {
             if (File.Exists(path))
@@ -307,13 +309,16 @@ public sealed class AppSettings
                 settings.Unseal();
                 // 老配置可能把凭据写在地址里（smb://用户名:pass@host）：
                 // 读进来就迁移进账号密码字段，之后挂载走字段，存盘也不再带密码落盘。
-                settings.Sources = settings.Sources
+                settings.Sources = (settings.Sources ?? new List<SourceConfig>())
                     .Select(StripInlineCredentials)
                     .ToList();
                 settings.SubtitleStyle = settings.SubtitleStyle?.Normalized();
                 settings.Danmaku = settings.Danmaku?.Normalized();
                 settings.LibraryCollages ??= new();
-                settings.PrivacySources ??= new Dictionary<string, PrivacySourceRecord>(StringComparer.Ordinal);
+                // 隐私记录逐条故障关闭归一：只接受显式合法免密或受保护记录，
+                // 缺字段 / null / 类型错误 / 未知版本 / 坏哈希一律换成受保护哨兵。
+                settings.PrivacySources =
+                    PrivacyPasswordHasher.NormalizeMap(settings.PrivacySources);
                 // 不要按本机源过滤：同步包里对方源的首页/封面配置要原样保留，
                 // 再次导出时带回去，否则会被核心当成「已删除」并报冲突。
                 settings.LibraryCollages = settings.LibraryCollages
@@ -348,11 +353,13 @@ public sealed class AppSettings
         return new AppSettings();
     }
 
-    public bool Save()
+    public bool Save() => SaveTo(FilePath);
+
+    /// <summary>写到指定路径（测试用临时文件，不碰用户真实配置）。</summary>
+    public bool SaveTo(string path)
     {
         lock (SaveLock)
         {
-            var path = FilePath;
             var temp = path + ".tmp";
 
             try

@@ -86,8 +86,8 @@ public partial class PrivateServersDialog : Window
         for (var i = 0; i < hidden.Count; i++)
         {
             var source = hidden[i];
-            var hasPassword = settings.PrivacySources.TryGetValue(source.Id, out var record) &&
-                              record is { HasPassword: true };
+            var hasPassword = !(settings.PrivacySources.TryGetValue(source.Id, out var record) &&
+                                PrivacyPasswordHasher.IsPasswordless(record));
 
             var outer = new Border
             {
@@ -220,8 +220,8 @@ public partial class PrivateServersDialog : Window
                 return;
             }
 
-            // 每次进入都按最新记录的 hasPassword 决定是否弹密码框；已挂载也不跳过。
-            if (record.HasPassword)
+            // 每次进入都按最新记录决定是否弹密码框；只有显式合法的免密记录才跳过。
+            if (!PrivacyPasswordHasher.IsPasswordless(record))
             {
                 var passed = await VerifySourcePasswordAsync(id, "输入隐私密码");
                 if (!passed) return;
@@ -261,7 +261,7 @@ public partial class PrivateServersDialog : Window
         try
         {
             var record = LatestRecord(id);
-            if (record is { HasPassword: true })
+            if (record is null || !PrivacyPasswordHasher.IsPasswordless(record))
             {
                 var passed = await VerifySourcePasswordAsync(id, "管理隐私设置需验证当前密码");
                 if (!passed) return;
@@ -286,7 +286,7 @@ public partial class PrivateServersDialog : Window
     private void RefreshManageStatus()
     {
         var record = _manageSourceId is null ? null : LatestRecord(_manageSourceId);
-        var hasPassword = record is { HasPassword: true };
+        var hasPassword = record is null || !PrivacyPasswordHasher.IsPasswordless(record);
         ManageStatusText.Text = hasPassword ? "当前状态：已设置隐私密码" : "当前状态：无隐私密码（选中免密直进）";
         ManageStatusText.Tag = hasPassword;
         SavePasswordButton.IsEnabled = NewPasswordBox.Password.Length > 0 && !_flowBusy;

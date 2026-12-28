@@ -184,7 +184,7 @@ internal fun PrivateSourceDialogs(
         if (!controller.canInteractWithRows) return
         if (repo.liveHiddenConfigs.none { it.id == cfg.id }) return
         val record = runCatching { repo.latestPrivacyRecord(cfg.id) }.getOrNull()
-        if (record == null || record.hasPassword) {
+        if (record == null || !record.canEnterWithoutPassword) {
             controller.showPassword(cfg.id, forManage = false)
         } else {
             startUnlock(cfg.id)
@@ -196,9 +196,9 @@ internal fun PrivateSourceDialogs(
         if (repo.liveHiddenConfigs.none { it.id == cfg.id }) return
         val record = runCatching { repo.latestPrivacyRecord(cfg.id) }.getOrNull()
         when {
-            record?.hasPassword == true -> controller.showPassword(cfg.id, forManage = true)
-            record != null -> controller.showManage(cfg.id)
-            else -> controller.showList()
+            record == null -> controller.showList()
+            record.canEnterWithoutPassword -> controller.showManage(cfg.id)
+            else -> controller.showPassword(cfg.id, forManage = true)
         }
     }
 
@@ -318,7 +318,7 @@ private fun HiddenSourceListSheet(
                 }
                 LazyColumn(modifier = Modifier.fillMaxWidth()) {
                     items(rows, key = { it.id }) { cfg ->
-                        val hasPassword = repo.privacyRecords[cfg.id]?.hasPassword != false
+                        val hasPassword = repo.privacyRecords[cfg.id]?.canEnterWithoutPassword != true
                         val rowBusy = unlockingSourceId == cfg.id
                         Row(
                             modifier = Modifier

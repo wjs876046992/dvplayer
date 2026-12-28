@@ -13,6 +13,8 @@ import com.dvplayer.data.SearchPrefs
 import com.dvplayer.design.DvTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -222,6 +224,58 @@ class TvSearchInitialUiTest {
         compose.mainClock.advanceTimeBy(300)
         settle()
         compose.onNodeWithText("没有找到「xyz」").assertExists()
+    }
+
+    @Test
+    fun `hiding a source drops its items from cached initial index and local results`() {
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "主源")
+            seedSource("s2", "次源")
+            markConnected("s1", "主源")
+            markConnected("s2", "次源")
+            makeReady()
+            browseResult = DiscoveryResult(
+                items = listOf(
+                    mediaItem("s1:lyb", "琅琊榜"),
+                    MediaItem(id = "s2:lldq", title = "流浪地球", kind = "movie", sourceId = "s2"),
+                ),
+                total = 2,
+                more = false,
+            )
+            searchResult = SearchResult(items = emptyList())
+        }
+        render(repo)
+        awaitIndex(repo)
+        type("l")
+        clickKey("搜索")
+        settle()
+        compose.onNodeWithText("琅琊榜").assertExists()
+        compose.onNodeWithText("流浪地球").assertExists()
+
+        fun allScopeKey(hidden: Set<String>): String {
+            val normal = repo.normalConfigs
+            val plan = repo.searchScopePrefs.resolve(
+                normal.map { it.id }.toSet(),
+                normal.associate { it.id to it.name },
+                normal.firstOrNull()?.id,
+            )
+            return initialIndexKey(plan, hidden)
+        }
+
+        val keyBefore = allScopeKey(emptySet())
+        assertNotNull("可见源的 All 索引应已进缓存", TvInitialIndexCache.get(keyBefore))
+
+        // 把次源标记为隐私隐藏：缓存键换新、索引与本地结果立刻剔除其条目。
+        repo.seedPrivateRecord("s2", null)
+        val keyAfter = allScopeKey(setOf("s2"))
+        assertFalse("隐藏源后缓存键必须变化", keyBefore == keyAfter)
+        awaitUi { TvInitialIndexCache.get(keyAfter) != null }
+        settle()
+        compose.onNodeWithText("流浪地球").assertDoesNotExist()
+        compose.onNodeWithText("琅琊榜").assertExists()
+        val cached = TvInitialIndexCache.get(keyAfter).orEmpty()
+        assertTrue("新键缓存应包含可见源条目", cached.any { it.id == "s1:lyb" })
+        assertTrue("新键缓存不得含隐藏源条目", cached.all { it.sourceId != "s2" })
     }
 
     @Test

@@ -502,24 +502,47 @@ public sealed class AppServices
             }
 
             MediaCore? core = Core is { IsValid: true } existing ? existing : null;
+            var createdPrivateOnlyCore = false;
             if (core is null)
             {
-                try
+                // 没有现成 hub 时先把常规源按正常流程接上，避免只建一个仅含隐私源的
+                // hub 让常规源看起来已连接；常规源全失败时 ConnectAllCoreAsync 会
+                // 清掉自己的 core，再按需为本次挂载单独建 hub。
+                if (NormalSources.Count > 0)
                 {
-                    core = MediaCore.Create();
-                }
-                catch (Exception ex) when (ex is MediaCoreMissingException or DllNotFoundException or BadImageFormatException)
-                {
-                    Trace.Write("single mount create core failed: " + ex.Message);
-                    return new SingleMountResult(false, false, "媒体核心不可用", false);
-                }
-                if (core is null)
-                {
-                    return new SingleMountResult(false, false, "媒体核心不可用", false);
+                    await ConnectAllCoreAsync().ConfigureAwait(false);
+                    if (Core is { IsValid: true } connected)
+                    {
+                        core = connected;
+                        if (Connections.FirstOrDefault(c => c.Id == sourceId) is { Ok: true })
+                        {
+                            if (IsPrivateSource(sourceId)) NoteMountedPrivateSource(sourceId);
+                            else RemoveUnlockedPrivate(sourceId);
+                            return new SingleMountResult(true, true, null, true);
+                        }
+                    }
                 }
 
-                VersionCache.Bind(core.InstanceId, NormalSources);
-                Core = core;
+                if (core is null)
+                {
+                    try
+                    {
+                        core = MediaCore.Create();
+                    }
+                    catch (Exception ex) when (ex is MediaCoreMissingException or DllNotFoundException or BadImageFormatException)
+                    {
+                        Trace.Write("single mount create core failed: " + ex.Message);
+                        return new SingleMountResult(false, false, "媒体核心不可用", false);
+                    }
+                    if (core is null)
+                    {
+                        return new SingleMountResult(false, false, "媒体核心不可用", false);
+                    }
+
+                    VersionCache.Bind(core.InstanceId, NormalSources);
+                    Core = core;
+                    createdPrivateOnlyCore = true;
+                }
             }
 
             SourceConfig effective;
@@ -530,6 +553,11 @@ public sealed class AppServices
             catch (Exception ex)
             {
                 Trace.Write("single mount prepare " + DescribeSource(config) + " failed: " + ex.Message);
+                if (createdPrivateOnlyCore)
+                {
+                    Core = null;
+                    core.Dispose();
+                }
                 UpsertConnection(new SourceConnection(config.Id, config.Name, config.Kind, false, "网络挂载失败"));
                 RaiseConnectionChanged();
                 return new SingleMountResult(false, false, "无法准备该服务器的连接，请稍后重试", false);
@@ -544,6 +572,11 @@ public sealed class AppServices
             catch (Exception ex)
             {
                 Trace.Write("single mount add failed: " + ex.Message);
+                if (createdPrivateOnlyCore)
+                {
+                    Core = null;
+                    core.Dispose();
+                }
                 UpsertConnection(new SourceConnection(config.Id, config.Name, config.Kind, false, "连接调用失败"));
                 RaiseConnectionChanged();
                 return new SingleMountResult(false, false, "连接服务器失败，请稍后重试", false);
@@ -569,6 +602,13 @@ public sealed class AppServices
                     Trace.Write("single mount offline libraries failed: " + ex.Message);
                 }
                 enterable = PrivacySourceRules.CanEnterMountedSource(false, true, hasLibraries);
+            }
+
+            if (createdPrivateOnlyCore && !enterable)
+            {
+                // 这次新建的 hub 只挂了这一个源，失败后不能留下空 hub 让 IsConnected 误报已连接。
+                Core = null;
+                core.Dispose();
             }
 
             if (enterable && IsPrivateSource(sourceId))
@@ -742,7 +782,12 @@ public sealed class AppServices
     /// <summary>启动时自动连一次。</summary>
     public Task<(bool Ok, string? Error)> ConnectSavedAsync()
     {
-        if (IsConnected)
+        var normalIds = NormalSources.Select(s => s.Id).ToList();
+        var connectedNormalIds = Connections
+            .Where(c => c.Ok)
+            .Select(c => c.Id)
+            .ToList();
+        if (ConnectSavedPolicy.CanShortCircuit(Core is { IsValid: true }, normalIds, connectedNormalIds))
         {
             return Task.FromResult((true, (string?)null));
         }

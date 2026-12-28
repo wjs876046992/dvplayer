@@ -136,10 +136,10 @@ internal fun TvPrivateSourceDialogs(
             repo.reloadPrivacyRecords()
             return
         }
-        if (record.hasPassword) {
-            onFlowChange(TvPrivateFlow.Password(cfg.id))
-        } else {
+        if (record.canEnterWithoutPassword) {
             startUnlock(cfg)
+        } else {
+            onFlowChange(TvPrivateFlow.Password(cfg.id))
         }
     }
 
@@ -150,7 +150,7 @@ internal fun TvPrivateSourceDialogs(
             val unlockingId = (current as? TvPrivateFlow.Unlocking)?.sourceId
             TvPrivateSourceListDialog(
                 hidden = hidden,
-                passwordSourceIds = repo.privacyRecords.filterValues { it.hasPassword }.keys,
+                passwordSourceIds = repo.privacyRecords.filterValues { !it.canEnterWithoutPassword }.keys,
                 unlockingId = unlockingId,
                 errorText = listState?.error,
                 initialFocusId = listState?.focusId ?: hidden.firstOrNull()?.id,
@@ -158,7 +158,7 @@ internal fun TvPrivateSourceDialogs(
                 onManage = { cfg ->
                     if (unlockingId == null) {
                         val record = runCatching { repo.latestPrivacyRecord(cfg.id) }.getOrNull()
-                        if (record != null && record.hasPassword) {
+                        if (record != null && !record.canEnterWithoutPassword) {
                             onFlowChange(TvPrivateFlow.VerifyForManage(cfg.id))
                         } else if (record != null) {
                             onFlowChange(TvPrivateFlow.Manage(cfg.id))
@@ -460,7 +460,7 @@ internal fun TvPrivateManageDialog(
     val useIme = tvUseSystemKeyboard(LocalTvKeyboardMode.current, tvHasUsableIme(context))
     TvImeFallbackNotice()
 
-    val hasPassword = repo.privacyRecords[cfg.id]?.hasPassword == true
+    val passwordRequired = repo.privacyRecords[cfg.id]?.canEnterWithoutPassword != true
     var draft by remember { mutableStateOf("") }
     var revealed by remember { mutableStateOf(false) }
     var editingPassword by remember { mutableStateOf(false) }
@@ -525,7 +525,7 @@ internal fun TvPrivateManageDialog(
                 Text("隐私管理 · ${cfg.name}", color = palette.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    if (hasPassword) "已设置隐私密码" else "无隐私密码",
+                    if (passwordRequired) "已设置隐私密码" else "无隐私密码",
                     color = palette.muted,
                     fontSize = 13.sp,
                 )

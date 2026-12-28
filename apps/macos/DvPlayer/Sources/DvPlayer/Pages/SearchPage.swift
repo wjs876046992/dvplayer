@@ -534,7 +534,7 @@ struct SearchPage: View {
         }
         let normalized = PrivacyFilterRules.buildNormalDiscoverPlan(
             plan: currentPlan,
-            isGlobalAll: state.settings.searchScope.kind == SearchScopeKinds.all,
+            isGlobalAll: currentPlan.crossSource && currentPlan.sources.isEmpty && currentPlan.libraries.isEmpty && !currentPlan.empty,
             nonPrivateSourceIds: state.normalSourceIdSet,
             mountedSourceIds: mountedIds,
             privateSourceIds: state.privateSourceIdSet,

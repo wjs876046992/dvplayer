@@ -109,12 +109,12 @@ sealed interface PhoneRoute {
     data class ManageMedia(val sourceId: String) : PhoneRoute
     /** 网盘目录浏览（115 / 夸克 catalog page）；私有会话子路由携带归属源 id。 */
     data class CloudFolder(val sourceId: String, val node: CatalogNode?, val privateSourceId: String? = null) : PhoneRoute
-    /** 自建网盘媒体库海报墙 / 管理工作台；私有会话子路由携带归属源 id。 */
+    /** 自建网盘媒体库海报墙 / 管理工作台；ownerSourceId 记录归属源（每次压栈必填，旧数据/测试可为空）。 */
     data class CloudLibrary(
         val libraryId: Long,
         val title: String,
         val manager: Boolean = false,
-        val privateSourceId: String? = null,
+        val ownerSourceId: String? = null,
     ) : PhoneRoute
 }
 
@@ -126,7 +126,7 @@ internal fun routeBelongsToSource(route: PhoneRoute, sourceId: String): Boolean 
     is PhoneRoute.MyMedia -> route.sourceId == sourceId
     is PhoneRoute.ManageMedia -> route.sourceId == sourceId
     is PhoneRoute.CloudFolder -> route.sourceId == sourceId || route.privateSourceId == sourceId
-    is PhoneRoute.CloudLibrary -> route.privateSourceId == sourceId
+    is PhoneRoute.CloudLibrary -> route.ownerSourceId == sourceId
     is PhoneRoute.Detail -> route.itemId.substringBefore(':') == sourceId
 }
 
@@ -149,8 +149,10 @@ internal fun canRenderRouteForSession(
         val scopedOk = route.privateSourceId == null || privateSessionSourceId == route.privateSourceId
         ownerOk && scopedOk
     }
-    is PhoneRoute.CloudLibrary ->
-        route.privateSourceId == null || privateSessionSourceId == route.privateSourceId
+    is PhoneRoute.CloudLibrary -> {
+        val owner = route.ownerSourceId
+        owner == null || !isPrivateSource(owner) || privateSessionSourceId == owner
+    }
     is PhoneRoute.Detail -> {
         val sid = route.itemId.substringBefore(':')
         !isPrivateSource(sid) || privateSessionSourceId == sid
@@ -249,6 +251,70 @@ internal class MediaStack(initial: PhoneRoute) {
     }
 }
 
+/**
+ * 手机端隐私会话与媒体栈的联动状态：进入 / 退出隐私会话、切 tab、系统返回与
+ * 源切换器选普通源都在这里收口，界面与测试共用同一份生产逻辑。
+ */
+internal class PhonePrivateSession(
+    val stack: MediaStack = MediaStack(PhoneRoute.Sources),
+) {
+    var sessionSourceId by mutableStateOf<String?>(null)
+
+    fun enter(sourceId: String) {
+        stack.switchToSourceHome(sourceId)
+        sessionSourceId = sourceId
+    }
+
+    fun exit() {
+        sessionSourceId = null
+        stack.resetToSources()
+    }
+
+    fun onTabSelected(next: Int) {
+        if (next != 0 && sessionSourceId != null) exit()
+    }
+
+    fun handleBackOnMediaTab() {
+        val top = stack.routes.lastOrNull()
+        if (sessionSourceId != null && top is PhoneRoute.SourceHome && top.sourceId == sessionSourceId) {
+            exit()
+        } else {
+            stack.pop()
+        }
+    }
+
+    fun handleBackOnOtherTab() {
+        if (sessionSourceId != null) exit()
+    }
+
+    fun onSwitcherBackToLibrary() {
+        if (sessionSourceId != null) exit() else stack.pop()
+    }
+
+    fun onNormalSourcePicked(sourceId: String, currentId: String, onMarkOpened: () -> Unit) {
+        if (sessionSourceId != null) {
+            onMarkOpened()
+            sessionSourceId = null
+            stack.switchToSourceHome(sourceId)
+        } else if (sourceId != currentId) {
+            onMarkOpened()
+            stack.replaceTop(PhoneRoute.SourceHome(sourceId))
+        }
+    }
+
+    fun onSourceMarkedPrivate(sourceId: String) {
+        if (sessionSourceId == sourceId) sessionSourceId = null
+        stack.removeSourceRoutes(sourceId)
+    }
+
+    fun syncWithStack(isPrivateSource: (String) -> Boolean) {
+        val sid = sessionSourceId ?: return
+        if (!hasPrivateRootRoute(stack.routes, sid) || !isPrivateSource(sid)) {
+            sessionSourceId = null
+        }
+    }
+}
+
 /** 源列表 / 设置页的「添加」只加网盘与媒体服务器；直播去直播页加。 */
 private val serverKindGroups = setOf(SourceKindGroup.Storage, SourceKindGroup.Media)
 
@@ -277,9 +343,10 @@ private val PhoneTabs = listOf(
 fun PhoneApp(
     onPlay: (String, String?, Boolean, String?) -> Unit = { _, _, _, _ -> },
     onPlayLive: (url: String, title: String, headersJson: String, proxy: String) -> Unit = { _, _, _, _ -> },
+    injectedRepo: DvRepository? = null,
 ) {
     val context = LocalContext.current
-    val repo = remember { DvRepository(context) }
+    val repo = injectedRepo ?: remember { DvRepository(context) }
     // 外观偏好：设置页改、这里读，Compose 状态一变整页立刻跟着换色。
     val appearance = remember { AppearancePrefs(context) }
     // 媒体库页面的版式 / 排序 / 最近打开，和源配置分开存。
@@ -340,6 +407,7 @@ fun PhoneApp(
 
     var tab by remember { mutableStateOf(0) }
     val stack = remember { MediaStack(PhoneRoute.Sources) }
+    val privateSession = remember(stack) { PhonePrivateSession(stack) }
     var addingSource by remember { mutableStateOf(false) }
     // 自定义源走独立导入 / 管理面板，不进普通服务器表单。
     var customImportOpen by remember { mutableStateOf(false) }
@@ -371,16 +439,9 @@ fun PhoneApp(
     var discoverResourceId by remember { mutableStateOf<String?>(null) }
     // 隐藏入口流程与内存隐私会话：只活在本进程内存，绝不写持久当前源指针。
     val privateFlow = remember { PrivateFlowController() }
-    var privateSessionSourceId by remember { mutableStateOf<String?>(null) }
-
-    fun exitPrivateSessionAndResetStack() {
-        privateSessionSourceId = null
-        stack.resetToSources()
-    }
 
     fun onSourceMarkedPrivate(sourceId: String) {
-        if (privateSessionSourceId == sourceId) privateSessionSourceId = null
-        stack.removeSourceRoutes(sourceId)
+        privateSession.onSourceMarkedPrivate(sourceId)
         val selection = repo.searchScopePrefs.selection
         if (shouldResetSourcePointer(selection.sourceId, sourceId, repo::isPrivateSource)) {
             repo.searchScopePrefs.clearSelection()
@@ -396,11 +457,8 @@ fun PhoneApp(
     }
 
     // 兜底观察：隐私根路由已不在栈上（例如被动退栈或源被删）时清空内存会话 id。
-    LaunchedEffect(privateSessionSourceId, stack.routes.toList(), repo.privacyRecords) {
-        val sid = privateSessionSourceId ?: return@LaunchedEffect
-        if (!hasPrivateRootRoute(stack.routes, sid) || !repo.isPrivateSource(sid)) {
-            privateSessionSourceId = null
-        }
+    LaunchedEffect(privateSession.sessionSourceId, stack.routes.toList(), repo.privacyRecords) {
+        privateSession.syncWithStack(repo::isPrivateSource)
     }
 
     // 键盘弹起时收起浮空 tab：它要么挡住键盘，要么浮在键盘上沿，两种都不好看。
@@ -431,15 +489,10 @@ fun PhoneApp(
     // 沉浸模式（hide(navigationBars())）会让系统关闭返回手势，边缘滑动被它拿
     // 去「唤出系统栏」，应用连事件都收不到。所以那边必须保留导航条。
     BackHandler(enabled = tab == 0 && stack.size > 1) {
-        val top = stack.routes.lastOrNull()
-        if (privateSessionSourceId != null && top is PhoneRoute.SourceHome && top.sourceId == privateSessionSourceId) {
-            exitPrivateSessionAndResetStack()
-        } else {
-            stack.pop()
-        }
+        privateSession.handleBackOnMediaTab()
     }
     BackHandler(enabled = tab != 0) {
-        if (privateSessionSourceId != null) exitPrivateSessionAndResetStack()
+        privateSession.handleBackOnOtherTab()
         tab = 0
     }
 
@@ -451,7 +504,7 @@ fun PhoneApp(
                     tabs = PhoneTabs,
                     selectedTab = tab,
                     onTab = { next ->
-                        if (next != 0 && privateSessionSourceId != null) exitPrivateSessionAndResetStack()
+                        privateSession.onTabSelected(next)
                         if (next == 2 && tab != 2) watchRevision += 1
                         tab = next
                     },
@@ -471,9 +524,9 @@ fun PhoneApp(
                                 prefs = libraryPrefs,
                                 homePrefs = homePrefs,
                                 stack = stack,
-                                privateSessionSourceId = privateSessionSourceId,
+                                privateSessionSourceId = privateSession.sessionSourceId,
                                 onOpenWatch = {
-                                    if (privateSessionSourceId != null) exitPrivateSessionAndResetStack()
+                                    if (privateSession.sessionSourceId != null) privateSession.exit()
                                     watchRevision += 1
                                     // #20 在索引 1 插了直播 tab：观看现在是 2。
                                     tab = 2
@@ -486,6 +539,7 @@ fun PhoneApp(
                                 },
                                 onDeleteSource = { deletingSource = it },
                                 onOpenSwitcher = { switchingSource = true },
+                                onPrivateEntry = { privateFlow.openList() },
                             )
                             1 -> IptvScreen(
                                 onPlay = onPlayLive,
@@ -611,13 +665,10 @@ fun PhoneApp(
                             if (!repo.isPrivateSource(config.id)) {
                                 if (!connected) {
                                     scope.launch { repo.reconnect(config.id) }
-                                } else if (privateSessionSourceId != null) {
-                                    libraryPrefs.markOpened(config.id)
-                                    privateSessionSourceId = null
-                                    stack.switchToSourceHome(config.id)
-                                } else if (config.id != currentId) {
-                                    libraryPrefs.markOpened(config.id)
-                                    stack.replaceTop(PhoneRoute.SourceHome(config.id))
+                                } else {
+                                    privateSession.onNormalSourcePicked(config.id, currentId) {
+                                        libraryPrefs.markOpened(config.id)
+                                    }
                                 }
                             }
                         },
@@ -625,7 +676,7 @@ fun PhoneApp(
                             // 先复位再退栈：不然 switchingSource 还是 true，下次
                             // 再进源首页时这个面板会自己又弹出来。
                             switchingSource = false
-                            if (privateSessionSourceId != null) exitPrivateSessionAndResetStack() else stack.pop()
+                            privateSession.onSwitcherBackToLibrary()
                         },
                         onAddSource = {
                             switchingSource = false
@@ -767,8 +818,7 @@ fun PhoneApp(
                     controller = privateFlow,
                     onUnlocked = { id ->
                         tab = 0
-                        stack.switchToSourceHome(id)
-                        privateSessionSourceId = id
+                        privateSession.enter(id)
                     },
                 )
 
@@ -823,6 +873,7 @@ private fun MediaHost(
     onEditSource: (SourceConfig) -> Unit,
     onDeleteSource: (SourceConfig) -> Unit,
     onOpenSwitcher: () -> Unit,
+    onPrivateEntry: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val route = stack.routes.last()
@@ -857,6 +908,7 @@ private fun MediaHost(
                         scope.launch { repo.reconnect(config.id) }
                     }
                 },
+                onPrivateEntry = onPrivateEntry,
             )
 
             is PhoneRoute.SourceHome -> {
@@ -889,7 +941,7 @@ private fun MediaHost(
                                 PhoneRoute.CloudLibrary(
                                     id,
                                     title,
-                                    privateSourceId = if (isPrivateSession) current.sourceId else null,
+                                    ownerSourceId = current.sourceId,
                                 ),
                             )
                         },
@@ -951,7 +1003,7 @@ private fun MediaHost(
                                 PhoneRoute.CloudLibrary(
                                     id,
                                     title,
-                                    privateSourceId = if (isPrivateSession) current.sourceId else null,
+                                    ownerSourceId = current.sourceId,
                                 ),
                             )
                         },
@@ -1020,13 +1072,15 @@ private fun MediaHost(
                     catalog = remember(repo, scopedSource) { scopedSource?.let { repo.catalog.scopedForSource(it) } ?: repo.catalog },
                     privateSourceId = scopedSource,
                     onOpenLibrary = { id, title, manager ->
-                        stack.push(PhoneRoute.CloudLibrary(id, title, manager, privateSourceId = scopedSource))
+                        stack.push(PhoneRoute.CloudLibrary(id, title, manager, ownerSourceId = current.sourceId))
                     },
                 )
             }
 
             is PhoneRoute.CloudLibrary -> {
-                val scopedSource = current.privateSourceId
+                val scopedSource = current.ownerSourceId?.takeIf {
+                    repo.isPrivateSource(it) && privateSessionSourceId == it
+                }
                 CloudLibraryScreen(
                     repo = repo,
                     libraryId = current.libraryId,

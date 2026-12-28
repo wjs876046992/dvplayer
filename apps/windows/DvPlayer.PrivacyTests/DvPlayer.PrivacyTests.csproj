@@ -21,6 +21,14 @@
     <Compile Include="../DvPlayer/Services/MediaText.cs" Link="MediaText.cs" />
     <Compile Include="../DvPlayer/Services/MediaCore.cs" Link="MediaCore.cs" />
     <Compile Include="../DvPlayer/Services/PlayRecordDto.cs" Link="PlayRecordDto.cs" />
+    <!-- 真实 AppSettings 及其纯逻辑依赖，用来测试设置加载归一与落盘形状。 -->
+    <Compile Include="../DvPlayer/Services/AppSettings.cs" Link="AppSettings.cs" />
+    <Compile Include="../DvPlayer/Services/LibraryCollageOptions.cs" Link="LibraryCollageOptions.cs" />
+    <Compile Include="../DvPlayer/Services/SubtitleStyle.cs" Link="SubtitleStyle.cs" />
+    <Compile Include="../DvPlayer/Services/DanmakuSettings.cs" Link="DanmakuSettings.cs" />
+    <Compile Include="../DvPlayer/Services/SearchScopes.cs" Link="SearchScopes.cs" />
+    <Compile Include="../DvPlayer/Services/UpdateService.cs" Link="UpdateService.cs" />
+    <Compile Include="../DvPlayer/Services/NetMount.cs" Link="NetMount.cs" />
   </ItemGroup>
 
 </Project>

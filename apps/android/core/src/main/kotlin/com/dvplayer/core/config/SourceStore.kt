@@ -42,6 +42,29 @@ class SourceStore(context: Context) {
     }
 
     /**
+     * 同步写入版本：`.commit()` 返回真实成败；凭据写入 / 序列化异常也按失败返回 false。
+     * 与 [save] 共用同一清洗与凭据落 Keystore 语义，失败时 prefs 保持原样。
+     */
+    fun saveSync(sources: List<SourceConfig>): Boolean = try {
+        val stored = sources.map(::sanitize)
+        prefs.edit()
+            .putString(KEY_SOURCES, json.encodeToString(ListSerializer(SourceConfig.serializer()), stored))
+            .commit()
+    } catch (_: Exception) {
+        false
+    }
+
+    /** 同 id 覆盖，否则追加的同步版本；写盘失败返回 false。 */
+    fun upsertSync(config: SourceConfig): Boolean = try {
+        val list = load().toMutableList()
+        val index = list.indexOfFirst { it.id == config.id }
+        if (index >= 0) list[index] = config else list.add(config)
+        saveSync(list)
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
      * 原样写列表：只剥离凭据、不重写 Keystore。
      *
      * 给排序、删除这类「结构性」重写用——凭据没变、已经躺在 Keystore 里，

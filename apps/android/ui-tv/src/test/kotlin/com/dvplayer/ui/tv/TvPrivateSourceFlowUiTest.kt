@@ -578,6 +578,49 @@ class TvPrivateSourceFlowUiTest : TvScreenTestBase() {
         compose.onNodeWithText("验证当前隐私密码").assertDoesNotExist()
     }
 
+    @Test
+    fun `unsupported version passwordless record still requires password and manage verification`() {
+        val repo = FakeDvRepo(context).apply {
+            seedSource("legacy", "旧版本隐私源")
+            privacyStore.save(
+                "legacy",
+                com.dvplayer.core.privacy.PrivacySourceRecord(
+                    v = 99,
+                    hasPassword = false,
+                    salt = "",
+                    iterations = 0,
+                    hash = "",
+                ),
+            )
+            reloadPrivacyRecords()
+        }
+        var opened: String? = null
+        compose.setContent {
+            DvTheme(darkTheme = true) {
+                var flow by remember { mutableStateOf<TvPrivateFlow>(TvPrivateFlow.SourceList()) }
+                TvPrivateSourceDialogs(
+                    repo = repo,
+                    flow = flow,
+                    onFlowChange = { flow = it },
+                    onOpenSource = { opened = it.id },
+                    onClose = { flow = TvPrivateFlow.None },
+                )
+            }
+        }
+        compose.onNodeWithText("旧版本隐私源").clickSemantic()
+        awaitText("输入隐私密码")
+        assertNull(opened)
+        assertTrue(repo.unlockCalls.isEmpty())
+        compose.activity.onBackPressedDispatcher.onBackPressed()
+        settle()
+        compose.onNodeWithText(TvPrivateListTitle).assertExists()
+        compose.onNodeWithText("有密码").assertExists()
+
+        compose.onNodeWithText("管理").clickSemantic()
+        awaitText("验证当前隐私密码")
+        compose.onNodeWithText("隐私管理 · 旧版本隐私源").assertDoesNotExist()
+    }
+
     // ------------------------------------------------------------ 表单事务保存
 
     @Test

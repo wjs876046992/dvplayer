@@ -339,24 +339,39 @@ open class DvRepository(
         }
         val previousRecord = runCatching { privacyStore.get(config.id) }.getOrNull()
         return withContext(Dispatchers.IO) {
-            if (!privacyStore.save(config.id, record)) {
-                return@withContext Result.failure(IllegalStateException("隐私设置写入失败"))
-            }
-            try {
-                addSource(config)
-                val mounted = sourceUsable(connections[config.id])
-                if (mounted) unlockedPrivateIds = unlockedPrivateIds + config.id
-                reloadPrivacyRecords()
-                Result.success(Unit)
-            } catch (error: Exception) {
+            fun rollback(error: Throwable): Result<Unit> {
                 runCatching {
                     privacyStore.restore(mapOf(config.id to previousRecord))
                 }
                 configs = runCatching { store.load() }.getOrDefault(configs)
                 reloadPrivacyRecords()
-                Result.failure(error)
+                return Result.failure(error)
+            }
+            if (!privacyStore.save(config.id, record)) {
+                return@withContext Result.failure(IllegalStateException("隐私设置写入失败"))
+            }
+            try {
+                if (!savePrivateSourceConfig(config)) {
+                    return@withContext rollback(IllegalStateException("源配置写入失败"))
+                }
+                val mounted = sourceUsable(connections[config.id])
+                if (mounted) unlockedPrivateIds = unlockedPrivateIds + config.id
+                reloadPrivacyRecords()
+                Result.success(Unit)
+            } catch (error: Exception) {
+                rollback(error)
             }
         }
+    }
+
+    /**
+     * `savePrivateSource` 的源配置写入步骤：默认委托 [addSource]（内部走同步
+     * commit 的 [SourceStore.upsertSync]，失败抛错），保留子类覆写 `addSource`
+     * 的既有测试注入口；返回 false 表示写入未成功。
+     */
+    internal open fun savePrivateSourceConfig(config: SourceConfig): Boolean {
+        addSource(config)
+        return true
     }
 
     /** 管理面板改密码：仅允许非空且 ≤256 字符的新密码，源保持隐藏，不动主 hub 与源配置。 */
@@ -487,11 +502,13 @@ open class DvRepository(
     var lastError by mutableStateOf<String?>(null)
         private set
 
-    private var hubHandle: MediaHub? = null
-
-    /** 源配置被删过：下次取句柄时先丢掉旧的再重建。 */
-    private var hubDirty = false
-    private val hubLock = Mutex()
+    /**
+     * 主 hub 重建 / 挂载单飞协调器（见 [HubRebuildCoordinator]）。
+     */
+    private val hubCoordinator = HubRebuildCoordinator<MediaHub>(
+        close = { it.close() },
+        open = { withContext(Dispatchers.IO) { MediaHub.open() } },
+    )
 
     /**
      * 图片缓存按**字节**计数（32 MB）。之前只写 maxSize、没重写 [LruCache.sizeOf]，
@@ -649,57 +666,62 @@ open class DvRepository(
         connecting = true
         lastError = null
         try {
-            val h = ensureHub() ?: run {
-                lastError = "核心未加载"
-                return
-            }
             // 常规批量建连排除“隐私且未在本进程解锁”的源；已解锁隐私源保留重挂，避免打断打开的隐私库页。
             val mountConfigs = PrivacyRules.hubMountConfigs(loaded, effectivePrivateIds(), unlockedPrivateIds)
             val padded = mountConfigs.map { prepareConfigForHubAdd(it) }
-            val results = withContext(Dispatchers.IO) {
-                // 流式建连：每个源的结果一回来就写进 [connections]，卡片逐条
-                // 点亮、逐条显示延迟，不等最慢的源超时才一起更新。最终状态与
-                // addMany 一致：全部结束后剪掉不在本轮里的旧条目、补占位。
-                val result = runCatching {
-                    if (padded.isEmpty()) {
-                        emptyList()
-                    } else {
-                        // 回调直接写 connections（SnapshotStateMap）：SnapshotStateMap 有全局锁
-                        // 保护写入、快照态可跨线程写，要的正是回调线程逐条点亮的效果。
-                        h.addManyStream(padded) { conn ->
-                            connections[conn.id] = conn
-                            if (conn.ok) scheduleEarlyLibraries(h)
+            var results: List<SourceConnection> = emptyList()
+            // connect() 自己用 addManyStream 挂全部源：若本次触发 hub 重建，重建挂载门
+            // 由这次流式建连持有并只挂一次（不再由 ensureHub 先 addMany 一遍）。
+            val hub = hubCoordinator.ensureAndMount { h ->
+                results = withContext(Dispatchers.IO) {
+                    // 流式建连：每个源的结果一回来就写进 [connections]，卡片逐条
+                    // 点亮、逐条显示延迟，不等最慢的源超时才一起更新。最终状态与
+                    // addMany 一致：全部结束后剪掉不在本轮里的旧条目、补占位。
+                    val result = runCatching {
+                        if (padded.isEmpty()) {
+                            emptyList()
+                        } else {
+                            // 回调直接写 connections（SnapshotStateMap）：SnapshotStateMap 有全局锁
+                            // 保护写入、快照态可跨线程写，要的正是回调线程逐条点亮的效果。
+                            h.addManyStream(padded) { conn ->
+                                connections[conn.id] = conn
+                                if (conn.ok) scheduleEarlyLibraries(h)
+                            }
                         }
                     }
-                }
-                val list = result.getOrElse { err ->
-                    lastError = err.message ?: err.toString()
-                    emptyList()
-                }
-                val connAt = System.currentTimeMillis()
-                val live = padded.mapTo(HashSet()) { it.id }
-                val stale = connections.keys.filterNot { it in live }
-                stale.forEach { connections.remove(it) }
-                // 回调万一漏了某条（解码失败之类），这里按返回值兜底补齐。
-                list.forEach { connections[it.id] = it }
-                // 配置里有、核心没回的（配置解析失败之类）也要占位。
-                padded.filter { cfg -> list.none { it.id == cfg.id } }.forEach { cfg ->
-                    connections[cfg.id] = SourceConnection(
-                        id = cfg.id,
-                        name = cfg.name,
-                        kind = cfg.kind,
-                        ok = false,
-                        error = "未返回连接结果",
+                    val list = result.getOrElse { err ->
+                        lastError = err.message ?: err.toString()
+                        emptyList()
+                    }
+                    val connAt = System.currentTimeMillis()
+                    val live = padded.mapTo(HashSet()) { it.id }
+                    val stale = connections.keys.filterNot { it in live }
+                    stale.forEach { connections.remove(it) }
+                    // 回调万一漏了某条（解码失败之类），这里按返回值兜底补齐。
+                    list.forEach { connections[it.id] = it }
+                    // 配置里有、核心没回的（配置解析失败之类）也要占位。
+                    padded.filter { cfg -> list.none { it.id == cfg.id } }.forEach { cfg ->
+                        connections[cfg.id] = SourceConnection(
+                            id = cfg.id,
+                            name = cfg.name,
+                            kind = cfg.kind,
+                            ok = false,
+                            error = "未返回连接结果",
+                        )
+                    }
+                    libraries = runCatching { h.libraries() }.getOrDefault(emptyList())
+                    val libAt = System.currentTimeMillis()
+                    Log.d(
+                        "DvSource",
+                        "connect 耗时：配置 ${cfgAt - t0}ms · 建连 ${connAt - cfgAt}ms" +
+                            " · 库 ${libAt - connAt}ms · 合计 ${libAt - t0}ms",
                     )
+                    list
                 }
-                libraries = runCatching { h.libraries() }.getOrDefault(emptyList())
-                val libAt = System.currentTimeMillis()
-                Log.d(
-                    "DvSource",
-                    "connect 耗时：配置 ${cfgAt - t0}ms · 建连 ${connAt - cfgAt}ms" +
-                        " · 库 ${libAt - connAt}ms · 合计 ${libAt - t0}ms",
-                )
-                list
+            }
+            if (hub == null) {
+                lastError = "核心未加载"
+                return
             }
             // 多线路源自动换过线路：把真正连上的那条记下来，下次启动先试它。
             adoptActiveLines(results, attemptedBase)
@@ -888,30 +910,17 @@ open class DvRepository(
         if (changed) configs = store.load()
     }
 
-    private suspend fun ensureHub(): MediaHub? {
-        var rebuilt = false
-        val hub: MediaHub? = hubLock.withLock {
-            if (hubDirty) {
-                hubHandle?.close()
-                hubHandle = null
-                hubDirty = false
-                rebuilt = true
-            }
-            hubHandle ?: withContext(Dispatchers.IO) { MediaHub.open() }?.also { hubHandle = it }
-        }
-        if (rebuilt && hub != null) {
-            withContext(Dispatchers.IO) {
-                val toMount = PrivacyRules.hubMountConfigs(configs, effectivePrivateIds(), unlockedPrivateIds)
-                    .map { prepareConfigForHubAdd(it) }
-                if (toMount.isNotEmpty()) {
-                    val results = runCatching { hub.addMany(toMount) }.getOrDefault(emptyList())
-                    results.forEach { connections[it.id] = it }
-                    val libs = runCatching { hub.libraries() }.getOrDefault(emptyList())
-                    if (libs.isNotEmpty()) libraries = libs
-                }
+    private suspend fun ensureHub(): MediaHub? = hubCoordinator.ensure { hub ->
+        withContext(Dispatchers.IO) {
+            val toMount = PrivacyRules.hubMountConfigs(configs, effectivePrivateIds(), unlockedPrivateIds)
+                .map { prepareConfigForHubAdd(it) }
+            if (toMount.isNotEmpty()) {
+                val results = runCatching { hub.addMany(toMount) }.getOrDefault(emptyList())
+                results.forEach { connections[it.id] = it }
+                val libs = runCatching { hub.libraries() }.getOrDefault(emptyList())
+                if (libs.isNotEmpty()) libraries = libs
             }
         }
-        return hub
     }
 
     /**
@@ -952,6 +961,19 @@ open class DvRepository(
     }
 
     open fun addSource(config: SourceConfig, coverOptions: LibraryCollageOptions? = null) {
+        if (!persistSourceSync(config, coverOptions)) {
+            error("源配置写入失败")
+        }
+    }
+
+    /**
+     * 同步落盘源配置（`.commit()` 返回真实成败）并刷新 `configs` / `sourcesRevision`。
+     * 写盘失败返回 false 且不改内存状态；类型锁定与封面缓存刷新口径与 [addSource] 一致。
+     */
+    internal open fun persistSourceSync(
+        config: SourceConfig,
+        coverOptions: LibraryCollageOptions? = null,
+    ): Boolean {
         // 编辑已有源时类型锁定：类型决定适配器与地址含义，界面之外的调用也不能改。
         val existing = configs.firstOrNull { it.id == config.id }
         val saved = if (existing != null && existing.kind != config.kind) {
@@ -959,11 +981,12 @@ open class DvRepository(
         } else {
             config
         }
-        store.upsert(saved)
+        if (!store.upsertSync(saved)) return false
         if (coverOptions != null) libraryCollagePrefs.save(saved.id, coverOptions)
         invalidateLibraryCovers(saved.id)
         configs = store.load()
         sourcesRevision++
+        return true
     }
 
     /**
@@ -1050,7 +1073,7 @@ open class DvRepository(
         libraries = libraries.filterNot { it.sourceId == id }
         // MediaHub 没有「移除源」的接口，旧句柄里被删的源还会在 libraries() 里复活；
         // 标记一下，下次 ensureHub 丢掉句柄重建（删完紧接着 connect()）。
-        hubDirty = true
+        hubCoordinator.markDirty()
         sourcesRevision++
     }
 
@@ -1556,7 +1579,7 @@ open class DvRepository(
     }
 
     private fun resolveImage(path: String, targetWidth: Int): ImageSource? {
-        val h = hubHandle ?: return null
+        val h = hubCoordinator.currentOrNull() ?: return null
         // 带取图宽度寻址（width <= 0 时核心按用途给默认值，与旧接口等价）：
         // 飞牛拼 `?w=`、Emby / Jellyfin 换 `maxWidth`，服务端缩放后再下载。
         return runCatching { h.imageSource(path, targetWidth) }.getOrNull()
@@ -1736,6 +1759,108 @@ open class DvRepository(
         }
         val type = if (scheme.startsWith("socks")) Proxy.Type.SOCKS else Proxy.Type.HTTP
         return runCatching { Proxy(type, InetSocketAddress(host, port)) }.getOrNull()
+    }
+}
+
+/**
+ * 主 hub 的重建 / 重新挂载单飞协调器。
+ *
+ * - [markDirty] 后下一次 [ensure] / [ensureAndMount] 会关闭旧句柄、重新打开并执行挂载；
+ * - 重建后的挂载在返回句柄前完成，期间并发 [ensure] 会等待同一挂载门，
+ *   不会拿到刚重建但尚未挂载的空 hub；
+ * - [ensureAndMount] 供 connect() 用：每次调用都执行传入的挂载动作（流式建连），
+ *   若恰好触发重建则在重建门内执行一次，不会先由默认挂载再被 connect 挂一遍。
+ */
+internal class HubRebuildCoordinator<T : Any>(
+    private val close: (T) -> Unit,
+    private val open: suspend () -> T?,
+) {
+    private val lock = Mutex()
+    @Volatile
+    private var handle: T? = null
+    @Volatile
+    private var dirty = false
+    private var mountGate: CompletableDeferred<Unit>? = null
+
+    /** 当前已打开的句柄（不触发打开 / 重建），供不经过 [ensure] 的读取路径用。 */
+    fun currentOrNull(): T? = handle
+
+    fun markDirty() {
+        dirty = true
+    }
+
+    /**
+     * 取得 hub；若需要重建，先执行 [mount]（默认按当前配置重挂）并等其完成，
+     * 再向所有等待者返回句柄。未重建时不执行 [mount]。
+     */
+    suspend fun ensure(mount: suspend (T) -> Unit): T? =
+        acquire(mount, alwaysMount = false)
+
+    /**
+     * connect() 路径：每次都执行 [mount]；若本次触发重建，则在重建门内执行，
+     * 其他并发 [ensure] 等待挂载完成后才拿到句柄。
+     */
+    suspend fun ensureAndMount(mount: suspend (T) -> Unit): T? =
+        acquire(mount, alwaysMount = true)
+
+    private suspend fun acquire(
+        mount: suspend (T) -> Unit,
+        alwaysMount: Boolean,
+    ): T? {
+        while (true) {
+            var waitGate: CompletableDeferred<Unit>? = null
+            var hub: T? = null
+            var gate: CompletableDeferred<Unit>? = null
+            var mountedByRebuild = false
+
+            lock.withLock {
+                val pending = mountGate
+                if (pending != null) {
+                    waitGate = pending
+                } else if (dirty) {
+                    handle?.let(close)
+                    handle = null
+                    val opened = open()
+                    if (opened != null) {
+                        dirty = false
+                        handle = opened
+                        hub = opened
+                        val newGate = CompletableDeferred<Unit>()
+                        mountGate = newGate
+                        gate = newGate
+                        mountedByRebuild = true
+                    }
+                } else {
+                    hub = handle ?: open()?.also { handle = it }
+                }
+            }
+
+            if (waitGate != null) {
+                waitGate.await()
+                continue
+            }
+
+            val current = hub ?: return null
+            if (mountedByRebuild) {
+                try {
+                    mount(current)
+                } finally {
+                    withContext(NonCancellable) {
+                        finishMount(gate!!)
+                    }
+                }
+            } else if (alwaysMount) {
+                mount(current)
+            }
+            return current
+        }
+    }
+
+    private suspend fun finishMount(gate: CompletableDeferred<Unit>) {
+        lock.withLock {
+            if (mountGate === gate) mountGate = null
+        }
+        gate.complete(Unit)
     }
 }
 

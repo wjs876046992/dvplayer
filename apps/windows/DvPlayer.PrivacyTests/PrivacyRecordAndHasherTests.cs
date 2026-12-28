@@ -104,34 +104,212 @@ public class PrivacyRecordAndHasherTests
         Assert.False(PrivacyPasswordHasher.TryDeserializeMap("null", out _));
     }
 
-    private sealed class SettingsEnvelope
+    private static readonly JsonSerializerOptions RecordJson = new()
     {
-        public List<string> Sources { get; set; } = new();
-        public Dictionary<string, PrivacySourceRecord?> PrivacySources { get; set; } = new();
-    }
-
-    private static readonly JsonSerializerOptions AppJson = new()
-    {
-        WriteIndented = true,
-        PropertyNameCaseInsensitive = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
     };
 
-    [Fact]
-    public void LegacySettingsJson_WithoutPrivacySourcesKey_GetsEmptyMap()
+    public static IEnumerable<object?[]> CorruptRecordJson()
     {
-        var loaded = JsonSerializer.Deserialize<SettingsEnvelope>(
-            "{\"sources\":[\"a\"],\"lastSourceId\":\"a\"}", AppJson);
-        Assert.NotNull(loaded);
-        Assert.NotNull(loaded.PrivacySources);
-        Assert.Empty(loaded.PrivacySources);
-
-        var roundTrip = JsonSerializer.Serialize(new SettingsEnvelope
+        yield return new object?[] { "{}" };
+        yield return new object?[] { "{\"v\":1}" };
+        yield return new object?[] { "{\"hasPassword\":false}" };
+        yield return new object?[] { "{\"v\":1,\"hasPassword\":true}" };
+        yield return new object?[]
         {
-            Sources = new List<string> { "a" },
-            PrivacySources = new() { ["h"] = PrivacyPasswordHasher.Passwordless() },
-        }, AppJson);
-        Assert.Contains("\"privacySources\"", roundTrip);
-        Assert.Contains("\"hasPassword\"", roundTrip);
+            "{\"v\":1,\"hasPassword\":true,\"salt\":\"00112233445566778899aabbccddeeff\",\"hash\":\""
+            + new string('a', 64) + "\"}",
+        };
+        yield return new object?[] { "{\"v\":2,\"hasPassword\":false}" };
+        yield return new object?[] { "null" };
+    }
+
+    [Theory]
+    [MemberData(nameof(CorruptRecordJson))]
+    public void CorruptOrPartialRecordJson_FailsClosed(string raw)
+    {
+        var record = JsonSerializer.Deserialize<PrivacySourceRecord>(raw, RecordJson);
+        Assert.False(PrivacyPasswordHasher.IsPasswordless(record));
+        Assert.False(PrivacyPasswordHasher.Verify(record, ""));
+        Assert.False(PrivacyPasswordHasher.Verify(record, "pw"));
+    }
+
+    [Fact]
+    public void DefaultConstructedRecord_FailsClosed()
+    {
+        var record = new PrivacySourceRecord();
+        Assert.Equal(0, record.V);
+        Assert.True(record.HasPassword);
+        Assert.False(PrivacyPasswordHasher.IsPasswordless(record));
+        Assert.False(PrivacyPasswordHasher.Verify(record, ""));
+        Assert.False(PrivacyPasswordHasher.Verify(record, "pw"));
+    }
+
+    [Fact]
+    public void ExplicitPasswordlessJson_StaysPasswordless_AndProtectedJsonVerifies()
+    {
+        var free = JsonSerializer.Deserialize<PrivacySourceRecord>(
+            "{\"v\":1,\"hasPassword\":false}", RecordJson);
+        Assert.True(PrivacyPasswordHasher.IsPasswordless(free));
+        Assert.True(PrivacyPasswordHasher.Verify(free, ""));
+        Assert.True(PrivacyPasswordHasher.Verify(free, "anything"));
+
+        var created = PrivacyPasswordHasher.Create("pw", iterations: 1000);
+        var json = JsonSerializer.Serialize(created, RecordJson);
+        var back = JsonSerializer.Deserialize<PrivacySourceRecord>(json, RecordJson);
+        Assert.False(PrivacyPasswordHasher.IsPasswordless(back));
+        Assert.True(PrivacyPasswordHasher.Verify(back, "pw"));
+        Assert.False(PrivacyPasswordHasher.Verify(back, "wrong"));
+    }
+
+    private static string TempSettingsPath()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "dvplayer-privacy-tests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, "settings.json");
+    }
+
+    private static void CleanupTempSettings(string path)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (dir is not null && Directory.Exists(dir))
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AppSettings_LegacyJsonWithoutPrivacySources_LoadsEmptyMap()
+    {
+        var path = TempSettingsPath();
+        try
+        {
+            File.WriteAllText(path, "{\"sources\":[],\"lastSourceId\":\"a\"}");
+            var loaded = AppSettings.LoadFrom(path);
+            Assert.NotNull(loaded.PrivacySources);
+            Assert.Empty(loaded.PrivacySources);
+        }
+        finally
+        {
+            CleanupTempSettings(path);
+        }
+    }
+
+    [Fact]
+    public void AppSettings_ExplicitNullPrivacySources_NormalizedToEmptyMap()
+    {
+        var path = TempSettingsPath();
+        try
+        {
+            File.WriteAllText(path, "{\"sources\":[],\"privacySources\":null}");
+            var loaded = AppSettings.LoadFrom(path);
+            Assert.NotNull(loaded.PrivacySources);
+            Assert.Empty(loaded.PrivacySources);
+        }
+        finally
+        {
+            CleanupTempSettings(path);
+        }
+    }
+
+    [Fact]
+    public void AppSettings_TypeMismatchedPrivacySourcesContainer_DoesNotFailWholeLoad()
+    {
+        var path = TempSettingsPath();
+        try
+        {
+            File.WriteAllText(path, "{\"sources\":[],\"lastSourceId\":\"keep\",\"privacySources\":[]}");
+            var loaded = AppSettings.LoadFrom(path);
+            Assert.Equal("keep", loaded.LastSourceId);
+            Assert.NotNull(loaded.PrivacySources);
+            Assert.Empty(loaded.PrivacySources);
+        }
+        finally
+        {
+            CleanupTempSettings(path);
+        }
+    }
+
+    [Fact]
+    public void AppSettings_Serialization_EmitsPrivacySourcesKeyWithExpectedShape()
+    {
+        var settings = new AppSettings();
+        settings.PrivacySources["h"] = PrivacyPasswordHasher.Passwordless();
+
+        var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            PropertyNameCaseInsensitive = true,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        });
+        Assert.Contains("\"privacySources\"", json);
+        using var document = JsonDocument.Parse(json);
+        var entry = document.RootElement.GetProperty("privacySources").GetProperty("h");
+        Assert.Equal(1, entry.GetProperty("v").GetInt32());
+        Assert.False(entry.GetProperty("hasPassword").GetBoolean());
+    }
+
+    [Fact]
+    public void AppSettings_LoadFrom_NormalizesCorruptPrivacyRecordsFailClosed()
+    {
+        var path = TempSettingsPath();
+        try
+        {
+            var protectedRecord = PrivacyPasswordHasher.Create("pw", iterations: 1000);
+            var json = $$"""
+            {
+              "sources": [],
+              "privacySources": {
+                "good-free": { "v": 1, "hasPassword": false },
+                "good-protected": { "v": {{protectedRecord.V}}, "hasPassword": true, "salt": "{{protectedRecord.Salt}}", "iterations": {{protectedRecord.Iterations}}, "hash": "{{protectedRecord.Hash}}" },
+                "empty": {},
+                "v1": { "v": 1 },
+                "has-password-false": { "hasPassword": false },
+                "v2-free": { "v": 2, "hasPassword": false },
+                "missing-fields": { "v": 1, "hasPassword": true },
+                "bad-salt": { "v": 1, "hasPassword": true, "salt": "zz", "iterations": 1000, "hash": "{{protectedRecord.Hash}}" },
+                "null-entry": null,
+                "wrong-type": "oops",
+                "bad-field-type": { "v": "one", "hasPassword": false }
+              }
+            }
+            """;
+            File.WriteAllText(path, json);
+            var loaded = AppSettings.LoadFrom(path);
+            Assert.Equal(11, loaded.PrivacySources.Count);
+            Assert.True(PrivacyPasswordHasher.IsPasswordless(loaded.PrivacySources["good-free"]));
+            Assert.True(PrivacyPasswordHasher.Verify(loaded.PrivacySources["good-protected"], "pw"));
+            Assert.False(PrivacyPasswordHasher.IsPasswordless(loaded.PrivacySources["good-protected"]));
+
+            foreach (var key in new[]
+                     {
+                         "empty", "v1", "has-password-false", "v2-free", "missing-fields",
+                         "bad-salt", "null-entry", "wrong-type", "bad-field-type",
+                     })
+            {
+                var record = loaded.PrivacySources[key];
+                Assert.NotNull(record);
+                Assert.True(record.HasPassword, key);
+                Assert.False(PrivacyPasswordHasher.IsPasswordless(record), key);
+                Assert.False(PrivacyPasswordHasher.Verify(record, ""), key);
+                Assert.False(PrivacyPasswordHasher.Verify(record, "pw"), key);
+            }
+        }
+        finally
+        {
+            CleanupTempSettings(path);
+        }
+    }
+
+    [Fact]
+    public void ConnectSavedPolicy_OnlyShortCircuitsWhenNormalSourcesConnectedOrNone()
+    {
+        Assert.False(ConnectSavedPolicy.CanShortCircuit(false, new[] { "n1" }, new[] { "n1" }));
+        Assert.True(ConnectSavedPolicy.CanShortCircuit(true, Array.Empty<string>(), Array.Empty<string>()));
+        Assert.True(ConnectSavedPolicy.CanShortCircuit(true, new[] { "n1", "n2" }, new[] { "n1", "n2", "h" }));
+        // 只有隐私源连上、常规源未连：不能跳过重连。
+        Assert.False(ConnectSavedPolicy.CanShortCircuit(true, new[] { "n1" }, new[] { "h" }));
+        Assert.False(ConnectSavedPolicy.CanShortCircuit(true, new[] { "n1", "n2" }, new[] { "n1", "h" }));
     }
 }

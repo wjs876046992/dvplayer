@@ -41,9 +41,10 @@ import com.dvplayer.data.SearchScopeKinds
 import com.dvplayer.data.SearchScopeSelection
 import com.dvplayer.design.DvTheme
 import com.dvplayer.ui.phone.MediaStack
+import com.dvplayer.ui.phone.PhoneApp
+import com.dvplayer.ui.phone.PhonePrivateSession
 import com.dvplayer.ui.phone.PhoneRoute
 import com.dvplayer.ui.phone.canRenderRouteForSession
-import com.dvplayer.ui.phone.hasPrivateRootRoute
 import com.dvplayer.ui.phone.screens.cloud.CloudAccountHomeScreen
 import com.dvplayer.ui.phone.screens.cloud.CloudFolderScreen
 import kotlinx.coroutines.CompletableDeferred
@@ -160,29 +161,34 @@ class PrivateSourceEntryUiTest {
     private class HostHarness(
         val repo: FakeRepo,
         val prefs: LibraryPrefs,
-        val stack: MediaStack = MediaStack(PhoneRoute.Sources),
+        val session: PhonePrivateSession = PhonePrivateSession(),
         val controller: PrivateFlowController = PrivateFlowController(),
         initialSession: String? = null,
     ) {
-        var sessionId by mutableStateOf<String?>(initialSession)
+        val stack: MediaStack get() = session.stack
+        var sessionId: String?
+            get() = session.sessionSourceId
+            set(value) { session.sessionSourceId = value }
         var tab by mutableIntStateOf(0)
         var switcherOpen by mutableStateOf(false)
 
-        fun exitSessionToRoot() {
-            sessionId = null
-            stack.resetToSources()
+        init {
+            session.sessionSourceId = initialSession
         }
 
+        fun exitSessionToRoot() = session.exit()
+
         fun switchTab(next: Int) {
-            if (next != 0 && sessionId != null) exitSessionToRoot()
+            session.onTabSelected(next)
             tab = next
         }
 
         fun pickNormalSource(id: String) {
             if (repo.isPrivateSource(id)) return
-            sessionId = null
             switcherOpen = false
-            stack.switchToSourceHome(id)
+            session.onNormalSourcePicked(id, session.sessionSourceId.orEmpty()) {
+                prefs.markOpened(id)
+            }
         }
     }
 
@@ -191,18 +197,10 @@ class PrivateSourceEntryUiTest {
         val repo = h.repo
         val stack = h.stack
         LaunchedEffect(h.sessionId, stack.routes.toList()) {
-            val sid = h.sessionId
-            if (sid != null && (!hasPrivateRootRoute(stack.routes, sid) || !repo.isPrivateSource(sid))) {
-                h.sessionId = null
-            }
+            h.session.syncWithStack(repo::isPrivateSource)
         }
         BackHandler(enabled = h.tab == 0 && stack.size > 1) {
-            val top = stack.routes.lastOrNull()
-            if (h.sessionId != null && top is PhoneRoute.SourceHome && top.sourceId == h.sessionId) {
-                h.exitSessionToRoot()
-            } else {
-                stack.pop()
-            }
+            h.session.handleBackOnMediaTab()
         }
         Box(Modifier.fillMaxSize()) {
             if (h.tab != 0) {
@@ -221,9 +219,7 @@ class PrivateSourceEntryUiTest {
                         onAddSource = {},
                         onEditSource = {},
                         onDeleteSource = {},
-                        onPrivateEntry = {
-                            if (repo.liveHiddenConfigs.isNotEmpty()) h.controller.openList()
-                        },
+                        onPrivateEntry = { h.controller.openList() },
                     )
                     canRenderRouteForSession(route, h.sessionId, repo::isPrivateSource) -> {
                         Column {
@@ -237,7 +233,7 @@ class PrivateSourceEntryUiTest {
                         }
                     }
                     else -> {
-                        LaunchedEffect(route, h.sessionId) { h.exitSessionToRoot() }
+                        LaunchedEffect(route, h.sessionId) { h.session.exit() }
                     }
                 }
             }
@@ -260,8 +256,7 @@ class PrivateSourceEntryUiTest {
                 controller = h.controller,
                 onUnlocked = { id ->
                     h.tab = 0
-                    stack.switchToSourceHome(id)
-                    h.sessionId = id
+                    h.session.enter(id)
                 },
             )
         }
@@ -278,6 +273,15 @@ class PrivateSourceEntryUiTest {
         compose.setContent {
             DvTheme(darkTheme = true) { Host(h) }
         }
+        compose.waitForIdle()
+    }
+
+    private fun renderPhoneApp(repo: FakeRepo) {
+        compose.setContent {
+            PhoneApp(injectedRepo = repo)
+        }
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { repo.ready }
         compose.waitForIdle()
     }
 
@@ -754,5 +758,43 @@ class PrivateSourceEntryUiTest {
         val normalPayload = payloads.joinToString("\n")
         assertTrue("普通云首页请求应包含非隐私云源", normalPayload.contains(normalCloud.id))
         assertFalse("普通云首页请求不得包含隐私云源", normalPayload.contains(hiddenCloud.id))
+    }
+
+    @Test
+    fun `production PhoneApp wires title long press to private flow entry`() {
+        val repo = FakeRepo(context)
+        val hidden = config("src-app-hidden", "应用隐藏源")
+        renderPhoneApp(repo)
+        seedHidden(repo, hidden, PrivacySourceRecord.passwordless())
+        compose.waitForIdle()
+
+        longPressTitle(600)
+        compose.onNodeWithTag("private-list-sheet").assertExists()
+        compose.onNodeWithText("应用隐藏源").assertExists()
+    }
+
+    @Test
+    fun `unsupported version record without password still requires password for enter and manage`() {
+        val repo = FakeRepo(context)
+        val bad = config("src-bad-ver", "坏版本私库")
+        seedHidden(
+            repo,
+            bad,
+            PrivacySourceRecord(v = 2, hasPassword = false, salt = "", iterations = 1, hash = ""),
+        )
+        val h = HostHarness(repo, LibraryPrefs(context))
+        renderHost(h)
+        longPressTitle()
+        compose.onNodeWithText("需密码").assertExists()
+
+        compose.onNodeWithTag("private-row-${bad.id}").performClick()
+        compose.onNodeWithTag("private-password-input").assertExists()
+        assertTrue(repo.unlockCalls.isEmpty())
+        compose.onNodeWithText("取消").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("private-manage-${bad.id}").performClick()
+        compose.onNodeWithTag("private-password-input").assertExists()
+        compose.onNodeWithText("验证").assertExists()
     }
 }

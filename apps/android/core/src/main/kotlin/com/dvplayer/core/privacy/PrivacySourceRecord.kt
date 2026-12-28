@@ -33,6 +33,13 @@ data class PrivacySourceRecord(
         }
 
     /**
+     * 免密直进只允许版本与结构都合法的免密记录：不受支持版本 / 损坏记录即使
+     * `hasPassword=false` 也不能跳过密码框。
+     */
+    val canEnterWithoutPassword: Boolean
+        get() = isWellFormed && !hasPassword
+
+    /**
      * 校验隐私密码：只有版本合法且显式 `hasPassword=false` 的记录免密直进；
      * 有密码但字段损坏、密码超长或密码不匹配一律 false。
      */
