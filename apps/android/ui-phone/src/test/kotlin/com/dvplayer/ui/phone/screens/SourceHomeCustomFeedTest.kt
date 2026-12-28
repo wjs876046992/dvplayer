@@ -175,6 +175,27 @@ class SourceHomeCustomFeedTest {
     }
 
     @Test
+    fun customHomeErrorClearedWhenSourceTypeChanges() = runBlocking {
+        // 失败显错误：customHome 失败记录原因，屏上无内容时 UI 据此出错误态。
+        val repo = customRepo(null)
+        repo.homeError = true
+        val state = SourceHomeState()
+        loadSourceHome(repo, state, "src-1", emptyList())
+        assertEquals("断网", state.customHomeError)
+
+        // 编辑改类型：源不再是自定义（编辑本身锁类型，改类型经同步整表替换发生）。
+        repo.replaceSources(listOf(
+            SourceConfig(id = "src-1", name = "自定义", kind = "emby", base = "http://x"),
+        ))
+
+        // 重载：旧错误不残留——非自定义源没有这个错误态，也不再调 customHome。
+        loadSourceHome(repo, state, "src-1", listOf(lib("lib-a")))
+        assertNull(state.customHomeError)
+        assertFalse(state.customHomeLoaded)
+        assertEquals(1, repo.homeCalls)
+    }
+
+    @Test
     fun nonCustomSourceNeverCallsCustomHome() = runBlocking {
         val repo = FakeRepo(context)
         repo.addSource(

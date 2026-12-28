@@ -430,6 +430,11 @@ public partial class PlayWindow : Window
     /// <summary>视频层，跟这个窗口保持同一矩形。</summary>
     private PlayerSurfaceWindow? _surface;
 
+    /// <summary>画中画的浮层窗口（置顶 / 关闭按钮 + 拖动），跟着视频层的矩形走。</summary>
+    private PipOverlayWindow? _pipOverlay;
+    /// <summary>画中画开着：视频层在屏幕角落，主窗是黑底控制壳。</summary>
+    private bool _pipOpen;
+
     /// <summary>任务栏的 ITaskbarList2：全屏时告诉系统让任务栏让位。</summary>
     private ITaskbarList2? _taskbar;
 
@@ -574,6 +579,7 @@ public partial class PlayWindow : Window
         _surface.KeyEvent += (_, e) => OnKeyDown(this, e);
         Loaded += OnLoaded;
         Closing += OnClosing;
+        Activated += OnPlayWindowActivated;
         // 详情页要等播放窗口真的关掉再刷新（见 SeriesPage.RefreshAfterPlaybackAsync）。
         Closed += (_, _) =>
         {
@@ -1384,6 +1390,13 @@ public partial class PlayWindow : Window
             return;
         }
 
+        // 画中画开着时主窗是故意收起的（控制壳搬进悬浮窗悬停层），别「治愈」
+        // 回可见 / 激活：那会把大黑壳带回来，还会把它顶到小窗上面。
+        if (_pipOpen)
+        {
+            return;
+        }
+
         if (!IsVisible)
         {
             Show();
@@ -1632,6 +1645,13 @@ public partial class PlayWindow : Window
             return;
         }
 
+        // 画中画开着时视频层在屏幕角落，不跟浮层矩形（浮层移动 / 缩放 /
+        // 全屏切换都不该把小窗拽走）。
+        if (_pipOpen)
+        {
+            return;
+        }
+
         if (Math.Abs(_surface.Left - Left) > 0.5 || Math.Abs(_surface.Top - Top) > 0.5)
         {
             _surface.Left = Left;
@@ -1664,6 +1684,12 @@ public partial class PlayWindow : Window
             return;
         }
 
+        // 进全屏先把画中画收掉：悬浮窗会盖在全屏画面上，视频面回主窗。
+        if (_pipOpen)
+        {
+            ClosePip();
+        }
+
         // 从「打开阶段最大化」进全屏时，当前 bounds 是铺满工作区的尺寸：还原目标要
         // 回到最大化之前那次的大小，否则退出全屏会停在铺满工作区、标记却是未最大化
         // （非 fit 比例时 FitWindowToVideo 不会重算，这个尺寸就留下了）。
@@ -1677,6 +1703,7 @@ public partial class PlayWindow : Window
         ApplyAlwaysOnTop();
         MarkFullscreenWindow(true);
         SetCaptionButtonsVisible(false);
+        UpdatePipButton();
         UpdateFullscreenGlyph();
         ShowChrome();
         Trace.Write($"fullscreen on bounds={Left:0},{Top:0} {Width:0}x{Height:0} " +
@@ -1697,6 +1724,7 @@ public partial class PlayWindow : Window
         FitWindowToVideo();
         ApplyAlwaysOnTop();
         SetCaptionButtonsVisible(true);
+        UpdatePipButton();
         UpdateFullscreenGlyph();
         ShowChrome();
     }
@@ -1766,6 +1794,455 @@ public partial class PlayWindow : Window
         Trace.Write($"always on top {(_alwaysOnTop ? "on" : "off")} " +
                     $"fullscreen={_fullscreen} topmost={Topmost} surface={_surface?.Topmost}");
     }
+
+    // —— 画中画 ——
+
+    /// <summary>右侧 PiP 按钮。</summary>
+    private void OnPipClick(object sender, RoutedEventArgs e) => TogglePip();
+
+    /// <summary>自检入口（--play-pip-shot）：开画中画。</summary>
+    internal void OpenPipForTest() => OpenPip();
+
+    /// <summary>自检入口（--play-pip-shot）：关画中画。</summary>
+    internal void ClosePipForTest() => ClosePip();
+
+    // —— 自检：悬浮窗悬停控件行（--play-pip-shot）——
+
+    /// <summary>自检入口：直接触发控件行按钮 Click（合成输入到不了 WPF
+    /// 点击链，与 ShowHoverForShot 同一思路）。</summary>
+    internal void TapPipControlForShot(string which) => _pipOverlay?.TapForShot(which);
+
+    /// <summary>自检入口：截浮层悬停形态（WPF 树渲染，锁屏下也能用）。</summary>
+    internal void CapturePipOverlayForShot(string path) => _pipOverlay?.CaptureForShot(path);
+
+    /// <summary>巡检用：当前播放位置（切集自检验「悬浮窗内继续播」）。</summary>
+    internal double PositionForShot => _position;
+
+    /// <summary>自检入口：注入剧集列表并同步浮层切集钮可见性（剧集态悬停形态）。
+    /// 真实播放路径的选集来自媒体库；本地直开自检要手动注入才有剧集态。</summary>
+    internal void AttachEpisodePlaylistForShot(List<PlayEpisode> episodes)
+    {
+        _playlist.Clear();
+        _playlist.AddRange(episodes);
+        _pipOverlay?.SetEpisodeControls(_playlist.Count > 1);
+    }
+
+    /// <summary>自检入口：切集动作 override——`shot:` 前缀的 id 返回本地直连
+    /// source（绕开核心取地址；真实播放路径不感知这条缝）。</summary>
+    internal void EnableEpisodeSwitchOverrideForShot(string localPath)
+    {
+        _episodeSwitchOverrideForShot = id =>
+        {
+            if (!id.StartsWith("shot:", StringComparison.Ordinal) || localPath.Length == 0)
+            {
+                return Task.FromResult<PlaySourceDto?>(null);
+            }
+
+            var source = new PlaySourceDto(
+                id, "第二集", localPath,
+                new List<HttpHeaderDto>(),
+                true, false, string.Empty,
+                null, null, null,
+                0, 0,
+                null, null, null, null,
+                false, null, null,
+                new List<AudioTrackDto>(), new List<SubtitleTrackDto>());
+            return Task.FromResult<PlaySourceDto?>(source);
+        };
+    }
+
+    private Func<string, Task<PlaySourceDto?>>? _episodeSwitchOverrideForShot;
+
+    /// <summary>
+    /// 画中画开关（右侧按钮 / 快捷键 P）：视频层搬进屏幕工作区右下角的
+    /// 悬浮窗，主窗变黑底控制壳。
+    ///
+    /// 不用搬 HWND：视频本来就在单独的 <see cref="PlayerSurfaceWindow"/> 里
+    /// （airspace 决定的双层结构），改它的矩形就行——mpv 子窗口的尺寸 /
+    /// DPI 跟随走的是现成的 WM_SIZE 机制。
+    /// </summary>
+    private void TogglePip()
+    {
+        if (_closed)
+        {
+            return;
+        }
+
+        if (_pipOpen)
+        {
+            ClosePip();
+        }
+        else
+        {
+            OpenPip();
+        }
+    }
+
+    private void OpenPip()
+    {
+        // 全屏中不开：悬浮窗会盖在全屏画面上（全屏切换时也会先收画中画）。
+        if (_pipOpen || _surface is null || _fullscreen)
+        {
+            return;
+        }
+
+        _pipOpen = true;
+
+        var work = WorkAreaBounds();
+        var (width, height) = PipGeometry.Size(work.Width, work.Height, _videoAspect);
+        var (x, y) = PipGeometry.OriginBottomRight(
+            work.Left, work.Top, work.Right, work.Bottom, width, height);
+
+        // 视频层进角落，默认置顶（每次打开都是，不持久化）。
+        _surface.Topmost = true;
+        _surface.Left = x;
+        _surface.Top = y;
+        _surface.Width = width;
+        _surface.Height = height;
+
+        // 浮层跟视频层走：按钮 / 拖动画在这一层（视频层是原生子窗口，
+        // WPF 内容盖不上去）。
+        _pipOverlay = new PipOverlayWindow
+        {
+            Surface = _surface,
+            Left = x,
+            Top = y,
+            Width = width,
+            Height = height,
+        };
+        // owned window：永远盖在视频层上，视频层最小化 / 关闭时跟着藏 / 关。
+        _pipOverlay.Owner = _surface;
+        _pipOverlay.PinToggled += (_, _) => TogglePipPin();
+        _pipOverlay.CloseRequested += (_, _) => ClosePip();
+        _pipOverlay.SeekRequested += ratio => SeekPipToRatio(ratio);
+        // 悬停控件行：切集 / 播放暂停 / 快进快退全走主窗同一出口
+        // （JumpEpisode / TogglePause / SeekBy），不另起路径。
+        _pipOverlay.PrevEpisodeRequested += (_, _) => JumpEpisode(-1);
+        _pipOverlay.NextEpisodeRequested += (_, _) => JumpEpisode(1);
+        _pipOverlay.TogglePauseRequested += (_, _) => TogglePause();
+        _pipOverlay.SeekDeltaRequested += delta => SeekBy(delta);
+        _surface.LocationChanged += OnPipSurfaceMoved;
+        _surface.SizeChanged += OnPipSurfaceResized;
+        _pipOverlay.Show();
+        // 剧集态（选集 > 1）才有左右切集钮；字形跟当前暂停态。
+        _pipOverlay.SetEpisodeControls(_playlist.Count > 1);
+        _pipOverlay.SetPaused(_paused);
+        _pipOverlay.SetTitle(_current.Title);
+
+        // 主窗变控制壳：浮层窗口本来透明，视频搬走后露出桌面，铺不透明黑底
+        // （控制条照常画在上面）。
+        Background = Brushes.Black;
+
+        // 弹幕收掉：弹幕层在主窗浮层上，对不上小窗的画面。
+        DanmakuOverlay.Visibility = Visibility.Collapsed;
+
+        UpdatePipButton();
+        ShowChrome();
+
+        // Z 序收口：浮层 > 视频层 > 主窗。主窗同在 topmost 带里时（置顶开着、
+        // 自检抢前台），带内比的是最后谁被提过——主窗一旦压在视频层上面，
+        // 黑壳会盖住小窗朝主窗那一角的画面。这里把视频层和浮层显式推回
+        // topmost 带顶（不抢焦点）。
+        RaisePipAboveMain();
+
+        // 主窗收起：画中画期间不留大黑壳（控制收进悬浮窗悬停层）。
+        // 关画中画时主窗跟着回来（ClosePip）。主窗被视频层 owned 的反向
+        // 关系不受影响：浮层 owned 的是视频层。
+        Hide();
+
+        Trace.Write($"pip open bounds={x:0},{y:0} {width:0}x{height:0} " +
+                    $"work={work.Left:0},{work.Top:0} {work.Width:0}x{work.Height:0} aspect={_videoAspect:0.###}");
+    }
+
+    private void ClosePip()
+    {
+        if (!_pipOpen)
+        {
+            return;
+        }
+
+        _pipOpen = false;
+        if (_surface is not null)
+        {
+            _surface.LocationChanged -= OnPipSurfaceMoved;
+            _surface.SizeChanged -= OnPipSurfaceResized;
+        }
+        _pipOverlay?.Close();
+        _pipOverlay = null;
+
+        // 视频层回主窗矩形，置顶态回主窗的图钉状态。
+        SyncSurface();
+        ApplyAlwaysOnTop();
+        Background = Brushes.Transparent;
+        DanmakuOverlay.Visibility = Visibility.Visible;
+        UpdatePipButton();
+        // 开画中画时主窗收起了：关的时候跟着回来（全屏路径紧接着接管全屏态）。
+        if (!_closed)
+        {
+            Show();
+        }
+        Trace.Write("pip closed");
+    }
+
+    private void OnPipSurfaceMoved(object? sender, EventArgs e) => MirrorPipOverlay();
+
+    private void OnPipSurfaceResized(object? sender, SizeChangedEventArgs e) => MirrorPipOverlay();
+
+    /// <summary>浮层始终跟视频层的矩形：拖动时视频层是本体（HTCAPTION 拖它），浮层追。</summary>
+    private void MirrorPipOverlay()
+    {
+        if (_pipOverlay is null || _surface is null)
+        {
+            return;
+        }
+
+        if (Math.Abs(_pipOverlay.Left - _surface.Left) > 0.5 ||
+            Math.Abs(_pipOverlay.Top - _surface.Top) > 0.5)
+        {
+            _pipOverlay.Left = _surface.Left;
+            _pipOverlay.Top = _surface.Top;
+        }
+
+        if (Math.Abs(_pipOverlay.Width - _surface.Width) > 0.5 ||
+            Math.Abs(_pipOverlay.Height - _surface.Height) > 0.5)
+        {
+            _pipOverlay.Width = Math.Max(1, _surface.Width);
+            _pipOverlay.Height = Math.Max(1, _surface.Height);
+        }
+    }
+
+    /// <summary>悬浮窗上的图钉：切视频层置顶（浮层恒置顶，保证按钮总可见）。</summary>
+    private void TogglePipPin()
+    {
+        if (!_pipOpen || _surface is null)
+        {
+            return;
+        }
+
+        _surface.Topmost = !_surface.Topmost;
+        _pipOverlay?.SetPinned(_surface.Topmost);
+        Trace.Write($"pip pin={_surface.Topmost}");
+    }
+
+    /// <summary>把视频层和浮层推回 topmost 带顶（不抢焦点）。</summary>
+    private void RaisePipAboveMain()
+    {
+        if (_surface is { } surface)
+        {
+            RaiseToTopNoActivate(new WindowInteropHelper(surface).Handle);
+        }
+        if (_pipOverlay is { } overlay)
+        {
+            RaiseToTopNoActivate(new WindowInteropHelper(overlay).Handle);
+        }
+    }
+
+    /// <summary>
+    /// 主窗被激活（用户点主窗 / 激活逻辑抢前台）时 Windows 会把它提到所在
+    /// 带顶：画中画开着且主窗置顶时，黑壳会盖住小窗朝主窗那一角。开着就
+    /// 把视频层和浮层推回去——和 macOS 悬浮窗 .floating 层级同一个契约。
+    /// </summary>
+    private void OnPlayWindowActivated(object? sender, EventArgs e)
+    {
+        if (_pipOpen)
+        {
+            RaisePipAboveMain();
+        }
+    }
+
+    /// <summary>自检入口（--play-pip-shot）：截图前再收一次 Z 序。</summary>
+    internal void RaisePipForShot() => RaisePipAboveMain();
+
+    /// <summary>悬浮窗进度条跳转：和主窗进度条同一条通道（time-pos）。</summary>
+    private void SeekPipToRatio(double ratio)
+    {
+        if (_ipc is null || _duration <= 0)
+        {
+            return;
+        }
+        var target = Math.Clamp(ratio * _duration, 0, _duration);
+        _ipc.Command("set_property", "time-pos", target);
+        _position = target;
+        Trace.Write($"pip seek ratio={ratio:0.###} -> {target:0.0}");
+    }
+
+    /// <summary>PiP 按钮态：全屏中收掉；开着时提示语换成「关闭画中画」。</summary>
+    private void UpdatePipButton()
+    {
+        PipButton.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        PipButton.ToolTip = _pipOpen ? "关闭画中画" : "画中画";
+    }
+
+    // —— 自检：悬停收敛（--play-pip-shot）——
+
+    /// <summary>自检入口（--play-pip-shot）：系统鼠标移进浮层中心 / 移开。
+    /// SetCursorPos 只定位光标、不产生鼠标移动事件，补一次 1px 的相对
+    /// 移动才能触发 WPF 的 MouseEnter / MouseLeave（按钮淡入 / 淡出）。</summary>
+    internal void HoverPipForShot(bool over)
+    {
+        var hwnd = over
+            ? (_pipOverlay is { } overlay ? new WindowInteropHelper(overlay).Handle : IntPtr.Zero)
+            : new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var r))
+        {
+            return;
+        }
+
+        // 矩形已按 over 选好（浮层 / 主窗），取中心即可。
+        var target = new Point((r.Left + r.Right) / 2, (r.Top + r.Bottom) / 2);
+
+        SetCursorPos((int)target.X, (int)target.Y);
+        NudgeMouse();
+        SetCursorPos((int)target.X, (int)target.Y);
+        NudgeMouse();
+        // 诊断：光标到底落在哪、它下面是哪个窗口——合成移动没到浮层的话，
+        // 悬停事件链就只能在真鼠标上验（enter / leave 的 trace 在不在日志里）。
+        GetCursorPos(out var cur);
+        var under = WindowFromPoint(cur);
+        Trace.Write($"hover probe over={over} cursor={cur.X},{cur.Y} under={under} " +
+                    $"overlay={(_pipOverlay is { } o ? new WindowInteropHelper(o).Handle : IntPtr.Zero)} " +
+                    $"surface={(_surface is { } s ? new WindowInteropHelper(s).Handle : IntPtr.Zero)}");
+        if (over)
+        {
+            // 兜底：直接走 MouseEnter 同一条入口，截图至少能实证悬停态 UI
+            // （按钮 + 进度条淡入、点按命中），事件链靠上面的 probe 日志定性。
+            _pipOverlay?.ShowHoverForShot();
+        }
+        else
+        {
+            // 对称兜底：MouseLeave 在合成输入下同样不触发，直接走淡出入口，
+            // unhover 截图才能实证按钮 / 进度条收起。
+            _pipOverlay?.HideHoverForShot();
+        }
+        Trace.Write($"hover pip over={over} target={target.X},{target.Y}");
+    }
+
+    private const uint MOUSEEVENTF_MOVE = 0x0001;
+    private const uint INPUT_MOUSE = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct INPUT
+    {
+        public uint type;
+        public MOUSEINPUT U;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint SendInput(uint cInputs, INPUT[] pInputs, int cbSize);
+
+    private static void NudgeMouse()
+    {
+        var input = new INPUT
+        {
+            type = INPUT_MOUSE,
+            U = { dwFlags = MOUSEEVENTF_MOVE, dx = 1, dy = 1 }
+        };
+        SendInput(1, new[] { input }, Marshal.SizeOf<INPUT>());
+    }
+
+    /// <summary>
+    /// 自检入口（--play-pip-shot）：截图同一时刻打 Win32 层真相——三个窗口的
+    /// 物理矩形 / 可见性 / 置顶样式，外加 EnumWindows 列本进程全部可见顶层窗口。
+    /// 桌面截图两张 MD5 相同时分不清「窗口没动」还是「抓图冻结」，rect 日志
+    /// 和截图时间戳对得上就能定位。
+    /// </summary>
+    internal void LogPipWindowTruth(string stage)
+    {
+        void LogOne(string name, Window? w)
+        {
+            if (w is null)
+            {
+                Trace.Write($"truth[{stage}] {name}=null");
+                return;
+            }
+
+            var hwnd = new WindowInteropHelper(w).Handle;
+            if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var r))
+            {
+                Trace.Write($"truth[{stage}] {name} hwnd={hwnd} visible={w.IsVisible} " +
+                            $"wpf=({w.Left:0},{w.Top:0} {w.Width:0}x{w.Height:0})");
+                return;
+            }
+
+            Trace.Write($"truth[{stage}] {name} hwnd={hwnd} " +
+                        $"rect={r.Left},{r.Top} {r.Right - r.Left}x{r.Bottom - r.Top} " +
+                        $"visible={IsWindowVisible(hwnd)} topmost={(GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0} " +
+                        $"wpf=({w.Left:0},{w.Top:0} {w.Width:0}x{w.Height:0}) state={w.WindowState}");
+        }
+
+        LogOne("main", this);
+        LogOne("surface", _surface);
+        LogOne("overlay", _pipOverlay);
+
+        var pid = GetCurrentProcessIdForShot();
+        var lines = new System.Text.StringBuilder();
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessIdForShot(hwnd, out var wpid);
+            if (wpid != pid || !IsWindowVisible(hwnd))
+            {
+                return true;
+            }
+
+            GetWindowRect(hwnd, out var r);
+            var title = new System.Text.StringBuilder(256);
+            GetWindowText(hwnd, title, title.Capacity);
+            var klass = new System.Text.StringBuilder(64);
+            GetClassName(hwnd, klass, klass.Capacity);
+            lines.AppendLine($"  hwnd={hwnd} rect={r.Left},{r.Top} {r.Right - r.Left}x{r.Bottom - r.Top} " +
+                             $"topmost={(GetWindowLong(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0} " +
+                             $"class={klass} title={title}");
+            return true;
+        }, IntPtr.Zero);
+        Trace.Write($"truth[{stage}] enum visible windows of pid={pid}:\n{lines.ToString().TrimEnd()}");
+    }
+
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOPMOST = 0x00000008;
+
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    /// <summary>把窗口推进 topmost 带顶部（-1 = HWND_TOPMOST），不抢焦点。</summary>
+    private static void RaiseToTopNoActivate(IntPtr hwnd)
+    {
+        if (hwnd != IntPtr.Zero)
+        {
+            SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int max);
+
+    [DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hwnd, int index);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetCurrentProcessId")]
+    private static extern uint GetCurrentProcessIdForShot();
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
+    private static extern uint GetWindowThreadProcessIdForShot(IntPtr hwnd, out uint processId);
 
     private void OnMinimizeClick(object sender, RoutedEventArgs e)
     {
@@ -2646,6 +3123,11 @@ public partial class PlayWindow : Window
                     }
                     TraktStartIfNeeded();
                     UpdatePositionUi(throttle: true);
+                    // 画中画开着时主窗已收起，进度只看悬浮窗的进度条。
+                    if (_pipOpen && _pipOverlay is { } pipOverlay)
+                    {
+                        pipOverlay.SetProgress(_position, _duration);
+                    }
                     ApplyPendingIntroSkip();
                     UpdateOutroPrompt();
                     MaybePrefetchNextEpisode();
@@ -4163,6 +4645,8 @@ public partial class PlayWindow : Window
         _paused = !_paused;
         _ipc.Command("set_property", "pause", _paused);
         PlayPauseGlyph.Text = _paused ? "\uE768" : "\uE769";
+        // 悬浮窗悬停控件行的字形跟着切（同一暂停态，两处显示一致）。
+        _pipOverlay?.SetPaused(_paused);
     }
 
     /// <summary>巡检用：当前是不是暂停。</summary>
@@ -7782,15 +8266,24 @@ public partial class PlayWindow : Window
         }
         else
         {
-            // 下一集可能已经预取过：直接用缓存，省掉一次取地址的往返。
-            source = NextEpisodePrefetch.Take(itemId);
-            if (source is not null)
+            // 自检缝：悬浮窗切集自检要绕开核心取地址（本地直开没有媒体源 id），
+            // 置了 override 就走它，真实播放路径不感知。
+            if (_episodeSwitchOverrideForShot is { } shotOverride)
             {
-                Trace.Write($"[Prefetch] hit item={Short(itemId)}");
+                source = await shotOverride(itemId).ConfigureAwait(true);
             }
             else
             {
-                (source, error) = await Playback.ResolveAsync(itemId).ConfigureAwait(true);
+                // 下一集可能已经预取过：直接用缓存，省掉一次取地址的往返。
+                source = NextEpisodePrefetch.Take(itemId);
+                if (source is not null)
+                {
+                    Trace.Write($"[Prefetch] hit item={Short(itemId)}");
+                }
+                else
+                {
+                    (source, error) = await Playback.ResolveAsync(itemId).ConfigureAwait(true);
+                }
             }
         }
 
@@ -7811,6 +8304,8 @@ public partial class PlayWindow : Window
         _ipc = null;
         _current = source;
         _itemId = itemId;
+        // 悬浮窗开着时左上角标题跟着切集走。
+        _pipOverlay?.SetTitle(source.Title);
         if (continuation)
         {
             _continuedToNewItem = true;
@@ -7987,6 +8482,14 @@ public partial class PlayWindow : Window
             _mainWindow.Closed -= OnMainWindowClosed;
             _mainWindow = null;
         }
+
+        // 画中画跟着主窗走：浮层先收掉；视频层马上在下面统一关，不用还原矩形。
+        if (_pipOverlay is not null)
+        {
+            _pipOverlay.Close();
+            _pipOverlay = null;
+        }
+        _pipOpen = false;
 
         if (_surface is not null)
         {
@@ -8184,6 +8687,11 @@ public partial class PlayWindow : Window
 
             case Key.M:
                 OnMuteClick(sender, e);
+                break;
+
+            case Key.P:
+                // 画中画开关（和 macOS 播放页同一键）。
+                TogglePip();
                 break;
 
             case Key.Escape:

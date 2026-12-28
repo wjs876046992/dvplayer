@@ -195,9 +195,44 @@ open class DvRepository(
         return connection.ok || connection.offlineIndex
     }
 
-    /** 连上的源返回的库（按 sourceId 分组前）。 */
+    /** 连上的源返回的库（按 sourceId 分组前）。setter 开 `protected` 供测试替身注入。 */
     var libraries by mutableStateOf<List<MediaLibrary>>(emptyList())
-        private set
+        protected set
+
+    /**
+     * 媒体库列表读取失败的源及原因（sourceId → 错误文本）。
+     *
+     * 登录成功（源显示已连接）但库列表请求被服务端拒绝时（如 Emby `/Views`
+     * 返回 403），整表 [libraries] 会跳过失败源，别的源成功时错误被丢弃；
+     * 这里单独留一份原因，界面据此解释「已连接却没内容」，不再静默落成空态。
+     * 重新拉取成功（该源有库返回）后清掉对应条目。setter 开 `protected` 供测试
+     * 替身注入（口径同 [connecting]）。
+     */
+    var libraryErrors by mutableStateOf<Map<String, String>>(emptyMap())
+        protected set
+
+    /**
+     * 用核心带失败清单的口径刷新 [libraries] 与 [libraryErrors]。
+     * 旧核心没有 `librariesDetailed`（UnsatisfiedLinkError）时退回原整表口径。
+     */
+    private fun applyLibraries(h: MediaHub) {
+        val detailed = runCatching { h.librariesDetailed() }.getOrNull()
+        if (detailed != null) {
+            libraries = detailed.libraries
+            libraryErrors = detailed.errors.associate { it.sourceId to it.error }
+        } else {
+            libraries = runCatching { h.libraries() }.getOrDefault(emptyList())
+        }
+    }
+
+    /**
+     * 重新拉一轮媒体库列表与各源失败原因（首页错误态「重试」走这里，不重新
+     * 登录）；服务端恢复后不用重启应用。`open` 供测试替身注入恢复时序。
+     */
+    open suspend fun refreshLibraries() {
+        val h = ensureHub() ?: return
+        withContext(Dispatchers.IO) { applyLibraries(h) }
+    }
 
     /** 整表连接进行中（[connect] 的起止）；setter 开 `protected` 供测试替身模拟。 */
     var connecting by mutableStateOf(false)
@@ -685,6 +720,14 @@ open class DvRepository(
                             // 保护写入、快照态可跨线程写，要的正是回调线程逐条点亮的效果。
                             h.addManyStream(padded) { conn ->
                                 connections[conn.id] = conn
+                                Log.d(
+                                    "DvSource",
+                                    "source ${conn.name} (${conn.kind}) -> " +
+                                        (if (conn.ok) "ok" else "fail") + " in ${conn.ms} ms" +
+                                        (conn.error?.takeIf { it.isNotBlank() }?.let { ": $it" }
+                                            ?: conn.latencyMs?.let { " · 延迟 ${it}ms" }
+                                            ?: ""),
+                                )
                                 if (conn.ok) scheduleEarlyLibraries(h)
                             }
                         }
@@ -714,7 +757,8 @@ open class DvRepository(
                     Log.d(
                         "DvSource",
                         "connect 耗时：配置 ${cfgAt - t0}ms · 建连 ${connAt - cfgAt}ms" +
-                            " · 库 ${libAt - connAt}ms · 合计 ${libAt - t0}ms",
+                            " · 库 ${libAt - connAt}ms · 合计 ${libAt - t0}ms" +
+                            (list.maxByOrNull { it.ms }?.let { " · 最慢 ${it.name}(${it.kind}) ${it.ms}ms" } ?: ""),
                     )
                     list
                 }
@@ -838,7 +882,7 @@ open class DvRepository(
         withContext(Dispatchers.IO) {
             connections[cfg.id] = conn
             adoptNames(listOf(conn))
-            libraries = runCatching { h.libraries() }.getOrDefault(emptyList())
+            applyLibraries(h)
         }
         // 自动换过线路就把新线路写回设置，下次启动优先试它。
         connections[cfg.id]?.let { adoptActiveLines(listOf(it), attemptedBase) }
@@ -1071,6 +1115,7 @@ open class DvRepository(
         configs = store.load()
         connections.remove(id)
         libraries = libraries.filterNot { it.sourceId == id }
+        libraryErrors = libraryErrors - id
         // MediaHub 没有「移除源」的接口，旧句柄里被删的源还会在 libraries() 里复活；
         // 标记一下，下次 ensureHub 丢掉句柄重建（删完紧接着 connect()）。
         hubCoordinator.markDirty()

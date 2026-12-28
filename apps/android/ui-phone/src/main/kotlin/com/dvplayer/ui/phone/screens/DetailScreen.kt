@@ -94,10 +94,7 @@ import com.dvplayer.data.childrenAll
 import com.dvplayer.ui.phone.ui.DvPill
 import com.dvplayer.ui.phone.ui.PickerSheet
 import com.dvplayer.ui.phone.screens.cloud.CloudFolderScreen
-import com.dvplayer.ui.phone.ui.HeroBackdrop
 import com.dvplayer.ui.phone.ui.PosterFieldBackdrop
-import com.dvplayer.ui.phone.ui.ambientWashBrush
-import com.dvplayer.ui.phone.ui.rememberAmbientColor
 import com.dvplayer.ui.phone.ui.runtimeLabel
 import com.dvplayer.ui.phone.ui.cleanTitle
 import com.dvplayer.ui.phone.ui.WatchedBadge
@@ -130,7 +127,8 @@ internal const val InfoTopFraction = 0.40f
  * - 媒体信息 / 存储位置 / 链接 / 资源卡套半透玻璃底（低 alpha 透氛围 wash +
  *   细描边），不回实心色块。
  *
- * 平板双栏沿用旧背景（HeroBackdrop 上清下糊 + wash）；无图回纯色底。
+ * 背景全设备统一为海报场（PosterFieldBackdrop）；平板双栏去左海报、
+ * 信息通栏，背景同口径，无图回深纯色底。
  */
 @Composable
 fun DetailScreen(
@@ -167,9 +165,8 @@ private fun DetailBody(
 ) {
     val p = DvTheme.palette
     val window = LocalDvWindow.current
-    // 平板是「左海报 + 右信息」，海报尺寸同时决定背景从哪里开始糊。
+    // 平板（medium 及以上）：信息区通栏排，背景海报场承载主视觉。
     val twoColumn = window.medium
-    val posterWidth = if (window.expanded) 250.dp else 200.dp
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // 播放结束的版本号：播放中进度只写到服务端 / 本地，详情页这份是播放前的
@@ -574,19 +571,14 @@ private fun DetailBody(
         )
         return
     }
-    // 整页氛围色：从背景图提主色，把整页滚动内容的纯白 / 纯黑底换成氛围
-    // wash（见 ambientWashBrush）；无图条目取不到色 → null，回纯色底，不强加氛围。
     // 背景图派生（[resolveDetailHero]）：手机用竖版图（海报）、平板用横版图
     // （backdrop）。平板口径与桌面端对齐（选中季横版图 → 剧级横版图 → 海报
     // 兜底）；手机竖屏铺满宽度是海报比例，清晰区不再只剩横图那一条。进入
     // 详情也跟随初始选中季：首帧仍是剧级图，季数组到位且初始季有图时一次
-    // 交叉淡化到季图（背景层旧图保持到新图就绪，见 PosterFieldBackdrop /
-    // HeroBackdrop）。手机预合成场的清晰顶支持竖图：图高不足时融合带整条
-    // 上移落进图内（见 posterField），不会跳过带子硬切。
+    // 交叉淡化到季图（背景层旧图保持到新图就绪，见 PosterFieldBackdrop）。
+    // 预合成场的清晰顶支持竖图：图高不足时融合带整条上移落进图内（见
+    // posterField），不会跳过带子硬切。
     val heroPath = resolveDetailHero(d, seasons, selectedSeasonId, twoColumn)
-    // 氛围色这里只给平板双栏的 wash 用；手机侧 wash 主色在 PosterFieldBackdrop
-    // 内取样（糊场已废，手机背景不再是预糊场层），不在这里重复取样。
-    val ambient = if (twoColumn) rememberAmbientColor(repo, heroPath) else null
     // 选中集的对象：meta 行时长、播放按钮、选集高亮都按它走。
     val selectedEpisode = episodes.firstOrNull { it.id == selectedEpisodeId }
     // 播放按钮的集号与续播位置按选中集实时派生：单击换集后文案
@@ -611,7 +603,7 @@ private fun DetailBody(
             .fillMaxSize()
             // 详情页恒暗底：有图时整层被 PosterFieldBackdrop
             // 盖住，无图时露这层深纯色（不跟浅色主题回浅底——文字恒白）。
-            .background(if (twoColumn) p.background else Color(0xFF141419)),
+            .background(Color(0xFF141419)),
     ) {
         Column(
             modifier = Modifier
@@ -619,31 +611,21 @@ private fun DetailBody(
                 // 页面滚动位置寄存在 [DetailState]：Detail→Detail 返回不回到顶部。
                 .verticalScroll(state.pageScroll),
         ) {
-            // 背景分两种：
-            // - 手机：一张预合成位图（清晰顶 + 融合带 + 糊场延续）画在
-            //   **滚动内容里**（PosterFieldBackdrop），清晰图随内容上移，
-            //   背景场铺满整个滚动内容，滚到底也是它。
-            // - 平板：双栏沿用旧背景（HeroBackdrop 上清下糊 + 整页 wash），
-            //   海报和文字都压在图上，图要铺满第一屏并在下部继续模糊。
+            // 背景全设备统一：一张预合成位图（清晰顶 + 融合带 + 糊场延续）
+            // 画在**滚动内容里**（PosterFieldBackdrop），清晰图随内容上移，
+            // 背景场铺满整个滚动内容，滚到底也是它。平板双栏同口径
+            // （布局去左海报通栏，见文件头）。
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = LocalDvWindow.current.height)
-                    // 量滚动内容高度：手机预合成背景位图按它出图。
-                    .onSizeChanged { contentHeight = it.height }
-                    .then(
-                        when {
-                            twoColumn && ambient != null ->
-                                Modifier.background(ambientWashBrush(ambient, p.isDark))
-                            twoColumn -> Modifier.background(p.background)
-                            else -> Modifier
-                        },
-                    ),
+                    // 量滚动内容高度：预合成背景位图按它出图。
+                    .onSizeChanged { contentHeight = it.height },
             ) {
                 // 一张预合成位图当整个滚动内容的背景——
                 // 清晰顶随内容上移、融合带连续变柔、糊场延续到内容底部，整页
                 // 连续场。画在滚动内容里（不再 viewport 固定）。无图条目不画。
-                if (!twoColumn && hasHero) {
+                if (hasHero) {
                     val viewHeightPx = with(LocalDensity.current) {
                         window.height.toPx().toInt()
                     }
@@ -654,29 +636,13 @@ private fun DetailBody(
                         viewHeight = viewHeightPx,
                     )
                 }
-                if (twoColumn) {
-                    val heroBlock = 88.dp + posterWidth * 1.5f + 26.dp
-                    HeroBackdrop(
-                        path = heroPath,
-                        modifier = Modifier.matchParentSize(),
-                        fitWhole = true,
-                        blurStart = 0.32f,
-                        blurEnd = 0.58f,
-                        blurStartDp = heroBlock + 20.dp,
-                        blurEndDp = heroBlock + 280.dp,
-                        fadeStartDp = 310.dp,
-                        fadeEndDp = 500.dp,
-                        // 过渡带以下不收纯色，延续整页 wash（见 HeroBackdrop）。
-                        ambient = ambient,
-                    )
-                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = sheetTop),
                 ) {
-                    // 平板：左海报 + 右信息并排，标题不再孤零零地漂在大图上；
-                    // 手机（compact）保持原样：图 240dp，文字照旧往下排。
+                    // 手机 / 平板同一信息块：背景海报场已承载主视觉，平板不再
+                    // 在左侧单摆一张海报，信息区通栏排（手机照旧）。
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -684,28 +650,8 @@ private fun DetailBody(
                                 start = if (twoColumn) 32.dp else 0.dp,
                                 top = if (twoColumn) 88.dp else 0.dp,
                             ),
-                        horizontalArrangement = Arrangement.spacedBy(if (twoColumn) 28.dp else 0.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
-                        if (twoColumn) {
-                            if (d == null && error == null) {
-                                // 加载态：海报位也用骨架块占住，数据回来后位置不跳。
-                                DvSkeleton(
-                                    Modifier
-                                        .width(posterWidth)
-                                        .aspectRatio(2f / 3f),
-                                    corner = DvRadius.Card,
-                                )
-                            } else {
-                                RemoteImage(
-                                    path = d?.posterPath ?: d?.backdropPath,
-                                    modifier = Modifier
-                                        .width(posterWidth)
-                                        .aspectRatio(2f / 3f)
-                                        .clip(RoundedCornerShape(DvRadius.Card)),
-                                )
-                            }
-                        }
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -847,8 +793,8 @@ private fun DetailBody(
                                             )
                                         },
                                         // 手机定宽：按钮不再随「播放 / 集信息」
-                                        // 内容收缩，最宽态也撑得住、居中不跳；平板双栏保持
-                                        // 内容宽（本次只动手机端呈现）。
+                                        // 内容收缩，最宽态也撑得住、居中不跳；平板
+                                        // 走 large 档整体放大（宽屏手机尺寸太小）。
                                         modifier = Modifier
                                             .align(Alignment.CenterHorizontally)
                                             .padding(top = 16.dp)
@@ -856,10 +802,11 @@ private fun DetailBody(
                                                 if (twoColumn) Modifier
                                                 else Modifier.width(PlayPillWidth),
                                             ),
+                                        large = twoColumn,
                                     )
 
                                     // 其余操作合并成一行：每个都是圆形底 + 图标 + 小字，不再垫整条底色。
-                                    // 只在有得选时才摆按钮：单音轨 / 单字幕 / 没配 Trakt 都不显示。
+                                    // 轨道钮只在有得选时才摆：单音轨 / 单字幕不显示。
                                     val audios = mediaInfo?.audios.orEmpty()
                                     val subtitles = mediaInfo?.subtitles.orEmpty()
                                     val showAudio = audios.size > 1
@@ -1115,11 +1062,16 @@ private fun DetailBody(
                                         onClick = { showVersionPrefs = true },
                                     )
                                 }
-                                Column(
+                                // 资源卡一行摆放、左右滑动：全宽堆叠在手机上
+                                // 一张卡摊满屏太宽，多张竖排又冗长（审阅反馈）。
+                                // 卡宽定宽与其他端对齐（桌面 250 / TV 260），
+                                // 滑动定位寄存 DetailState，返回不丢。
+                                Row(
                                     modifier = Modifier
                                         .padding(top = 10.dp)
-                                        .fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        .fillMaxWidth()
+                                        .horizontalScroll(state.sourceRowScroll),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     sources.forEachIndexed { index, src ->
                                         SourceCard(
@@ -1380,7 +1332,8 @@ private val PlayPillWidth = 240.dp
  *
  *  播放键是页面上唯一的大白块——深色模糊底上它自己就是最亮的一层，
  *  不需要 accent 渐变再喊一遍；浅色主题下白胶囊配深字同样成立。
- *  手机路径由调用方给 [PlayPillWidth] 定宽（内容居中），平板保持内容宽。
+ *  手机路径由调用方给 [PlayPillWidth] 定宽（内容居中）；平板传 [large]
+ *  走放大档（内边距 / 三角 / 字号同步放大），仍为内容宽。
  */
 @Composable
 private fun PlayPill(
@@ -1388,36 +1341,44 @@ private fun PlayPill(
     meta: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    large: Boolean = false,
 ) {
     val ink = Color(0xFF17191B)
     // 白色胶囊**单行**——播放三角 + 「播放」（粗黑）
     // + 集信息同行灰字（S1 E46 · 4:25 式）。内容宽居中，不再拉通栏。
+    // 平板（large）整档放大：宽屏上手机尺寸的胶囊像枚顶针，横屏尤其
+    // 突兀；内边距 / 三角 / 字号按档同步放大，比例才协调。
+    val padH = if (large) 36.dp else 24.dp
+    val padV = if (large) 17.dp else 13.dp
+    val glyphSize = if (large) 20 else 15
+    val titleSize = if (large) 20.sp else DvType.SectionTitle.fontSize
+    val metaSize = if (large) 14.sp else DvType.Micro.fontSize
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(percent = 50))
             .background(Color.White)
             .clickableNoRipple(onClick)
-            .padding(horizontal = 24.dp, vertical = 13.dp),
+            .padding(horizontal = padH, vertical = padV),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DvGlyph(glyph = DvGlyph.Play, tint = ink, sizeDp = 15)
+        DvGlyph(glyph = DvGlyph.Play, tint = ink, sizeDp = glyphSize)
         Text(
             title,
             color = ink,
-            fontSize = DvType.SectionTitle.fontSize,
+            fontSize = titleSize,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
-            modifier = Modifier.padding(start = 7.dp),
+            modifier = Modifier.padding(start = if (large) 10.dp else 7.dp),
         )
         if (meta != null) {
             Text(
                 meta,
                 color = ink.copy(alpha = 0.62f),
-                fontSize = DvType.Micro.fontSize,
+                fontSize = metaSize,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 8.dp),
+                modifier = Modifier.padding(start = if (large) 12.dp else 8.dp),
             )
         }
     }
@@ -1863,9 +1824,12 @@ internal fun glassCardStroke(p: DvPalette): Color =
     if (p.isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.22f)
 
 /**
- * 详情页「资源」卡：与桌面 DetailPage `SourceCard` 同形态——源名 + 当前 /
- * 推荐标 + 分辨率 chip + 进度（看过 x% / 未看）；半透玻璃底 + 细描边。当前源
- * 不可点（免得白刷一次详情），其它源点一下切过去。
+ * 详情页「资源」卡：与桌面 DetailPage `SourceCard`、TV `TvSourceCard` 同一
+ * 两行左右口径——上行源名 + 当前 / 推荐 / 不可用标（名左、标右，标单行不
+ * 折行），下行分辨率 chip + 进度（看过 x% / 未看）（分辨率左、进度右）；
+ * 分辨率缺省退版本标签 chip。半透玻璃底 + 细描边。手机上是定宽 250 的
+ * 横滑卡（全宽堆叠太宽、多张竖排冗长），定宽与桌面 250 对齐。当前源不可点
+ * （免得白刷一次详情），其它源点一下切过去。
  */
 @Composable
 private fun SourceCard(
@@ -1878,7 +1842,9 @@ private fun SourceCard(
     val available = source.available
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            // 定宽与其他端对齐（桌面 250 / TV 260）：详情页资源区是一行
+            // 横滑，不再随屏宽摊满。
+            .width(250.dp)
             .clip(RoundedCornerShape(DvRadius.Poster))
             .background(glassCardFill(p))
             .border(1.dp, glassCardStroke(p), RoundedCornerShape(DvRadius.Poster))
@@ -1893,6 +1859,8 @@ private fun SourceCard(
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                // 名占满标左侧的剩余宽度：名再长先截名、标保持单行完整。
+                modifier = Modifier.weight(1f),
             )
             if (current || best) {
                 SourceTag(
@@ -1913,21 +1881,30 @@ private fun SourceCard(
             modifier = Modifier.padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val label = source.label?.takeIf { it.isNotBlank() }
-                ?: readableResolution(source.resolution)
-            if (label != null) {
-                Text(
-                    label,
-                    fontSize = DvType.Micro.fontSize,
-                    color = DvOnImage.Secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(DvRadius.Badge))
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                )
-                Spacer(Modifier.width(10.dp))
+            // 分辨率 chip 靠左、进度靠右：分辨率缺省退版本标签（网盘文件名
+            // 等），长文截断。
+            val chip = readableResolution(source.resolution)
+                ?: source.label?.takeIf { it.isNotBlank() }
+            if (chip != null) {
+                // 外层 Box 吃下进度左侧剩余宽度（兄弟节点按占位宽摆放，进度才
+                // 钉右）；chip 文字槽内自然宽、左摆、超长截断。weight 挂文字上
+                // + fill=false 不占位，进度会贴着 chip 走。
+                Box(Modifier.weight(1f)) {
+                    Text(
+                        chip,
+                        fontSize = DvType.Micro.fontSize,
+                        color = DvOnImage.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(DvRadius.Badge))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            } else {
+                // 无 chip 也要占位，进度才钉右。
+                Spacer(Modifier.weight(1f))
             }
             Text(
                 if (!available) "离线 / 不可用" else sourceProgressLabel(source.progress),
@@ -1935,6 +1912,7 @@ private fun SourceCard(
                 color = DvOnImage.Tertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 10.dp),
             )
         }
     }
@@ -1950,6 +1928,9 @@ private fun SourceTag(text: String, fill: Color, ink: Color) {
         text,
         fontSize = DvType.Micro.fontSize,
         color = ink,
+        // 标记单行不折行：空间不够时截源名，不把「当前」拆成竖排两行。
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .padding(start = 8.dp)
             .clip(RoundedCornerShape(DvRadius.Badge))
@@ -2401,6 +2382,9 @@ internal class DetailState {
 
     /** 媒体信息轨道卡行横向滚动（轨道卡 / 兜底信息卡两个分支共用一份）。 */
     val trackRowScroll = ScrollState(0)
+
+    /** 资源卡行横向滚动：跟数据一起寄存，返回不丢定位。 */
+    val sourceRowScroll = ScrollState(0)
 
     val sources = mutableStateOf<List<ItemSource>>(emptyList())
     val currentOnly = mutableStateOf(false)

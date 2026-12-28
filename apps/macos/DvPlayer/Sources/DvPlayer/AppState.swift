@@ -369,7 +369,16 @@ final class AppState: ObservableObject {
     @Published var libraries: [MediaLibrary] = []
     /// 连接完成后的第一轮库列表是否已经读回来（成功或失败都算）。
     /// 首页用它区分「还没读回来」和「真的一个库都没有」。
-    @Published var librariesLoaded = false
+    @Published private(set) var librariesLoaded = false
+    /// 媒体库列表读取失败的源及原因（sourceId → 错误文本）。
+    ///
+    /// 登录成功（源显示已连接）但库列表请求被服务端拒绝时（如 Emby `/Views`
+    /// 返回 403），整表 [libraries] 会跳过失败源，别的源成功时错误被丢弃；
+    /// 这里单独留一份原因，界面据此解释「已连接却没内容」，不再静默落成空态。
+    /// 每轮 [refresh] 用核心带失败清单的口径整体替换：源恢复（有库返回）后
+    /// 对应条目自然消失；删源时 [removeSource] 清掉对应条目。
+    @Published var libraryErrors: [String: String] = [:]
+
     @Published var records: [PlayRecord] = []
     @Published var favorites: [MediaItem] = []
     /// 启动时读出来的首页落盘快照（nil = 没有缓存 / 第一次启动）：
@@ -713,13 +722,17 @@ final class AppState: ObservableObject {
             connections = []
             core = nil
             coreError = nil
+            libraryErrors = [:]
             if privateScopeId == nil { page = .sources }
+
             return
         }
 
         connecting = true
         // 新一轮连接开始：库列表要等这一轮的 refresh() 读回来。
         librariesLoaded = false
+        // 旧一轮的失败原因不能带到新一轮：新 hub 还没读库，先清空。
+        libraryErrors = [:]
         defer {
             // 旧的一轮结束不能把新的一轮标成「已连完」。
             if generation == connectGeneration {
@@ -1059,15 +1072,20 @@ final class AppState: ObservableObject {
     func refresh() async {
         guard let core else { return }
 
-        async let librariesCall = core.libraries()
+        async let librariesCall = core.librariesDetailed()
         async let recordsCall = core.records()
         async let favoritesCall = core.favorites()
 
         var freshLibraries: [MediaLibrary]?
         do {
             let fresh = try await librariesCall
-            freshLibraries = fresh
-            libraries = fresh
+            freshLibraries = fresh.libraries
+            libraries = fresh.libraries
+            // 各源失败原因整轮替换：源恢复（有库返回）后条目自然消失；
+            // 部分源失败时原因留在这里，首页据此出错误态（见 libraryErrors）。
+            libraryErrors = Dictionary(
+                fresh.errors.map { ($0.sourceId, $0.error) },
+                uniquingKeysWith: { first, _ in first })
             // 上一次读库失败留下的错误不能带到这次成功的刷新里：
             // 首页会直接展示 coreError（见 LibrariesPage.emptyHint）。
             coreError = nil
@@ -1229,6 +1247,9 @@ final class AppState: ObservableObject {
         settings.homeLibraries.removeValue(forKey: id)
         if privateScopeId == id { privateScopeId = nil }
         unlockedPrivateIds.remove(id)
+        // 删源顺手清掉它的库列表失败原因：旧 hub 句柄重建前界面不该再显示它。
+        libraryErrors = libraryErrors.filter { $0.key != id }
+
         await LibraryCoverStore.shared.invalidate(sourceID: id)
         if settings.lastSourceId == id || (settings.lastSourceId.map { isPrivateSource($0) } ?? false) {
             settings.lastSourceId = normalSources.first?.id ?? Self.scopeAll

@@ -332,6 +332,15 @@ final class PlayerSession: ObservableObject {
     @Published var isAlwaysOnTop = false
     /// 窗口控制器接这个：把播放窗的 level 在 .normal / .floating 之间切。
     var onToggleAlwaysOnTop: (() -> Void)?
+    /// 画中画：视频画布被重挂到悬浮窗里（主窗 orderOut 全隐，进度条由悬浮窗补偿）。
+    @Published private(set) var isPipOpen = false
+    /// 画中画悬浮窗控制器（nil = 没开）：自检要拿悬浮窗 / 按钮几何用。
+    weak var pipController: PipWindowController?
+    /// 播放窗控制器接这个：右侧 PiP 按钮 / 快捷键 P 都走它。
+    var onTogglePip: (() -> Void)?
+    /// mpv 引擎实例被换掉了（进程死后错误面板「重试」新建实例）：旧画布
+    /// 作废，播放窗那边要跟着收画中画、重挂画布。
+    var onEngineReplaced: (() -> Void)?
     /// 全屏切换那一拍不要跟着窗口 frame 同步（否则 mpv 会被中间态拽一下）。
     var isFullscreenSwitching = false
     @Published var isScrubbing = false
@@ -986,6 +995,14 @@ final class PlayerSession: ObservableObject {
     func switchTo(itemId: String) {
         guard itemId != self.itemId || error != nil else { return }
 
+        // 自检缝：悬浮窗切集自检要绕开核心取地址（本地直开没有媒体源 id），
+        // 置了 override 就走它，真实播放路径不感知。
+        if let override = episodeSwitchOverride {
+            let id = itemId
+            Task { await override(id) }
+            return
+        }
+
         // 换集前先把这一集的 Trakt scrobble 收掉，新集从头计时。
         traktResetForNextItem()
 
@@ -1050,6 +1067,8 @@ final class PlayerSession: ObservableObject {
             }
             mpv = engine
             wire(engine)
+            // 画布换了：播放窗那边收掉画中画（旧画布随旧引擎作废）。
+            onEngineReplaced?()
         }
 
         // 本地文件 / 原盘不走核心取地址，照原来的入口再来一次。
@@ -2160,6 +2179,26 @@ final class PlayerSession: ObservableObject {
         settings.alwaysOnTop = isAlwaysOnTop
         settings.save()
         showChrome()
+    }
+
+    /// 自检：注入剧集列表（悬浮窗切集钮可见性 / 切集动作验证用）。
+    func attachPlaylistForShot(_ episodes: [PlayerEpisode]) {
+        playlist = episodes
+    }
+
+    /// 自检：切集动作 override（绕开核心取地址，直接重载本地文件）。
+    var episodeSwitchOverride: ((String) async -> Void)?
+
+    /// 画中画开关（右侧 PiP 按钮 / 快捷键 P）。实际重挂画布的是播放窗
+    /// 控制器，这里只发信号 + 亮控制条。
+    func togglePip() {
+        onTogglePip?()
+        showChrome()
+    }
+
+    /// 播放窗控制器开 / 关画中画时落状态（界面按它隐藏 PiP 按钮态、弹幕等）。
+    func setPipOpen(_ open: Bool) {
+        isPipOpen = open
     }
 
     func screenshot() {

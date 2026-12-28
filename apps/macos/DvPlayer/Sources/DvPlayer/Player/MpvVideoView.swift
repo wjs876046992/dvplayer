@@ -51,6 +51,9 @@ final class MpvVideoView: NSOpenGLView {
     /// 窗口要关：立刻停渲染。关窗后 drawable 正在回收，mpv 仍会送出帧回调，
     /// 硬画会踩到已释放的 IOSurface（崩溃栈的另一种触发路径）。
     private var closeObserver: NSObjectProtocol?
+    /// 观察者当前绑在哪个窗口上。画中画会把本视图在播放窗和悬浮窗之间
+    /// 重挂，窗口换了观察者必须跟着换，否则换屏 / 关窗通知还打在旧窗口上。
+    private weak var observedWindow: NSWindow?
 
     init(client: MpvClient) {
         self.client = client
@@ -74,6 +77,20 @@ final class MpvVideoView: NSOpenGLView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // 画中画会把本视图在播放窗和悬浮窗之间重挂：窗口换了（包括被摘下
+        // 变 nil 的中间态），screen / close 观察者必须跟着换绑，否则通知
+        // 还打在旧窗口上——悬浮窗关闭时会误触发 shutdownRenderContext。
+        if let old = observedWindow, old !== window {
+            if let screenObserver {
+                NotificationCenter.default.removeObserver(screenObserver)
+                self.screenObserver = nil
+            }
+            if let closeObserver {
+                NotificationCenter.default.removeObserver(closeObserver)
+                self.closeObserver = nil
+            }
+            observedWindow = nil
+        }
         guard let window else { return }
         // layer-backed 容器里 `prepareOpenGL` 不会自动调用（AppKit 只在
         // 传统 drawing path 里调它），这里手动来一次，保证 GL 上下文建好。
@@ -82,6 +99,7 @@ final class MpvVideoView: NSOpenGLView {
             prepareOpenGL()
         }
         if screenObserver == nil {
+            observedWindow = window
             screenObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didChangeScreenNotification,
                 object: window, queue: .main

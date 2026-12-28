@@ -6,7 +6,13 @@
     <!-- 投屏：SSDP 组播发现 + 保持 Wi-Fi 组播唤醒。 -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <!-- 共享存储读权限只在 Android 12L（API 32）及以下有意义：API 33 起系统
+         忽略本权限（媒体文件改走 READ_MEDIA_* 细粒度权限，任意目录走
+         「所有文件访问」）。maxSdkVersion 把兼容边界声明清楚，权限判定与
+         申请入口也按此分档（30+ 所有文件访问、23–29 运行时框）。 -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <!-- 本地源在共享存储里直接扫目录（视频、.strm、.nfo 等任意文件）。
          Android 11+ 的媒体读取权限只覆盖媒体文件，任意目录要靠「所有文件
          访问」；申请入口在添加本地源表单里（见 LocalSourceForm）。 -->
@@ -17,6 +23,16 @@
     <!-- 应用内更新：下载新版本 APK 后交给系统安装器。 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- 显式声明支持手机到大屏（平板）的全部屏幅与密度：界面按窗口宽度分档
+         （见 design/DvWindow.kt），大屏不靠系统缩放兜底。缺这些声明时部分
+         OEM 兼容策略会把应用当「仅手机」处理，在大屏上套兼容窗/letterbox。 -->
+    <supports-screens
+        android:smallScreens="true"
+        android:normalScreens="true"
+        android:largeScreens="true"
+        android:xlargeScreens="true"
+        android:anyDensity="true" />
+
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
@@ -24,6 +40,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
+        android:resizeableActivity="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.DvPlayer">
 

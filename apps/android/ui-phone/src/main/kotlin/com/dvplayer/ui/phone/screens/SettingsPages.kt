@@ -94,20 +94,28 @@ internal fun SettingsSubPage(
     onBack: () -> Unit,
     content: LazyListScope.() -> Unit,
 ) {
-    LazyColumn(
-        // 键盘弹出时容器让出输入法高度：视口收在键盘上沿，聚焦的输入框
-        // 才能被滚进可视区；API 28 上 ime inset 拿不到高度，窗口本身会被
-        // adjustResize 缩让，这里是无害的空操作。键盘收起 padding 即消失。
-        modifier = Modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(
-            start = DvPageInset,
-            end = DvPageInset,
-            bottom = TabReserve,
-        ),
-    ) {
-        item { ScreenHeader(title = title, onBack = onBack) }
-        content()
-        item { Spacer(Modifier.height(12.dp)) }
+    Column(modifier = Modifier.fillMaxSize().imePadding()) {
+        // 顶栏是页面 chrome：宽屏铺满整个窗口（与媒体库顶栏同口径），
+        // 子页正文仍按 DvPageInset 收进可读宽度。
+        ScreenHeader(
+            title = title,
+            onBack = onBack,
+            modifier = Modifier.padding(horizontal = DvSpace.Gutter),
+        )
+        LazyColumn(
+            // 键盘弹出时容器让出输入法高度：视口收在键盘上沿，聚焦的输入框
+            // 才能被滚进可视区；API 28 上 ime inset 拿不到高度，窗口本身会被
+            // adjustResize 缩让，这里是无害的空操作。键盘收起 padding 即消失。
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(
+                start = DvPageInset,
+                end = DvPageInset,
+                bottom = TabReserve,
+            ),
+        ) {
+            content()
+            item { Spacer(Modifier.height(12.dp)) }
+        }
     }
 }
 
@@ -190,18 +198,22 @@ internal fun SettingsPlaybackPage(
         item {
             CardBox {
                 // 分组卡内行与行之间留细线（用户裁决：线条留着）。
-                SettingRow(DvGlyph.Media, "默认内核", "自动")
+                SettingRow(DvGlyph.Media, "默认内核", "自动", tone = SettingTone.Blue)
                 SettingDivider()
                 CacheDurationRow(playback)
                 SettingDivider()
                 BufferSizeRow(playback)
                 SettingDivider()
-                SettingRow(DvGlyph.CheckCircle, "HDR10+ 切 Media3", null) {
+                SettingRow(DvGlyph.CheckCircle, "HDR10+ 切 Media3", null, tone = SettingTone.Green) {
                     DvToggle(playback.hdr10PlusToMedia3) { playback.chooseHdr10PlusToMedia3(it) }
                 }
                 SettingDivider()
-                SettingRow(DvGlyph.Play, "播完自动下一集", null) {
+                SettingRow(DvGlyph.Play, "播完自动下一集", null, tone = SettingTone.Rose) {
                     DvToggle(playback.autoNext) { playback.chooseAutoNext(it) }
+                }
+                SettingDivider()
+                SettingRow(DvGlyph.Restart, "预加载下一集", null, tone = SettingTone.Violet) {
+                    DvToggle(playback.prefetchNextEpisode) { playback.choosePrefetchNextEpisode(it) }
                 }
             }
         }
@@ -227,6 +239,7 @@ private fun CacheDurationRow(prefs: PlaybackPrefs) {
         label = "缓存时长",
         value = PlaybackPrefs.cacheLabel(prefs.cacheMinutes),
         subtitle = "只预读这些分钟，小片不拉满",
+        tone = SettingTone.Amber,
         onClick = { sheet = true },
     )
     if (sheet) {
@@ -264,6 +277,7 @@ private fun BufferSizeRow(prefs: PlaybackPrefs) {
         label = "播放缓冲",
         value = PlaybackPrefs.label(prefs.bufferSizeMb),
         subtitle = "单文件缓存上限，原盘调大",
+        tone = SettingTone.Teal,
         onClick = { sheet = true },
     )
     if (sheet) {
@@ -732,13 +746,13 @@ internal fun SettingsAboutPage(
     SettingsSubPage(title = "关于", onBack = onBack) {
         item {
             CardBox {
-                SettingRow(DvGlyph.Star, "版本", version)
+                SettingRow(DvGlyph.Star, "版本", version, tone = SettingTone.Blue)
                 SettingDivider()
-                SettingRow(DvGlyph.Grid, "核心", coreVersion)
+                SettingRow(DvGlyph.Grid, "核心", coreVersion, tone = SettingTone.Indigo)
                 SettingDivider()
                 UpdateProxyRow(updatePrefs)
                 SettingDivider()
-                UpdateRow(updateState) {
+                UpdateRow(updateState, tone = SettingTone.Teal) {
                     when (val state = updateState) {
                         is UpdateUiState.Available -> updateDialog = state.release
                         is UpdateUiState.Checking, is UpdateUiState.Downloading -> Unit

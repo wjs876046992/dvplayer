@@ -1,7 +1,11 @@
 package com.dvplayer.ui.tv
 
 import android.os.Build
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,7 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +48,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Text
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.dvplayer.core.DvCore
 import com.dvplayer.core.SourceConfig
 import com.dvplayer.data.ApkUpdater
@@ -74,7 +82,8 @@ import kotlinx.coroutines.withContext
  * TV 设置页：对齐手机侧 SettingsScreen 的内容口径，选 TV 适用子集——
  *
  * - 媒体源：源列表 + 当前源切换 + 添加 / 编辑 / 重连 / 删除（弹层组与
- *   表单共用 [TvSourceManager] / [TvSourceFormDialog]）。首页源胶囊、抽屉
+ *   表单共用 [TvSourceManager] / [TvSourceFormDialog]）+ 存储权限（本地源
+ *   读共享存储的授权入口，见 [tvHasSharedStorageRead]）；首页源胶囊、抽屉
  *   「源管理」都跳本页并把焦点送进媒体源区块首行「当前源」；
  *   源管理不再做首页弹出层；
  * - 发现：豆瓣 / TMDB 发现页的外部服务配置（TMDB Key / 代理、
@@ -222,6 +231,44 @@ fun TvSettingsScreen(
     val imeAvailable = remember(keyboard.mode) { tvHasUsableIme(context) }
     // 源管理弹层组（类型 / 表单 / 动作 / 删除确认），本体由 TvSourceManagerDialogs 渲染。
     val sourceManager = remember { TvSourceManager() }
+
+    // ------------------------------------------------------------ 存储权限
+    // 本地源要在共享存储里扫任意文件（视频 / .strm / .nfo）：Android 11+ 靠
+    // 「所有文件访问」特殊权限。与手机侧添加本地源表单同一族语义：30+ 跳系统
+    // 设置页、回前台（ON_RESUME）重校验权限态；23–29 弹运行时权限框。
+    // 权限态修订号：授权回结果 / 从设置页回前台时 +1，驱动行值重算
+    // （isExternalStorageManager 是 binder 调用，不随每次重组跑）。
+    var permissionTick by remember { mutableIntStateOf(0) }
+    // Android 11+ 的「所有文件访问」没有结果回调：打开设置页后置位，
+    // 回前台时重校验。
+    var awaitingAllFilesReturn by remember { mutableStateOf(false) }
+    // 当前共享存储读权限态（按 permissionTick 缓存，别在每次重组里查）。
+    val storageReadGranted = remember(permissionTick) { tvHasSharedStorageRead(context) }
+
+    // 运行时权限框（Android 10 及以下）：回结果刷新行值并如实提示。
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        permissionTick++
+        DvToasts.show(
+            if (granted) "已授予存储权限" else "未授予存储权限，读不到共享存储目录",
+            DvToastDuration.LONG_MS,
+        )
+    }
+
+    // 从「所有文件访问」设置页回前台（无结果回调）：重校验权限态。宿主必为
+    // ComponentActivity（TV 各页同款取法，见 TvWatchScreen 的 ON_RESUME）。
+    val permissionHost = LocalActivity.current as? ComponentActivity
+    DisposableEffect(permissionHost) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && awaitingAllFilesReturn) {
+                awaitingAllFilesReturn = false
+                permissionTick++
+            }
+        }
+        permissionHost?.lifecycle?.addObserver(observer)
+        onDispose { permissionHost?.lifecycle?.removeObserver(observer) }
+    }
     // 「发现」组的输入弹层：当前在编辑哪个字段（null = 没开）。
     var discoverField by remember { mutableStateOf<TvDiscoverField?>(null) }
 
@@ -267,7 +314,35 @@ fun TvSettingsScreen(
                     hint = "Emby / Jellyfin / 飞牛 / Plex / 115 / 夸克 / 本地目录 / 自定义源",
                     onClick = { sourceManager.openAdd() },
                 )
-                val sources = repo.normalConfigs.sortedBy { it.name }
+                // 存储权限：本地源读共享存储的授权入口（与添加源表单的保存前
+                // 拦截互相指引：表单拦下时指向本行，本行授权回来表单再开即通过）。
+                TvSettingRow(
+                    DvGlyph.Folder,
+                    "存储权限",
+                    value = if (storageReadGranted) "已授权" else "未授权",
+                    hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        "本地源要扫描共享存储里的任意文件，Android 11 及以上需要「所有文件访问」；点按去系统设置授权"
+                    } else {
+                        "本地源要读取共享存储目录；点按申请存储权限"
+                    },
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            awaitingAllFilesReturn = true
+                            // 精简固件可能没有这个设置页：打不开就如实提示手动
+                            // 开启，不硬造路径。
+                            if (!tvOpenAllFilesAccessSettings(context)) {
+                                awaitingAllFilesReturn = false
+                                DvToasts.show(
+                                    "打不开「所有文件访问」设置页，请到系统设置里手动开启",
+                                    DvToastDuration.LONG_MS,
+                                )
+                            }
+                        } else {
+                            permissionLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                        }
+                    },
+                )
+                val sources = remember(repo.normalConfigs) { repo.normalConfigs.sortedBy { it.name } }
                 sources.forEach { cfg ->
                     TvSourceRow(
                         repo = repo,
@@ -428,6 +503,12 @@ fun TvSettingsScreen(
                     "播完自动下一集",
                     hint = "一集播完自动切到选集里的下一集",
                     trailing = { TvSwitch(playback.autoNext) { playback.chooseAutoNext(it) } },
+                )
+                TvSettingRow(
+                    DvGlyph.Restart,
+                    "预加载下一集",
+                    hint = "本集快播完时提前取好下一集地址，切集更顺",
+                    trailing = { TvSwitch(playback.prefetchNextEpisode) { playback.choosePrefetchNextEpisode(it) } },
                 )
             }
 

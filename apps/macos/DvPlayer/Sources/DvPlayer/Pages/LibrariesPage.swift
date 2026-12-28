@@ -638,23 +638,30 @@ struct LibrariesPage: View {
                         }
 
                         // 主区域底部形态由纯函数判定（见 [homeEmptySlot]，带单测）：
-                        // 真全空且没有自定义源首页错误 → 空态引导卡；真全空但首页
-                        // 加载失败 → 错误态（源名 + 原因 + 重试）——源已经在了，只是
-                        // 这次没加载出来，出「接入第一个媒体库」引导会误导用户再去
-                        // 添加一个服务器。有内容时底部什么都不压，失败信息走下面的
-                        // 红字 Caption（可诊断，不打扰正在看的内容）。
+                        // 真全空且没有加载失败 → 空态引导卡；真全空但有加载失败
+                        // （自定义源首页 / 媒体库列表读取失败）→ 错误态（源名 + 原因
+                        // + 重试）——源已经在了，只是这次没加载出来，出「接入第一个
+                        // 媒体库」引导会误导用户再去添加一个服务器。有内容时底部什么
+                        // 都不压，失败信息走下面的红字 Caption（可诊断，不打扰正在
+                        // 看的内容）。
                         let hasContent = !continueRecords.isEmpty || !heroes.isEmpty
                             || !sections.isEmpty || !renderedCustomSections.isEmpty
                             || !rawLibraries.isEmpty
+                        let libraryErrors = visibleLibraryErrors
                         let emptySlot = Self.homeEmptySlot(
                             hasContent: hasContent,
-                            customHomeErrorCount: customHomeErrors.count)
-                        // custom 首页真实失败的源：有内容时旧栏目保留，给一个可诊断
-                        // 状态；真全空时下面的错误态块接管（含同样的源名 + 原因），
-                        // 这里不再重复一条。
+                            customHomeErrorCount: customHomeErrors.count,
+                            libraryErrorCount: libraryErrors.count)
+                        // 加载真实失败的源（自定义源首页 / 媒体库列表）：有内容时旧
+                        // 内容保留，给一个可诊断状态；真全空时下面的错误态块接管
+                        // （含同样的源名 + 原因），这里不再重复一条。
                         if emptySlot != .error {
                             ForEach(customHomeErrors.keys.sorted(), id: \.self) { sourceId in
                                 Caption(text: "「\(sourceName(for: sourceId))」首页加载失败：\(customHomeErrors[sourceId] ?? "")",
+                                        size: 12.5)
+                            }
+                            ForEach(libraryErrors, id: \.sourceId) { item in
+                                Caption(text: "「\(sourceName(for: item.sourceId))」媒体库读取失败：\(item.reason)",
                                         size: 12.5)
                             }
                         }
@@ -664,7 +671,19 @@ struct LibrariesPage: View {
                         if emptySlot != .none, !loading, emptyHint == nil, !awaitingLibraries {
                             Group {
                                 if emptySlot == .error {
-                                    customHomeErrorArea
+                                    // 库列表读取失败优先（与手机端同序：源已连上而
+                                    // 库没读出来，先解释库的失败），再是自定义源首页失败。
+                                    if !libraryErrors.isEmpty {
+                                        homeErrorArea(title: "媒体库加载失败",
+                                                      reasons: libraryErrors)
+                                    } else {
+                                        homeErrorArea(
+                                            title: "首页加载失败",
+                                            reasons: customHomeErrors.keys.sorted().map {
+                                                (sourceId: $0,
+                                                 reason: customHomeErrors[$0] ?? "")
+                                            })
+                                    }
                                 } else {
                                     emptyArea
                                 }
@@ -818,6 +837,19 @@ struct LibrariesPage: View {
         state.hasSources && state.core != nil && !state.librariesLoaded
     }
 
+    /// 当前范围可见的媒体库列表读取失败（源 id → 原因，按源 id 排序）。
+    ///
+    /// 核心只对真的取过库列表的源报失败：登录失败的源不在 hub 里，另有
+    /// 「没有连上」的文案，不会出现在这里；首页已被自定义源接管的源不依赖
+    /// 库列表（栏目来自 customHome），也不算。单源范围只看当前源。
+    private var visibleLibraryErrors: [(sourceId: String, reason: String)] {
+        state.libraryErrors
+            .filter { isAll || $0.key == state.scope }
+            .filter { !customHomeTakenOver.contains($0.key) }
+            .map { (sourceId: $0.key, reason: $0.value) }
+            .sorted { $0.sourceId < $1.sourceId }
+    }
+
     /// 首页还没内容时解释一下：连接中 / 这个源离线 / 读库失败 / 没有源。
     /// 不能只看 `core == nil`：多个源里只有一个离线时，core 仍然非空，
     /// 点那个离线源会得到一个空首页。
@@ -910,37 +942,40 @@ struct LibrariesPage: View {
         /// 屏上已有内容（继续观看 / hero / 库行 / 自定义栏目 / 库卡任一）：
         /// 底部不压引导卡也不压错误块。
         case none
-        /// 真全空且没有自定义源首页错误：空态引导卡（第一步是去添加源）。
+        /// 真全空且没有加载失败：空态引导卡（第一步是去添加源）。
         case guide
-        /// 真全空但有自定义源首页加载失败：错误态（源名 + 原因 + 重试）。
-        /// 源已经在了、只是这次没加载出来，不能出「接入第一个媒体库」引导
-        /// 把用户支去再添加一个服务器。
+        /// 真全空但有加载失败（自定义源首页或媒体库列表读取失败）：
+        /// 错误态（源名 + 原因 + 重试）。源已经在了、只是这次没加载出来，
+        /// 不能出「接入第一个媒体库」引导把用户支去再添加一个服务器。
         case error
     }
 
     /// 「真全空」= 继续观看 / hero / 库行 / 自定义栏目 / 库卡全都没有。
-    /// 真全空时按有没有自定义源首页错误分流：有错误出错误态（可重试），
+    /// 真全空时按有没有加载失败分流：有错误出错误态（可重试），
     /// 无错误出空态引导卡。有内容时一律不出底部块（失败信息另有红字行）。
-    static func homeEmptySlot(hasContent: Bool, customHomeErrorCount: Int) -> HomeEmptySlot {
+    static func homeEmptySlot(hasContent: Bool, customHomeErrorCount: Int,
+                              libraryErrorCount: Int) -> HomeEmptySlot {
         guard !hasContent else { return .none }
-        return customHomeErrorCount > 0 ? .error : .guide
+        return (customHomeErrorCount > 0 || libraryErrorCount > 0) ? .error : .guide
     }
 
-    /// 自定义源首页加载失败的错误态：源已在、首页没拉出来时的出口。
-    /// 版式语言与空态引导卡一致（图标 + 标题 + 说明 + 玻璃胶囊按钮），交互
-    /// 口径对齐 TV 首页错误态：「重试」走 homeRefreshSerial——与顶栏刷新同一
-    /// 入口，.task(id:) 重跑 load()，单飞（SwiftUI 取消旧任务）与世代守卫
-    /// （loadedScopeKey / connectionSerial）复用现有机制，不另起加载路径。
-    private var customHomeErrorArea: some View {
+    /// 首页加载失败的错误态：源已在、内容没拉出来时的出口，自定义源首页失败
+    /// 与媒体库列表读取失败共用（标题按失败原因给）。版式语言与空态引导卡一致
+    /// （图标 + 标题 + 逐源原因 + 胶囊按钮），交互口径对齐 TV 首页错误态：
+    /// 「重试」走 homeRefreshSerial——与顶栏刷新同一入口，.task(id:) 重跑 load()
+    /// （有库列表失败记录时先重取库列表，见 load()），单飞（SwiftUI 取消旧任务）
+    /// 与世代守卫（loadedScopeKey / connectionSerial）复用现有机制，不另起加载路径。
+    private func homeErrorArea(title: String,
+                               reasons: [(sourceId: String, reason: String)]) -> some View {
         VStack(spacing: 14) {
             Image(systemName: "arrow.clockwise")
                 .font(.system(size: 34))
                 .foregroundStyle(Theme.line)
-            Text("首页加载失败")
+            Text(title)
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Theme.text)
-            ForEach(customHomeErrors.keys.sorted(), id: \.self) { sourceId in
-                Caption(text: "「\(sourceName(for: sourceId))」：\(customHomeErrors[sourceId] ?? "")",
+            ForEach(reasons, id: \.sourceId) { item in
+                Caption(text: "「\(sourceName(for: item.sourceId))」：\(item.reason)",
                         size: 12.5)
             }
 
@@ -1980,6 +2015,16 @@ struct LibrariesPage: View {
             if !Task.isCancelled {
                 loading = false
             }
+        }
+
+        // 上一轮有源库列表读取失败（源已连上但库列表被服务端拒绝）：重拉前
+        // 先重取一次库列表与失败原因——错误态「重试」也走这条路径，服务端
+        // 恢复后不用重启应用。正常路径没有失败记录，不额外发请求。
+        if !state.libraryErrors.isEmpty {
+            await state.refresh()
+            // 重取期间换了范围 / 重连：这一轮已过期，新 task 会自己接管。
+            guard !Task.isCancelled, loadedScopeKey == scopeKey,
+                  state.connectionSerial == generation else { return }
         }
 
         let resolved = HomeLibraries.resolveGrouped(

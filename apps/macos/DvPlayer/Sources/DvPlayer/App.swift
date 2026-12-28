@@ -658,6 +658,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     continue
                 }
+                // 画中画行为自检要串一整条异步序列（等起播 / 合成鼠标 / 写状态），
+                // 不走 applyPlayerUI 的同步分支。
+                if parts[0] == "pipcheck" {
+                    await Self.runPipCheck(session: session)
+                    continue
+                }
                 applyPlayerUI(item, session: session)
             }
         }
@@ -711,6 +717,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 session.requestClose()
             case "fullscreen":
                 session.toggleFullscreen()
+            case "pip":
+                // 画中画自检（DVPLAYER_PLAY_UI=pip）：开 / 关悬浮窗。
+                session.togglePip()
+                NSLog("[PlayTest] pip toggled open=\(session.isPipOpen)")
             case "ontop":
                 session.toggleAlwaysOnTop()
                 NSLog("[PlayTest] alwaysOnTop=\(session.isAlwaysOnTop)")
@@ -1340,6 +1350,221 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             move.post(tap: .cghidEventTap)
         }
         NSLog("[Hover] at \(parts[0]),\(parts[1]) point=\(point) cg=\(cgPoint)")
+    }
+
+    /// 画中画行为自检（`DVPLAYER_PLAY_UI=pipcheck` + `DVPLAYER_PIP_DIR=<目录>`）：
+    /// 等起播 → 开悬浮窗 → 悬停出按钮 → 取消置顶 → 拖动挪位 → 关窗回主窗，
+    /// 每步把状态写进 `<目录>/state`，外部截图脚本按状态截全屏（screencapture
+    /// 要屏幕录制权限，不在进程内截）。合成鼠标事件走系统事件流，和真人
+    /// 移动同一路（同 `hover(in:)` 的做法），悬停 / 拖动验的是真链路。
+    /// 跑完自行退进程。
+    @MainActor
+    private static func runPipCheck(session: PlayerSession) async {
+        let dir = ProcessInfo.processInfo.environment["DVPLAYER_PIP_DIR"] ?? ""
+        guard !dir.isEmpty else {
+            NSLog("[PipCheck] 没设 DVPLAYER_PIP_DIR，跳过")
+            return
+        }
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        func mark(_ state: String) {
+            try? state.write(toFile: "\(dir)/state", atomically: true, encoding: .utf8)
+            NSLog("[PipCheck] state=\(state)")
+        }
+        // CG 坐标（左上原点）和屏幕坐标（左下原点）换算用主屏高度。
+        let screen = NSScreen.screens.first
+        func cg(_ point: NSPoint) -> CGPoint {
+            CGPoint(x: point.x, y: (screen?.frame.height ?? 0) - point.y)
+        }
+
+        // 等播放真起来（位置在往前走）：不然悬浮窗全黑，截图证明不了什么。
+        var playing = false
+        for _ in 0..<20 {
+            let before = session.position
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            if session.position > before + 0.2 {
+                playing = true
+                break
+            }
+        }
+        NSLog("[PipCheck] playing=\(playing)")
+        // 续播点可能贴着片尾（上一轮跑到 EOF 留下的）：先回到中段，
+        // 给后面的快进 / 切集留足时长余量，别半路 EOF 自动退出。
+        if session.duration > 30 {
+            session.seek(to: 10)
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            NSLog("[PipCheck] reset pos=\(session.position)")
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        session.showChrome()
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        mark("playing")
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+
+        // 1) 开悬浮窗：默认置顶 + 右下角，主窗变控制壳。
+        session.togglePip()
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        guard let pip = session.pipController?.window else {
+            NSLog("[PipCheck] 悬浮窗没开")
+            return
+        }
+        let frame0 = pip.frame
+        let visible = pip.screen?.visibleFrame ?? screen?.visibleFrame ?? .zero
+        let atBottomRight = abs(frame0.minY - visible.minY - PipGeometry.margin) < 1 &&
+                            abs(visible.maxX - frame0.maxX - PipGeometry.margin) < 1
+        NSLog("[PipCheck] open frame=\(frame0) bottomRight=\(atBottomRight) " +
+              "pinned=\(session.pipController?.isPinned ?? false) level=\(pip.level.rawValue)")
+        mark("open")
+        // 多留一会：截图脚本在这个区间隔几秒截两张比画面差（验悬浮窗里还在播）。
+        try? await Task.sleep(nanoseconds: 4_000_000_000)
+
+        // 2) 悬停：鼠标移到悬浮窗中心，按钮淡入。
+        moveMouse(to: cg(NSPoint(x: frame0.midX, y: frame0.midY)))
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        mark("hover")
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+
+        // 2.5) 悬停控件行通道验证：先快退再快进（净位移 0，不贴片尾）+ 暂停，
+        //    和主窗同口径；暂停验完恢复播放（切集后要验「继续播」）。
+        if let centers = session.pipController?.overlayControlCenters(),
+           let rewind = centers["rewind"] {
+            click(screen: cg(rewind))
+        }
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        if let centers = session.pipController?.overlayControlCenters(),
+           let forward = centers["forward"] {
+            click(screen: cg(forward))
+        }
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        NSLog("[PipCheck] seek-roundtrip pos=\(session.position)")
+        if let centers = session.pipController?.overlayControlCenters(),
+           let play = centers["play"] {
+            click(screen: cg(play))
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        NSLog("[PipCheck] paused-after-toggle=\(session.paused)")
+        if let centers = session.pipController?.overlayControlCenters(),
+           let play = centers["play"] {
+            click(screen: cg(play))
+        }
+        try? await Task.sleep(nanoseconds: 500_000_000)
+
+        // 2.6) 剧集态：注入双标题 playlist + 自检 override（同文件重载），
+        //    悬停行显出左右切集钮；点下一集验「切集后视频在悬浮窗内继续播」。
+        let currentItem = session.itemId
+        session.attachPlaylistForShot([
+            PlayerEpisode(id: currentItem, badge: "", meta: "", posterPath: nil,
+                          title: "第一集", watched: false),
+            PlayerEpisode(id: "shot:next", badge: "", meta: "", posterPath: nil,
+                          title: "第二集", watched: false),
+        ])
+        let shotPath = ProcessInfo.processInfo.environment["DVPLAYER_LOCAL"] ?? ""
+        session.episodeSwitchOverride = { [weak session] id in
+            guard id.hasPrefix("shot:"), !shotPath.isEmpty else { return }
+            session?.mpv?.loadURL(shotPath, headers: [:], start: 0)
+        }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        mark("hover-series")
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if let centers = session.pipController?.overlayControlCenters(),
+           let next = centers["next"] {
+            click(screen: cg(next))
+        }
+        // 等重载起播：自检 override 直接 loadURL 同文件，会话侧要等一轮
+        // 首帧观察（最长 4 秒超时兜底），生产切集走 begin() 新引擎没这段。
+        try? await Task.sleep(nanoseconds: 5_500_000_000)
+        // 「继续播」口径：切集后隔 1.5 秒采两次位置，在往前走才算
+        // （loadURL 重载后位置从头起，不能和切集前的旧位置比）。
+        let posA = session.position
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        let posB = session.position
+        NSLog("[PipCheck] episode-switched pipOpen=\(session.isPipOpen) " +
+              "continues=\(posB > posA + 0.2) pos=\(posA)->\(posB)")
+        mark("episode-switched")
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+
+        // 3) 取消置顶：合成点击图钉按钮（按钮悬停淡入后才可点，顺带验命中）。
+        if let centers = session.pipController?.overlayButtonScreenCenters() {
+            click(screen: cg(centers.pin))
+        }
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        NSLog("[PipCheck] unpinned=\(session.pipController?.isPinned ?? true) " +
+              "level=\(session.pipController?.window?.level.rawValue ?? -1)")
+        mark("unpinned")
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+
+        // 4) 拖动挪位：窗口中心按下、往左上拖、放开；读回 frame 验动了且
+        //    没拖出可见区（PipGeometry.clamp 口径）。
+        let start = cg(NSPoint(x: frame0.midX, y: frame0.midY))
+        drag(from: start, to: CGPoint(x: start.x - 320, y: start.y - 160))
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        let frame1 = pip.frame
+        let moved = frame1.origin != frame0.origin
+        let inside = frame1.minX >= visible.minX - 1 && frame1.maxX <= visible.maxX + 1 &&
+                     frame1.minY >= visible.minY - 1 && frame1.maxY <= visible.maxY + 1
+        NSLog("[PipCheck] dragged before=\(frame0) after=\(frame1) moved=\(moved) inside=\(inside)")
+        mark("dragged")
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+
+        // 5) 关窗：合成点击关闭按钮（此时光标还在窗内，按钮是显示的），
+        //    视频面回主窗继续播。
+        if let centers = session.pipController?.overlayButtonScreenCenters() {
+            click(screen: cg(centers.close))
+        }
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        NSLog("[PipCheck] closed pipOpen=\(session.isPipOpen)")
+        mark("closed")
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        NSApp.terminate(nil)
+    }
+
+    /// 把系统鼠标移到 CG 坐标（左上原点）：触发 tracking area 的悬停。
+    @MainActor
+    private static func moveMouse(to cgPoint: CGPoint) {
+        CGWarpMouseCursorPosition(cgPoint)
+        if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                              mouseCursorPosition: cgPoint, mouseButton: .left) {
+            move.post(tap: .cghidEventTap)
+        }
+    }
+
+    /// 在 CG 坐标合成一次点击（按下 + 放开），同 `tap(in:)` 的做法。
+    @MainActor
+    private static func click(screen cgPoint: CGPoint) {
+        CGWarpMouseCursorPosition(cgPoint)
+        usleep(120_000)
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type,
+                                      mouseCursorPosition: cgPoint, mouseButton: .left) else { continue }
+            event.post(tap: .cghidEventTap)
+            usleep(120_000)
+        }
+    }
+
+    /// 合成一次拖动：按下 → 分步移动 → 放开。整条序列放子线程发：
+    /// mouseDown 之后主线程进 `performDrag` 的嵌套追踪循环，主队列可能
+    /// 不再推进；子线程发事件不依赖主循环模式，追踪循环照收。
+    private static func drag(from start: CGPoint, to end: CGPoint) {
+        CGWarpMouseCursorPosition(start)
+        Thread {
+            Thread.sleep(forTimeInterval: 0.2)
+            postMouse(.leftMouseDown, at: start)
+            Thread.sleep(forTimeInterval: 0.3)
+            let steps = 12
+            for i in 1...steps {
+                let t = CGFloat(i) / CGFloat(steps)
+                postMouse(.leftMouseDragged,
+                          at: CGPoint(x: start.x + (end.x - start.x) * t,
+                                      y: start.y + (end.y - start.y) * t))
+                Thread.sleep(forTimeInterval: 0.04)
+            }
+            postMouse(.leftMouseUp, at: end)
+        }.start()
+    }
+
+    private static func postMouse(_ type: CGEventType, at point: CGPoint) {
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: type,
+                                  mouseCursorPosition: point, mouseButton: .left) else { return }
+        event.post(tap: .cghidEventTap)
     }
 
     /// 在窗口里合成一次点击（参数按左上角原点给），不退出进程，

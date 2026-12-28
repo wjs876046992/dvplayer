@@ -2,22 +2,35 @@ import SwiftUI
 import AppKit
 import DvCore
 
-/// 详情页「资源」里的一张卡：源名 + 版本标签 + 分辨率 + 进度；当前源描边、
-/// 最佳来源标「推荐」；不可用版本保留展示但置灰且不可点。
+/// 详情页「资源」里的一张卡：严格两行左右布局（四端统一口径）——上行源名 +
+/// 当前 / 推荐 / 不可用标（名左、标右、标不折行），下行分辨率 chip + 进度
+/// （分辨率左、进度右）；分辨率缺省退版本标签 chip。当前源描边、最佳来源标
+/// 「推荐」；不可用版本保留展示但置灰且不可点。
 private struct SourceCard: View {
     let source: ItemSource
     let current: Bool
     let best: Bool
     var onTap: () -> Void
 
+    /// 下行左侧 chip：分辨率优先，缺省退版本标签（网盘文件名等）。
+    private var chipText: String? {
+        if let resolution = readableResolution(source.resolution), !resolution.isEmpty {
+            return resolution
+        }
+        let label = source.label?.trimmingCharacters(in: .whitespaces) ?? ""
+        return label.isEmpty ? nil : label
+    }
+
     var body: some View {
         Button(action: { if source.available { onTap() } }) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
+                    // 名占满标左侧的剩余宽度：名再长先截名、标保持单行完整。
                     Text(source.sourceName)
                         .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(source.available ? Theme.text : Theme.faint)
                         .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                     if current {
                         tag("当前", color: Theme.accentInk)
@@ -26,33 +39,28 @@ private struct SourceCard: View {
                     } else if !source.available {
                         tag("不可用", color: Theme.danger)
                     }
-
-                    Spacer(minLength: 0)
-                }
-
-                if let label = source.label?.trimmingCharacters(in: .whitespaces), !label.isEmpty {
-                    Text(label)
-                        .font(.system(size: Tokens.caption))
-                        .foregroundStyle(source.available ? Theme.muted : Theme.faint)
-                        .lineLimit(2)
-                        .help(label)
                 }
 
                 HStack(spacing: 10) {
-                    if let resolution = readableResolution(source.resolution) {
-                        Text(resolution)
+                    if let chip = chipText {
+                        Text(chip)
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Theme.surfaceHover, in: RoundedRectangle(cornerRadius: Theme.radiusBadge))
                     }
 
+                    Spacer(minLength: 0)
+
+                    // 进度钉右不被压缩：chip 超长先截 chip。
                     Text(source.available
                          ? (source.progress > 0.01 ? "看过 \(Int(source.progress * 100))%" : "未看")
                          : "暂时不可用")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.faint)
+                        .fixedSize()
                 }
             }
             .padding(14)
@@ -69,12 +77,18 @@ private struct SourceCard: View {
         }
         .buttonStyle(.plain)
         .disabled(!source.available)
+        // 定宽 250：HorizontalRow 的 LazyHStack 横向提议无界，不定宽的话
+        // 卡随内容缩成一小条，两端摆放挤在一起；与 Windows 卡宽、行步长对齐。
+        .frame(width: 250, alignment: .leading)
     }
 
     private func tag(_ text: String, color: Color) -> some View {
         Text(text)
             .font(.system(size: 10.5, weight: .medium))
             .foregroundStyle(color)
+            // 标记单行不折行也不被压缩：空间不够时截源名，不把「当前」拆竖排。
+            .lineLimit(1)
+            .fixedSize()
             .padding(.horizontal, 6)
             .padding(.vertical, 1.5)
             .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: Theme.radiusBadge))

@@ -286,6 +286,20 @@
             </TextBlock.Effect>
           </TextBlock>
         </Button>
+        <!-- 画中画：视频面搬进右下角悬浮窗，主窗留控制壳。Segoe MDL2 没有
+             PiP 字形，自绘「大矩形 + 右下角小矩形」。全屏中收掉（悬浮窗会
+             盖在全屏画面上）。 -->
+        <Button x:Name="PipButton" Style="{StaticResource PlayerCircleButton}"
+                Click="OnPipClick" ToolTip="画中画" Margin="0,8,0,0">
+          <Grid Width="20" Height="15">
+            <Grid.Effect>
+              <DropShadowEffect Color="Black" BlurRadius="8" ShadowDepth="0" Opacity="0.7" />
+            </Grid.Effect>
+            <Border BorderBrush="#E6FFFFFF" BorderThickness="1.5" CornerRadius="3" />
+            <Border Width="9" Height="6.5" Background="#E6FFFFFF" CornerRadius="1.5"
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,2,2" />
+          </Grid>
+        </Button>
         <Button x:Name="EpisodesButton" Style="{StaticResource PlayerCircleButton}"
                 Click="OnEpisodesClick" ToolTip="选集"
                 Margin="0,8,0,0" Visibility="Collapsed">

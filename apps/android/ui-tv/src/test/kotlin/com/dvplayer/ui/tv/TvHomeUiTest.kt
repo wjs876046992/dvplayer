@@ -165,10 +165,14 @@ class TvHomeUiTest : TvScreenTestBase() {
         // 整行原位淡入真卡片。
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "源一")
+            // 源连上但没有库：本轮不是错误态（库列表正常、只是空），
+            // 封面行只等 catalog 管线。
+            markConnected("s1")
             makeReady()
         }
         val feed = HomeFeed(repo)
         runBlocking { feed.load() }
+        assertFalse(feed.loadAllFailed)
         val gate = CompletableDeferred<Unit>()
         repo.catalog.gateway = { payload ->
             if (payload.contains("\"op\":\"home\"")) {
@@ -184,6 +188,10 @@ class TvHomeUiTest : TvScreenTestBase() {
         compose.onNodeWithText("琅琊榜馆").assertDoesNotExist()
         gate.complete(Unit)
         awaitUi { hasNode("琅琊榜馆") }
+        // 错误态下封面行整行不组合（错误文案与库卡同屏矛盾）。
+        // 这里源连上、库在，本轮不是错误态，封面行照常显示。
+        assertFalse(feed.loadAllFailed)
+        compose.onNodeWithText("内容加载失败").assertDoesNotExist()
         compose.onNodeWithText("媒体库").assertExists()
         compose.onNodeWithText("42 个视频 · 剧集").assertExists()
     }
@@ -805,6 +813,69 @@ class TvHomeUiTest : TvScreenTestBase() {
         awaitUi { repo.recordsCalls.get() > recordsBefore }
         // 错误态退场、内容上屏；退场动画走完再断言节点移除。
         awaitUi { hasNode("沙丘") }
+        advanceFrames()
+        compose.onNodeWithText("内容加载失败").assertDoesNotExist()
+        compose.onNodeWithTag("tvHomeErrorState").assertDoesNotExist()
+        assertFalse(feed.loadAllFailed)
+    }
+
+    @Test
+    fun `connected source with failed library fetch shows the error state with the reason`() {
+        // 源连上了、登录也成功，但服务端拒绝库列表请求（如 Emby /Views 回 403）：
+        // 整表库列表会跳过失败源，旧实现把它当成「没有库」的合法空态，出「还没有
+        // 媒体库 / 暂无内容 ×2」且没有任何出口。现在算加载失败，错误态带上原因。
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            markConnected("s1")
+            failLibraries(mapOf("s1" to "库列表被服务端拒绝（HTTP 403）"))
+            makeReady()
+        }
+        val feed = HomeFeed(repo) { "s1" }
+        runBlocking { feed.load() }
+        assertTrue(feed.loadAllFailed)
+        assertEquals("库列表被服务端拒绝（HTTP 403）", feed.loadError)
+        render(repo, feed, activeSourceId = "s1")
+        compose.onNodeWithTag("tvHomeErrorState").assertExists()
+        compose.onNodeWithText("内容加载失败").assertExists()
+        compose.onNodeWithText("库列表被服务端拒绝（HTTP 403）").assertExists()
+        compose.onNodeWithText("重试").assertExists()
+        assertEquals(0, compose.onAllNodesWithText("暂无内容").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `retry after failed library fetch refetches libraries and recovers`() {
+        // 错误态「重试」：先重取库列表（上一轮记了失败原因），服务端恢复后同一轮
+        // 里就有库有 items，内容直接上屏，不用重启应用。
+        val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "源一")
+            markConnected("s1")
+            failLibraries(mapOf("s1" to "库列表被服务端拒绝（HTTP 403）"))
+            makeReady()
+        }
+        val sourcePrefs = TvSourcePrefs(context)
+        val feed = HomeFeed(repo) { sourcePrefs.activeSourceId.ifBlank { null } }
+        compose.setContent {
+            CompositionLocalProvider(LocalDvRepo provides repo) {
+                DvTheme(darkTheme = true) {
+                    TvHomeFeedEffect(repo, sourcePrefs, feed)
+                    HomeScreen(feed, {}, {}, {}, FocusRequester())
+                }
+            }
+        }
+        awaitUi { hasNode("内容加载失败") }
+        compose.onNodeWithText("库列表被服务端拒绝（HTTP 403）").assertExists()
+        compose.onNodeWithTag("tvHomeLoadingPill").assertDoesNotExist()
+
+        // 源恢复：库列表能读了，重试时的那次重取把库与失败原因一起换新。
+        repo.onRefreshLibraries = {
+            repo.libraryResult = listOf(library())
+            repo.failLibraries(emptyMap())
+        }
+        repo.itemsResult = Page(items = listOf(mediaItem("s1:m1", "沙丘")))
+        compose.onNodeWithText("重试").performClick()
+
+        awaitUi { hasNode("沙丘") }
+        assertTrue(repo.refreshLibrariesCalls.get() > 0)
         advanceFrames()
         compose.onNodeWithText("内容加载失败").assertDoesNotExist()
         compose.onNodeWithTag("tvHomeErrorState").assertDoesNotExist()

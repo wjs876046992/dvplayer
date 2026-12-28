@@ -61,13 +61,13 @@
     </td>
     <td width="50%" valign="top">
       <h3>一次搜索，跨源续播</h3>
-      搜索同时覆盖所有已接入的源并自动合并重复影片，详情页可直接切换片源或线路。观看进度回写对应服务器，同一部片在其他源或 Trakt 有更远进度时按较长的续播。
+      搜索同时覆盖所有已接入的源并自动合并重复影片，详情页可直接切换片源或线路，支持收藏与已看标记。观看进度回写对应服务器；macOS 端另合并跨源与 Trakt 进度，按较长的续播。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>顺手的播放体验</h3>
-      支持弹弹play 弹幕（高刷屏平滑显示）、跳过片头片尾、片尾前提前预加载下一集、在线字幕搜索、画面比例与定时关闭、Trakt 同步；手机端另支持画中画与 DLNA 投屏。
+      支持弹弹play 弹幕（高刷屏平滑显示）、跳过片头片尾、画面比例与定时关闭；桌面端另支持片尾前提前预加载下一集、在线字幕搜索与 Trakt 同步；手机端另支持画中画与 DLNA 投屏。
     </td>
     <td width="50%" valign="top">
       <h3>每日推荐与个性外观</h3>
@@ -126,10 +126,10 @@
 | --- | --- | --- |
 | **媒体服务器** | **飞牛影视 (fnOS)** | 支持登录、媒体库、剧集季/集、未刮削目录、详情与海报 |
 | | **Emby** | 支持登录、媒体库、播放直链、多线路切换与进度回写 |
-| | **Jellyfin** | 独立适配，支持 10.x 浏览与播放（12.x 真机仍在跟进） |
+| | **Jellyfin** | 独立适配，支持 10.x 与 12.x 浏览与播放（12.x 真机验证仍在跟进） |
 | | **Plex** | 支持官方 PIN 登录与令牌接入，可浏览与播放（合集等模块待补齐） |
 | **本地与文件协议** | **本地目录 · STRM · SMB · NFS · WebDAV** | 支持本地与挂载目录扫描、STRM 刮削与批量同步，支持未加密蓝光 ISO / BDMV |
-| **网盘与扩展** | **115 网盘 · 夸克网盘 · IPTV · 自定义源** | 网盘支持扫码 / Cookie 登录与刮削；IPTV 支持订阅与 EPG；支持导入自定义媒体源清单 |
+| **网盘与扩展** | **115 网盘 · 夸克网盘 · IPTV · 自定义源** | 网盘支持扫码 / Cookie 登录与刮削；IPTV 支持订阅与 EPG；自定义源支持导入 DVPlayer 脚本、TVBox 配置与 M3U / TXT 直播清单 |
 
 ---
 
@@ -140,11 +140,11 @@
 | 平台 | 系统要求 | 安装包 | 说明 |
 | --- | --- | --- | --- |
 | **macOS** | macOS 13.0+（Apple Silicon / Intel） | `.dmg` 安装镜像 / 便携 `.zip` | 拖进「应用程序」即可，支持应用内更新 |
-| **Windows** | Windows 10 / 11（x64） | 安装包 `.exe` / 绿色 `.zip` | 内置 mpv 与运行依赖，绿色版解压即用 |
-| **Android 手机** | Android 8.0+ | 分架构 `.apk` | 侧载安装，支持应用内检查更新 |
+| **Windows** | Windows 10 / 11（x64） | 安装包 `.exe` / 绿色 `.zip` | 内置 mpv 与运行依赖，绿色版解压即用，支持应用内更新 |
+| **Android 手机** | Android 8.0+ | `.apk`（arm64-v8a / armeabi-v7a） | 侧载安装，支持应用内检查更新 |
 | **Android TV** | Android 6.0+ | TV 专用 `.apk` | 适配电视遥控器焦点操作（真机盒子持续验证中） |
 
-首次打开后，在「服务器」页添加你的媒体源即可使用。
+首次打开后，在「服务器」页添加你的媒体源即可使用。各端均支持应用内检查更新，更新包下载可配置 GitHub 加速代理。
 
 > [!IMPORTANT]
 > ### macOS 首次打开指引（Releases 下载的包）
@@ -162,13 +162,13 @@
 > ```
 
 > [!NOTE]
-> **各端解码边界**：桌面端走 mpv 渲染链路，Windows 已实测 4K120 / 8K60 硬解、HDR10 / HDR10+ / HLG 与杜比视界 P7 FEL 双层重建，macOS 走同一套整形路径；Android 端采用 Media3 / libmpv 双内核按设备自动路由，杜比视界统一软解（P7 仅播基础层），原盘仅支持未加密 ISO / BDMV。详见 [docs/DECODE.md](docs/DECODE.md) 与 [docs/PLAN.md](docs/PLAN.md)。
+> **各端解码边界**：桌面端走 mpv 渲染链路，Windows 已实测 4K120 / 8K60 硬解、HDR10 / HDR10+ / HLG 与杜比视界 P7 FEL 双层重建，macOS 走同一套整形路径。Android 端为 libmpv（默认）/ Media3 双内核，按内容与设备能力自动路由：杜比视界 P5 默认软解，P7 / P8 保持硬解并把带内 RPU 注入硬解帧，经 libplacebo 整形后一律 tone-map 为 SDR（真 DV 设备上 TV 端可由 Media3 直出）；原盘仅支持未加密 ISO / BDMV。详见 [docs/DECODE.md](docs/DECODE.md) 与 [docs/PLAN.md](docs/PLAN.md)。
 
 ---
 
 ## 架构与开发
 
-媒体库适配、多源聚合与续播逻辑统一写在 Rust 核心（`core/media`），通过 C ABI 和 JNI 提供给四端原生界面调用。桌面端不维护 mpv 私有 fork，依赖版本锁定在 [deps/pins.env](deps/pins.env)。
+媒体库适配、多源聚合与续播逻辑统一写在 Rust 核心（`core/media`），通过 C ABI 和 JNI 提供给四端原生界面调用。桌面端不维护 mpv 私有 fork，mpv 与各依赖库均按钉住的上游版本从源码构建。
 
 ```mermaid
 flowchart TB
@@ -176,7 +176,7 @@ flowchart TB
         MAC["macOS · SwiftUI + AppKit"]
         WIN["Windows · .NET 10 + WPF"]
         APH["Android 手机 · Kotlin + Compose"]
-        ATV["Android TV · Compose for TV"]
+        ATV["Android TV · Kotlin + Compose"]
     end
 
     subgraph PLAY["播放层"]
@@ -208,7 +208,7 @@ deps/                            依赖钉版本（mpv / FFmpeg / libplacebo / l
 scripts/                         三端构建、依赖编译、APK 校验与 DV/FEL 验证脚本
 core/media/                      共享媒体库核心（Rust，C ABI）
 core/media-jni/                  共享核心的 Android JNI 入口
-core/dovi/                       libdovi 封装占位（RPU / EL 类型）
+core/dovi/                       Dolby Vision 说明占位（RPU 探测实现在 core/media/src/dovi.rs）
 core/mpv/                        已归档结论 README（见 ADR-0009 / 0011）
 apps/macos/DvPlayer/             macOS 正式客户端
 apps/windows/DvPlayer/           Windows 正式客户端

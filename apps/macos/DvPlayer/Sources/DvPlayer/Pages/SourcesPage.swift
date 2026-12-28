@@ -268,18 +268,26 @@ struct SourcesPage: View {
 
         // 账号资料：只对已登录（Keychain 有凭据）的 115 / 夸克发；失败给兜底
         // 文案，卡片照常可用，不把网络错误当致命错误。
-        for config in configs where config.kind == "p115" || config.kind == "quark" {
-            if Task.isCancelled { return }
-            guard let credential = CloudCredentialStore.load(sourceId: config.id),
-                  !credential.isEmpty else { continue }
-            do {
-                let loaded = try await MacCatalogClient.profile(
-                    state: state, sourceId: config.id, kind: config.kind, refresh: false)
-                if Task.isCancelled { return }
-                profiles[config.id] = loaded
-            } catch {
-                if Task.isCancelled { return }
-                profiles[config.id] = Self.fallbackProfile(config)
+        // 各源并发拉取：整页资料耗时 = 最慢一个源，而不是各源耗时之和
+        // （核心 profile 缓存只短暂持锁、网络请求在锁外，并发安全；
+        // TV 端逐卡拉取已是这个口径）。
+        await withTaskGroup(of: (String, CatalogProfile).self) { group in
+            for config in configs where config.kind == "p115" || config.kind == "quark" {
+                guard let credential = CloudCredentialStore.load(sourceId: config.id),
+                      !credential.isEmpty else { continue }
+                group.addTask {
+                    do {
+                        let loaded = try await MacCatalogClient.profile(
+                            state: state, sourceId: config.id, kind: config.kind, refresh: false)
+                        return (config.id, loaded)
+                    } catch {
+                        return (config.id, Self.fallbackProfile(config))
+                    }
+                }
+            }
+            for await (id, loaded) in group {
+                if Task.isCancelled { break }
+                profiles[id] = loaded
             }
         }
 

@@ -89,15 +89,16 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
     }
 
     /**
-     * 把目标滚进视口再点：hero 区占满一屏高（视口高 - 60dp），播放源 /
-     * 演职人员行都折在首屏之下——语义存在但视口外，直接点中心会落空。
+     * 把目标滚进视口再点：hero 区之下内容超高，播放源 /
+     * 演职人员行折在首屏下——语义存在但视口外，直接点中心会落空。
      * 演职员行是 LazyRow，视口外条目没有布局边界（performScrollToNode
      * 定位不到、滚不动），所以直接用 ScrollBy 语义动作滚到底——内容只
      * 比视口高出一截，滚到底后 LazyRow 才把条目布局出来。页面里竖向滚动
      * 容器与演职员横向 LazyRow 都带 ScrollBy，按 VerticalScrollAxisRange
      * 键区分出竖向那个。
      */
-    private fun clickBelowTheFold(text: String) {
+    /** 整页竖向滚动容器滚到底：源 / 演职人员行折在首屏下，取边界 / 点击前先滚入。 */
+    private fun scrollBelowTheFold() {
         val verticalScroller = hasScrollAction() and
             SemanticsMatcher("vertical scroll container") { node ->
                 SemanticsProperties.VerticalScrollAxisRange in node.config
@@ -107,6 +108,10 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
         ) { scrollBy -> scrollBy(0f, 10_000f) }
         settle()
         advanceFrames()
+    }
+
+    private fun clickBelowTheFold(text: String) {
+        scrollBelowTheFold()
         compose.onNodeWithText(text).performClick()
     }
 
@@ -317,6 +322,73 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
         clickBelowTheFold("源A")
         assertEquals("other", played)
     }
+
+    /**
+     * 源卡两行左右布局（四端统一口径）的边界钉：上行名左 / 「当前」标右且
+     * 单行不折行，下行分辨率左 / 进度右，下行整体在上行之下。
+     * 不靠肉眼读截图，折行 / 错位直接红。
+     */
+    @Test
+    fun `source card keeps two-row left-right layout`() {
+        val repo = repoWithDetail().apply {
+            sourcesResult = listOf(
+                ItemSource(itemId = "other", sourceId = "s1", sourceName = "源A", resolution = "4K", progress = 0.42),
+                ItemSource(itemId = itemId, sourceId = "s2", sourceName = "源B", resolution = "1080p"),
+            )
+        }
+        renderDetail(repo)
+        awaitText("播放源")
+        // 视口外的节点边界不落（全零），先滚进视口再取。
+        scrollBelowTheFold()
+
+        // 源卡整卡可点 → 语义合并，默认树取到的是整卡边界；逐子节点取边界
+        // 要走未合并树。
+        fun boundsOf(text: String) =
+            compose.onNode(matcher = hasText(text), useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot
+        val name = boundsOf("源B")
+        val tag = boundsOf("当前")
+        val chip = boundsOf("1080p")
+        val progress = boundsOf("未看")
+
+        // 上行：名左标右、同一行。
+        assertTrue("「当前」应与源名同一行 name=$name tag=$tag", verticalOverlap(name, tag))
+        assertTrue("「当前」应在源名右侧 name=$name tag=$tag", tag.left >= name.right - 2f)
+        // 下行：分辨率左、进度右、同一行；进度钉右（chip 与进度之间留白，
+        // 不是贴着 chip——weight fill=false 不占位的回归钉在这）。
+        assertTrue("分辨率与进度应同一行", verticalOverlap(chip, progress))
+        assertTrue("进度应在分辨率右侧", progress.left > chip.right)
+        assertTrue(
+            "进度应钉在卡右而非贴着 chip：chip.right=${chip.right} progress.left=${progress.left}",
+            progress.left - chip.right > 20f,
+        )
+        // 两行：下行在上行之下。
+        assertTrue("分辨率行应在源名行之下", chip.top >= name.bottom - 1f)
+        // 「当前」单行不折行：高度不超过同字号档的单行进度文字。
+        assertTrue(
+            "「当前」标折行了：${tag.height} vs 单行 ${progress.height}",
+            tag.height <= progress.height + 2f,
+        )
+    }
+
+    @Test
+    fun `source card chip falls back to label when resolution missing`() {
+        // 自定义源等不给分辨率：chip 退版本标签，不空着也不另占一行。
+        val repo = repoWithDetail().apply {
+            sourcesResult = listOf(
+                ItemSource(itemId = itemId, sourceId = "s1", sourceName = "红果", label = "某短剧.第01集.mp4"),
+            )
+        }
+        renderDetail(repo)
+        awaitText("播放源")
+        compose.onNodeWithText("某短剧.第01集.mp4").assertExists()
+        compose.onNodeWithText("未看").assertExists()
+    }
+
+    private fun verticalOverlap(
+        a: androidx.compose.ui.geometry.Rect,
+        b: androidx.compose.ui.geometry.Rect,
+    ) = a.top < b.bottom && b.top < a.bottom
 
     @Test
     fun `empty source strip renders nothing`() {
@@ -578,5 +650,63 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
         awaitText("某片")
         compose.onNodeWithText("选集").assertDoesNotExist()
         compose.onNodeWithText("季").assertDoesNotExist()
+    }
+
+    /**
+     * 观感证据：整页渲染进位图落盘（与手机侧布局测试同一落盘模式），设
+     * `DV_EVIDENCE_DIR` 才导出，常规测试静默跳过——TV 盒子/模拟器不可用
+     * 时的视觉审阅替代。
+     */
+    @Test
+    fun `dump detail layout png for evidence when env set`() {
+        val dir = System.getenv("DV_EVIDENCE_DIR") ?: return
+        val repo = repoWithDetail(
+            detail().copy(genres = listOf("剧情", "犯罪"), overview = "一段简介。"),
+        ).apply {
+            sourcesResult = listOf(
+                ItemSource(
+                    itemId = itemId,
+                    sourceId = "s1",
+                    sourceName = "红果",
+                    resolution = "4K",
+                    progress = 0.42,
+                ),
+                ItemSource(
+                    itemId = "other",
+                    sourceId = "s2",
+                    sourceName = "飞牛私有云",
+                    resolution = "1080p",
+                ),
+            )
+        }
+        var root: android.view.View? = null
+        compose.setContent {
+            val v = androidx.compose.ui.platform.LocalView.current
+            androidx.compose.runtime.LaunchedEffect(v) { root = v }
+            CompositionLocalProvider(LocalDvRepo provides repo) {
+                DvTheme(darkTheme = true) {
+                    Box {
+                        TvDetailScreen(itemId, {}, {})
+                        DvToastHost(
+                            Modifier.align(Alignment.BottomCenter)
+                                .padding(bottom = 56.dp),
+                        )
+                    }
+                }
+            }
+        }
+        awaitText("播放")
+        compose.waitForIdle()
+        val view = root ?: error("root view not captured")
+        val image = android.graphics.Bitmap.createBitmap(
+            view.width,
+            view.height,
+            android.graphics.Bitmap.Config.ARGB_8888,
+        )
+        view.draw(android.graphics.Canvas(image))
+        java.io.File(dir, "tv-detail-layout.png").outputStream().use {
+            image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+        assertTrue("证据位图不能是空图", image.width > 0 && image.height > 0)
     }
 }

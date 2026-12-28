@@ -84,6 +84,11 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     /// <summary>本轮是否有库的第一页读取失败：StatusText 已带原因，重试钮据此
     /// 显示（与 RefreshHome 同入口），失败不再只有一行字没有出口。</summary>
     private bool _libraryReadFailed;
+    /// <summary>最近一轮各源媒体库列表读取失败的原因（sourceId → 错误文本），
+    /// 来自 <see cref="MediaCore.LibrariesDetailed"/> 的带失败清单口径。源已连接
+    /// 却没读出库时界面据此出错误态（原因 + 重试），不再静默缺源；每轮加载
+    /// 整体替换，源恢复（有库返回）后对应条目自然消失。</summary>
+    private Dictionary<string, string> _libraryErrors = new();
     /// <summary>自定义首页海报的并发上限：一次打完所有卡，站点限速时只会一起排队。</summary>
     private static readonly SemaphoreSlim CustomPosterSlots = new(6, 6);
     private List<LibraryCardItem> _libraryCards = new();
@@ -627,7 +632,19 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         // 不在这里收的话上一轮的错误钮会一直挂在页上。
         _customHomeError = null;
         _libraryReadFailed = false;
+        _libraryErrors = new();
         HomeRetryButton.Visibility = Visibility.Collapsed;
+        // 错误卡与 hero 的显隐每轮重置：这一轮要么出卡（真全空失败），要么
+        // 恢复 hero 正常铺横幅，不互相残留。卡态收起的空栏目头也在这里恢复，
+        // 之后由正常渲染按内容决定显隐。
+        HomeErrorCard.Visibility = Visibility.Collapsed;
+        HomeErrorTopSpacer.Visibility = Visibility.Collapsed;
+        ContinueHeader.Visibility = Visibility.Visible;
+        ContinueRowGrid.Visibility = Visibility.Visible;
+        MyMediaHeader.Visibility = Visibility.Visible;
+        MyMediaRow.Visibility = Visibility.Visible;
+        HeroShell.Visibility = Visibility.Visible;
+        HeroPlaceholder.Visibility = Visibility.Visible;
         StatusText.Text = "正在读取…";
 
         if (sourceName is not null && !sourceOk)
@@ -690,8 +707,24 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             Trace("缓存首屏");
         }
 
-        var librariesResult = await Task.Run(() => customSourceId is null
-            ? core.Libraries() : core.SourceLibraries(customSourceId)).ConfigureAwait(true);
+        // 服务器首页走带失败清单的库列表口径：部分源失败时失败原因也带回来，
+        // 界面据此出错误态，不再静默缺源；自定义源走单源口径（无跨源聚合）。
+        ApiResult<List<MediaLibraryDto>> librariesResult;
+        List<SourceFailureDto> libraryFailures;
+        if (customSourceId is null)
+        {
+            var detailed = await Task.Run(() => core.LibrariesDetailed()).ConfigureAwait(true);
+            librariesResult = detailed.Ok && detailed.Data is not null
+                ? ApiResult<List<MediaLibraryDto>>.Success(detailed.Data.Libraries)
+                : ApiResult<List<MediaLibraryDto>>.Fail(detailed.Error ?? "未知错误");
+            libraryFailures = detailed.Data?.Errors ?? new();
+        }
+        else
+        {
+            libraryFailures = new();
+            librariesResult = await Task.Run(
+                () => core.SourceLibraries(customSourceId)).ConfigureAwait(true);
+        }
         Trace($"libraries: {librariesResult.Data?.Count ?? 0} 个");
         if (version != _loadVersion || !IsVisible)
         {
@@ -722,6 +755,14 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             main.OpenLiveSource(this, customSourceId);
             return;
         }
+
+        // 各源失败原因整轮替换：源恢复（有库返回）后条目自然消失。单源范围
+        // 只看自己的失败，「全部源」（ScopeAll）看全部；轮首已清空，这里整体写入。
+        _libraryErrors = libraryFailures
+            .Where(f => sourceId is null || sourceId == MainWindow.ScopeAll
+                        || f.SourceId == sourceId)
+            .GroupBy(f => f.SourceId)
+            .ToDictionary(g => g.Key, g => g.First().Error);
 
         _libraries = isPrivateSession
             ? librariesResult.Data.Where(l => l.Category != "cloud" && l.SourceId == sourceId).ToList()
@@ -912,37 +953,55 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             HideHeroExtras();
         }
 
-        // 自定义源首页加载失败：回退逐库后主区域仍无内容时，出明确错误态
-        // （源名 + 原因 + 重试），不再让 Hero 停在「正在读取…」误导用户以为
-        // 还在加载——源已经在了，只是这次没加载出来。主区域有内容（库行 /
-        // hero 候选）时不报错，失败信息已在 StatusText / Hero。重试钮复用
-        // RefreshHome（_loadVersion 世代守卫 + 单飞），与首拉同机制。
-        if (_customHomeError is not null && sections.Count == 0 && _heroPool.Count == 0)
+        // 源已连接但媒体库列表读取失败（如 Emby /Views 403）：整表口径会静默
+        // 跳过失败源，主区域仍无内容时出明确错误态（源名 + 原因 + 重试），
+        // 不再静默缺源、也不误报「这个库里还没有条目」——源已经在了，只是
+        // 库列表这次没读出来。有内容时不盖内容：失败信息只进 StatusText
+        // （可诊断，不打扰正在看的内容）。重试钮复用 RefreshHome（与首拉同
+        // 入口，重取库列表）。与自定义源首页错误同屏时库失败优先（与手机同序）。
+        var libraryErrorDetails = _libraryErrors
+            .OrderBy(kv => kv.Key)
+            .Select(kv => $"「{SourceDisplayName(kv.Key)}」：{kv.Value}")
+            .ToList();
+        if (libraryErrorDetails.Count > 0)
         {
+            Services.Trace.Write(
+                $"home core library errors v={version}: "
+                + string.Join(" | ", _libraryErrors.Select(kv => kv.Key + "=" + kv.Value)));
+        }
+
+        if (libraryErrorDetails.Count > 0 && sections.Count == 0 && _heroPool.Count == 0)
+        {
+            // 真全空：错误卡接管主区域（与 mac 首页错误卡同版式：图标 + 标题 +
+            // 逐源原因 + 重试胶囊钮），hero 与它的占位一并收起，不留半截横幅
+            // 把失败文字摊在图上。重试钮在卡里，同走 RefreshHome（首拉同入口，
+            // 重取库列表）。与自定义源首页错误同屏时库失败优先（与手机同序）。
+            ShowHomeErrorCard("媒体库加载失败", libraryErrorDetails);
+        }
+        else if (_customHomeError is not null && sections.Count == 0 && _heroPool.Count == 0)
+        {
+            // 自定义源首页加载失败：回退逐库后主区域仍无内容时出同一张错误卡
+            // （标题按失败原因给，与 mac 同）——源已经在了，只是这次没加载出来。
             var customName = services.Connections.FirstOrDefault(c => c.Id == customSourceId)?.Name
                 ?? services.Settings.Sources.FirstOrDefault(s => s.Id == customSourceId)?.Name
                 ?? sourceName;
-            var detail = string.IsNullOrEmpty(customName)
-                ? _customHomeError
-                : $"「{customName}」：{_customHomeError}";
-            StatusText.Text = "首页加载失败：" + detail;
-            HeroTitle.Text = "首页加载失败";
-            HeroMeta.Text = detail;
-            HeroOverview.Text = string.Empty;
-            HeroChips.ItemsSource = null;
-            HeroChips.Visibility = Visibility.Collapsed;
-            HeroDots.ItemsSource = null;
-            HeroDots.Visibility = Visibility.Collapsed;
-            HeroPrev.Visibility = Visibility.Collapsed;
-            HeroNext.Visibility = Visibility.Collapsed;
-            HideHeroExtras();
-            _heroTimer.Stop();
-            HomeRetryButton.Visibility = Visibility.Visible;
+            var customReasons = string.IsNullOrEmpty(customName)
+                ? new List<string> { _customHomeError }
+                : new List<string> { $"「{customName}」：{_customHomeError}" };
+            ShowHomeErrorCard("首页加载失败", customReasons);
         }
         else
         {
-            // 自定义源首页没失败、但库内容读取失败：StatusText 已带原因，
-            // 补一个重试钮给出口（RefreshHome 同入口）；都没有时收起。
+            // 有内容时不盖内容：失败信息只进底部一行诊断（与 mac 的 Caption 同
+            // 口径「源名 媒体库读取失败：原因」），不压错误卡也不另给重试钮
+            // （出口在顶栏刷新）；_libraryReadFailed 是另一态（库第一页读取失败），
+            // 它的重试钮照旧；都没有时收起。
+            if (libraryErrorDetails.Count > 0 && StatusText.Text.Length == 0)
+            {
+                StatusText.Text = string.Join("；", _libraryErrors
+                    .OrderBy(kv => kv.Key)
+                    .Select(kv => $"「{SourceDisplayName(kv.Key)}」媒体库读取失败：{kv.Value}"));
+            }
             HomeRetryButton.Visibility =
                 _libraryReadFailed ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -1382,6 +1441,41 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         AppServices.Instance.Connections.FirstOrDefault(c => c.Id == sourceId)?.Kind
         ?? AppServices.Instance.Settings.Sources.FirstOrDefault(s => s.Id == sourceId)?.Kind;
 
+    /// <summary>源的展示名：连接记录优先，其次设置列表，都没有退回 id。</summary>
+    private static string SourceDisplayName(string sourceId) =>
+        AppServices.Instance.Connections.FirstOrDefault(c => c.Id == sourceId)?.Name
+        ?? AppServices.Instance.Settings.Sources.FirstOrDefault(s => s.Id == sourceId)?.Name
+        ?? sourceId;
+
+    /// <summary>首页加载失败错误态卡（与 mac 首页错误卡同版式：图标 + 标题 +
+    /// 逐源原因 + 重试胶囊钮）。真全空时由它接管主区域：hero 与它的占位一并
+    /// 收起，不留半截横幅把失败文字摊在图上；底部 StatusText / 旧重试钮收起
+    /// （原因在卡里、出口在卡里的重试钮）。重试与首拉同入口（RefreshHome，
+    /// _loadVersion 世代守卫 + 单飞），有库列表失败记录时先重取库列表。</summary>
+    private void ShowHomeErrorCard(string title, IReadOnlyList<string> reasons)
+    {
+        HomeErrorTitle.Text = title;
+        HomeErrorReasons.Text = string.Join("\n", reasons);
+        HomeErrorCard.Visibility = Visibility.Visible;
+        // 顶栏是悬浮的（52px）：hero 收起后内容会顶到窗口顶钻到顶栏底下，
+        // 占位给卡片让出顶栏下方的间距。
+        HomeErrorTopSpacer.Visibility = Visibility.Visible;
+        // 接管主区域时空栏目头不留在卡下面（mac 同口径：空块不渲染）——继续
+        // 观看的头 / 行 / 空态文案与我的媒体的头 / 行一并收起，下一轮轮首
+        // 或正常渲染恢复。
+        ContinueHeader.Visibility = Visibility.Collapsed;
+        ContinueRowGrid.Visibility = Visibility.Collapsed;
+        ContinueEmpty.Visibility = Visibility.Collapsed;
+        MyMediaHeader.Visibility = Visibility.Collapsed;
+        MyMediaRow.Visibility = Visibility.Collapsed;
+        HeroShell.Visibility = Visibility.Collapsed;
+        HeroPlaceholder.Visibility = Visibility.Collapsed;
+        StatusText.Text = string.Empty;
+        HomeRetryButton.Visibility = Visibility.Collapsed;
+        HideHeroExtras();
+        _heroTimer.Stop();
+    }
+
     /// <summary>Plex 关闭「生成海报墙」后的统一回退图；加载失败就让原封面兜底。</summary>
     private static readonly Lazy<BitmapSource?> PlexFallbackCover = new(LoadPlexFallbackCover);
 
@@ -1756,7 +1850,12 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             UpdateHeroActions(_heroPool[_heroIndex]);
         }
 
-        ContinueEmpty.Visibility = cards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        // 错误卡接管主区域时空态文案不跟着露出来（卡在顶部，底部不该再有一条
+        // 「还没有看到一半的内容。」）；其余轮次按记录数正常显隐。
+        ContinueEmpty.Visibility =
+            cards.Count == 0 && HomeErrorCard.Visibility != Visibility.Visible
+                ? Visibility.Visible
+                : Visibility.Collapsed;
         ContinueCount.Text = cards.Count == 0 ? "" : $"全部 {cards.Count} 个";
         ContinueMoreButton.Visibility = cards.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
 

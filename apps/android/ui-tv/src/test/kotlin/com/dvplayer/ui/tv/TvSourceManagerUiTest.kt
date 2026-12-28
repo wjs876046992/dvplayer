@@ -154,6 +154,40 @@ class TvSourceManagerUiTest : TvScreenTestBase() {
         assertTrue("校验拦截不应落盘", repo.configs.isEmpty())
     }
 
+    @Test
+    fun `local source submit intercepts ungranted shared storage with guidance`() {
+        val cfg = SourceConfig(
+            id = "s1",
+            name = "本地",
+            kind = "local",
+            base = "/storage/emulated/0/Movies",
+        )
+        manager.form = TvSourceFormTarget(cfg, null)
+        renderDialogs()
+        // 未授权：先于目录可读性拦截（共享存储路径对应用整体不可见，
+        // 光查目录会把「没授权」误报成「不存在」），文案指向设置页入口。
+        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithText("共享存储未授权", substring = true).assertExists()
+        assertTrue("保存拦截不应落盘", repo.configs.isEmpty())
+    }
+
+    @Test
+    fun `local source submit falls through to readability check when granted`() {
+        allFilesAccessQuery = { true }
+        val cfg = SourceConfig(
+            id = "s1",
+            name = "本地",
+            kind = "local",
+            base = "/storage/emulated/0/Movies",
+        )
+        manager.form = TvSourceFormTarget(cfg, null)
+        renderDialogs()
+        // 已授权：放行到 checkLocalDir，不存在的路径报「目录不存在」而非权限。
+        compose.onNodeWithText("保存").performClick()
+        compose.onNodeWithText("目录不存在", substring = true).assertExists()
+        compose.onNodeWithText("共享存储未授权", substring = true).assertDoesNotExist()
+    }
+
     // ------------------------------------------------------------ 密码保存契约
 
     /** 带密码的 emby 源：编辑表单脱敏回显与保存语义的用例底座。 */

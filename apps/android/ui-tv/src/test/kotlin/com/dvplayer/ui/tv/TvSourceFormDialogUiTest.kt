@@ -31,6 +31,21 @@ class TvSourceFormDialogUiTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
+    /** 生产缺省实现：任何用例改动测试缝之前捕获，[tearDown] 还原用。 */
+    private val productionAllFilesAccessQuery = allFilesAccessQuery
+
+    @org.junit.Before
+    fun setUp() {
+        // 表单组合会读「所有文件访问」授权态（JVM 无 shadow，走测试缝）：
+        // 本类用例都停在缺省未授权。
+        allFilesAccessQuery = { false }
+    }
+
+    @org.junit.After
+    fun tearDown() {
+        allFilesAccessQuery = productionAllFilesAccessQuery
+    }
+
     private fun renderForm(presetKind: String = "fnos") {
         val repo = DvRepository(RuntimeEnvironment.getApplication())
         compose.setContent {

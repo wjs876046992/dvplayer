@@ -11,7 +11,7 @@ M0 起就走项目内源码构建，全部装进 `prefix/`，不碰系统目录�
 | FFmpeg | `n9.0.2` | `--disable-autodetect --disable-x86asm`，保留 `dovi_split` |
 | libplacebo | `v7.387.0` | 只开 OpenGL；`PL_API_VER=387`，有 `enhancement_layer` |
 | libass | `0.17.4` | mpv 0.42 的硬依赖 |
-| mpv | `v0.42.0` | `-Dgpl=false`，关掉用不到的 X11 / Wayland / Lua 等（见 `scripts/build-deps-macos.sh`） |
+| mpv | `0.42.0-1eb941f`（master 钉 commit） | `-Dgpl=false`，关掉用不到的 X11 / Wayland / Lua 等（见 `scripts/build-deps-macos.sh`）；gpu-next 的 DV/FEL 依赖该 commit，钉版以构建脚本为准（同 `deps/pins.env`） |
 | dovi_tool | `2.3.4` | 官方 universal 预编译，放在 `tools/bin/` |
 
 ## 为什么不用 Homebrew

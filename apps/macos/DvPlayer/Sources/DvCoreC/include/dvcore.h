@@ -25,6 +25,10 @@ char *dv_hub_add_many_stream(DVHub handle, const char *configs,
                              dv_connect_callback callback, void *user_data);
 char *dv_hub_sources(const DVHub handle);
 char *dv_hub_libraries(const DVHub handle);
+/* 媒体库列表 + 各源读取失败原因：dv_hub_libraries 会跳过失败源，这里把失败源
+   id 与原因一并带回（{"libraries":[…],"errors":[{sourceId,…}]}），供界面解释
+   「已连接但没内容」。 */
+char *dv_hub_libraries_detailed(const DVHub handle);
 /* 自定义源 v2：只取指定源的首页 / 动态筛选定义。 */
 char *dv_hub_custom_home(const DVHub handle, const char *source_id);
 char *dv_hub_custom_filters(const DVHub handle, const char *source_id);

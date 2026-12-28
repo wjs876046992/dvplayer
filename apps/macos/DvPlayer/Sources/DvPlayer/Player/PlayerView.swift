@@ -110,10 +110,13 @@ struct PlayerView: View {
 
             // 弹幕覆盖层：画在视频（窗口最底层的 AppKit 视图）之上、控制条之下。
             // 加载 / 错误阶段被后面的黑底盖住，那些阶段不出弹幕。
-            DanmakuOverlayView(plan: session.danmakuPlan,
-                               sample: session.danmakuSample,
-                               aspect: session.aspect,
-                               videoAspect: session.videoAspect)
+            // 画中画时不出：画布在悬浮窗里，主窗这层弹幕对不上小窗的画面。
+            if !session.isPipOpen {
+                DanmakuOverlayView(plan: session.danmakuPlan,
+                                   sample: session.danmakuSample,
+                                   aspect: session.aspect,
+                                   videoAspect: session.videoAspect)
+            }
 
             // 打开 / 切集 / 打开失败：浮层是透明的，视频还没出画时下面就是桌面。
             // 先铺一层不透明的黑，首帧到了再淡出（loading = false）；
@@ -342,6 +345,14 @@ struct PlayerView: View {
         VStack(spacing: 8) {
             PlayerCircleButton(icon: "camera", tip: "截图") {
                 session.screenshot()
+            }
+            // 画中画：视频画布搬进悬浮窗，主窗留控制壳。全屏中没意义，藏掉。
+            if !session.isFullscreen {
+                PlayerCircleButton(icon: "rectangle.on.rectangle",
+                                   tip: "画中画",
+                                   active: session.isPipOpen) {
+                    session.togglePip()
+                }
             }
             if session.playlist.count > 1 {
                 PlayerCircleButton(icon: "list.bullet.rectangle",

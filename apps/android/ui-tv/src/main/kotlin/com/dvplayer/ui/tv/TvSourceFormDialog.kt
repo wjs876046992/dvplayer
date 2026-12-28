@@ -198,6 +198,11 @@ fun TvSourceFormDialog(
     // 校验口径与手机侧一致：地址走 SourceAddress.validate（同一套文案），
     // 本地目录走 TV 的可读性校验（checkLocalDir），网盘走扫码凭据校验
     //（cloudSubmitError：名称非空且 credential 非空）。
+    // 本地源先查共享存储授权再查目录可读（tvLocalSubmitError）：没授权时
+    // 共享存储路径整体不可见，先查权限才不会把「没授权」误报成「目录不存在」。
+    // 权限态按弹层会话取一次（binder 调用不随重组跑；授权入口在设置页
+    // 「存储权限」行，改完重开表单即按新态校验）。
+    val storageReadGranted = remember(context) { tvHasSharedStorageRead(context) }
     val addressError = if (isLocal || isCloud) null else SourceAddress.validate(host, portText)
     val nameError = if (name.isNotBlank() || usesServerName) null else "名称不能为空"
     // 备用线路逐条校验（同一套 SourceAddress.validate）：任何一条不合法就拦提交。
@@ -206,7 +211,7 @@ fun TvSourceFormDialog(
         error?.let { "备用线路 ${index + 1}：$it" }
     }.firstOrNull()
     val submitError = if (isLocal) {
-        checkLocalDir(localDir) ?: nameError
+        tvLocalSubmitError(localDir, storageReadGranted) ?: nameError
     } else if (isCloud) {
         cloudSubmitError(name, cloudCredential)
     } else {

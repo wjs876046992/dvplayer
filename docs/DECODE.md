@@ -26,7 +26,7 @@ GPU 渲染——这台 Iris Xe 上 8K 只能跑约 15 fps，4K 能到 55–60 fp
 | GPU | Intel Iris Xe Graphics，驱动 27.20.100.9565 |
 | 屏幕 | 2160×1440 @ 60.001 Hz，**SDR** |
 | 播放器 | mpv v0.42.0-38（shinchiro 2026-11-11），libplacebo v7.391，gpu-next + d3d11 |
-| 壳 | `DvPlayer.Windows`（WPF + `HwndHost` + `mpv --wid`） |
+| 壳 | 实测当时 `DvPlayer.Windows`（M0 骨架：WPF + `HwndHost` + `mpv --wid`）；现行客户端为 `apps/windows/DvPlayer`，默认 mpv 子进程 + JSON IPC（ADR-0009），另有进程内 libmpv 后端可切（`DVPLAYER_MPV_BACKEND=libmpv`，ADR-0012） |
 
 屏幕是 SDR，所以 HDR 内容在这里走 tone mapping 到 SDR；
 "HDR 元数据被正确识别"和"HDR 信号直通到 HDR 屏"是两件事，后者要等外接 HDR 屏。

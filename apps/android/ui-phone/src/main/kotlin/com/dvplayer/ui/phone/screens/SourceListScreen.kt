@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -89,7 +90,6 @@ import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvToastDuration
 import com.dvplayer.design.DvToasts
 import com.dvplayer.design.DvType
-import com.dvplayer.design.LocalDvWindow
 import com.dvplayer.design.TabReserve
 import com.dvplayer.design.clickableNoRipple
 import com.dvplayer.design.pressScale
@@ -104,7 +104,6 @@ import com.dvplayer.data.SourceAddress
 import com.dvplayer.data.SourceState
 import com.dvplayer.data.sourceErrorLine
 import com.dvplayer.data.sourceBrandColor
-import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.ui.phone.ui.rememberCustomSourceVersion
 import com.dvplayer.data.sourceOfflineIndexText
 import com.dvplayer.data.sourceSubtitle
@@ -203,15 +202,15 @@ fun SourceListScreen(
         // 旧结果不能冒充新一轮的（与 CloudFolderScreen.fetchPage 同一约定）。
         val tickAtRequest = state.profileTick
         val refresh = tickAtRequest > 0
-        for (cfg in targets) {
-            runCatchingNoCancellation { repo.catalog.profile(cfg.id, refresh) }
-                .onSuccess {
-                    state.cloudProfiles = state.cloudProfiles + (cfg.id to it)
-                    state.cloudProfileErrors = state.cloudProfileErrors - cfg.id
-                }
-                .onFailure {
-                    state.cloudProfileErrors = state.cloudProfileErrors + (cfg.id to "账号资料暂时无法刷新")
-                }
+        // 各源并发拉资料、完成一个点亮一个（与 TV 逐卡拉取同口径）；
+        // 串行 await 会让整页资料时间变成各源网络耗时之和。
+        repo.catalog.profiles(refresh) { id, result ->
+            result.onSuccess {
+                state.cloudProfiles = state.cloudProfiles + (id to it)
+                state.cloudProfileErrors = state.cloudProfileErrors - id
+            }.onFailure {
+                state.cloudProfileErrors = state.cloudProfileErrors + (id to "账号资料暂时无法刷新")
+            }
         }
         state.profilesLoadedKey = cloudProfileKey
         state.profilesLoadedTick = tickAtRequest
@@ -527,10 +526,13 @@ private fun LibraryHeader(
     onTitleLongPress: () -> Unit = {},
 ) {
     val p = DvTheme.palette
+    // 顶栏是页面 chrome，宽屏也铺满整个窗口（标题贴左、工具条贴右），
+    // 不跟着正文收进可读宽度列——否则大屏上顶栏悬在中间、两侧留白像没铺满。
+    // 正文（卡片网格/列表）仍按 DvPageInset 收进可读宽度，阅读体验不变。
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = DvPageInset, end = DvPageInset, top = 10.dp),
+            .padding(start = DvSpace.Gutter, end = DvSpace.Gutter, top = 10.dp),
     ) {
         // 标题 + 数量在左，工具条在右，同一行。标题不再垂直居中于胶囊——
         // 那样它的顶边会被压低 6dp，和设置 / 观看页的标题对不齐。用 Top 对齐，
@@ -754,25 +756,27 @@ private fun LibraryGrid(
     modifier: Modifier = Modifier,
 ) {
     val p = DvTheme.palette
-    val window = LocalDvWindow.current
     val haptics = LocalHapticFeedback.current
-    val columns = when {
-        window.wide -> 5
-        window.expanded -> 4
-        window.medium -> 3
-        else -> 2
-    }
     val groups = remember(configs) { groupSources(configs) }
-    LazyVerticalGrid(
-        // 滚动状态由调用方寄存（SourceListState）：返回本页不回到顶部。
-        state = scrollState,
-        columns = GridCells.Fixed(columns),
-        modifier = modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { reorder.updateContainer(it.boundsInRoot()) },
+    // 列数按网格自身实际宽度分档（BoxWithConstraints），不依赖可能滞后的
+    // LocalDvWindow，保证大屏上卡片加列、铺满整个窗口宽度。
+    BoxWithConstraints(modifier = modifier) {
+        val columns = when {
+            maxWidth >= 1200.dp -> 5
+            maxWidth >= 840.dp -> 4
+            maxWidth >= 600.dp -> 3
+            else -> 2
+        }
+        LazyVerticalGrid(
+            // 滚动状态由调用方寄存（SourceListState）：返回本页不回到顶部。
+            state = scrollState,
+            columns = GridCells.Fixed(columns),
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { reorder.updateContainer(it.boundsInRoot()) },
         contentPadding = PaddingValues(
-            start = DvPageInset,
-            end = DvPageInset,
+            start = DvSpace.Gutter,
+            end = DvSpace.Gutter,
             bottom = TabReserve,
         ),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -837,6 +841,7 @@ private fun LibraryGrid(
                 }
             }
         }
+    }
     }
 }
 

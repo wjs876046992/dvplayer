@@ -76,11 +76,13 @@ internal sealed interface UpdateUiState {
 /**
  * 「检查更新」行：右侧是当前状态，点一下检查 / 下载。
  *
- * 和 [SettingRow] 同一套排版，只是整行可点、副标题写状态。
+ * 和 [SettingRow] 同一套排版，只是整行可点、副标题写状态；
+ * 图标瓦片走设置页 [SettingTone] 分色。
  */
 @Composable
 internal fun UpdateRow(
     state: UpdateUiState,
+    tone: SettingTone = SettingTone.Teal,
     onClick: () -> Unit,
 ) {
     val p = DvTheme.palette
@@ -96,10 +98,10 @@ internal fun UpdateRow(
             modifier = Modifier
                 .size(22.dp)
                 .clip(RoundedCornerShape(DvRadius.Badge))
-                .background(p.accentSoft),
+                .background(tone.tile()),
             contentAlignment = Alignment.Center,
         ) {
-            DvGlyph(DvGlyph.Refresh, tint = p.accentInk, sizeDp = 12)
+            DvGlyph(DvGlyph.Refresh, tint = tone.ink(), sizeDp = 12)
         }
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {

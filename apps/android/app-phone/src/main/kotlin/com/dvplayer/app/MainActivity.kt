@@ -1,6 +1,7 @@
 package com.dvplayer.app
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -17,9 +18,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Emby / Jellyfin 认证头要带设备名和应用版本：建源之前注入。
         DvClientInfo.init(this, "Android")
-        // 手机端界面是竖屏布局：固定竖屏。播放页会按片源临时转横屏，
-        // 退出时回到这里也要转回来，否则会停在横屏。
-        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        // 手机竖屏布局固定竖屏；大屏放开方向锁（见 [applyOrientation]）。
+        applyOrientation()
         // 内容页是 edge-to-edge：背景自己铺满，系统栏透明，键盘 insets 才拿得到。
         // 播放页是另一个 Activity，仍是原来的全屏窗口配置。
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -67,8 +67,25 @@ class MainActivity : ComponentActivity() {
      */
     override fun onResume() {
         super.onResume()
-        // 从横屏播放页退回来：屏幕方向还停在横屏，这里恢复竖屏。
-        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        // 从横屏播放页退回来：屏幕方向可能还停在横屏，这里重新按屏幅摆方向。
+        applyOrientation()
+    }
+
+    /**
+     * 方向策略按屏幅分档：手机（sw < 600dp）固定竖屏；大屏（平板 / 折叠屏内屏，
+     * sw >= 600dp）放开方向锁、跟随设备方向。
+     *
+     * 锁死竖屏的应用在大屏上会被系统 letterbox，部分 OEM 还会据此把应用当
+     * 「仅手机」套兼容窗；界面本就按窗口宽度分档（见 design/DvWindow.kt），
+     * 大屏横竖都能铺满，放开锁才是大屏应用的正常形态。
+     */
+    private fun applyOrientation() {
+        val largeScreen = resources.configuration.smallestScreenWidthDp >= 600
+        requestedOrientation = if (largeScreen) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

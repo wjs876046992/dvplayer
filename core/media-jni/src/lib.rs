@@ -547,6 +547,20 @@ pub extern "system" fn Java_com_dvplayer_core_Native_hubLibraries<'l>(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_dvplayer_core_Native_hubLibrariesDetailed<'l>(
+    mut env: JNIEnv<'l>,
+    _this: JObject<'l>,
+    handle: jlong,
+) -> jstring {
+    unsafe {
+        take(
+            &mut env,
+            core::dv_hub_libraries_detailed(handle as *const core::HubHandle),
+        )
+    }
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_dvplayer_core_Native_hubCustomHome<'l>(
     mut env: JNIEnv<'l>,
     _this: JObject<'l>,
