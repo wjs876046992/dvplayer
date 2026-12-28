@@ -211,25 +211,28 @@ private fun SettingsHome(
         else -> "未配置，仅豆瓣"
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = DvPageInset,
-            end = DvPageInset,
-            bottom = TabReserve,
-        ),
-    ) {
-        item {
-            Text(
-                "设置",
-                style = DvType.PageTitle,
-                color = p.text,
-                modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
-            )
-        }
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 顶栏是页面 chrome：宽屏铺满整个窗口（与媒体库顶栏同口径），
+        // 正文卡片仍按 DvPageInset 收进可读宽度，阅读体验不变。
+        Text(
+            "设置",
+            style = DvType.PageTitle,
+            color = p.text,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = DvSpace.Gutter, end = DvSpace.Gutter, top = 10.dp, bottom = 4.dp),
+        )
 
-        item {
-            CardBox {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(
+                start = DvPageInset,
+                end = DvPageInset,
+                bottom = TabReserve,
+            ),
+        ) {
+            item {
+                CardBox {
                 SettingRow(
                     glyph = DvGlyph.Folder,
                     label = "媒体源",
@@ -305,7 +308,8 @@ private fun SettingsHome(
             }
         }
 
-        item { Spacer(Modifier.height(12.dp)) }
+            item { Spacer(Modifier.height(12.dp)) }
+        }
     }
 }
 

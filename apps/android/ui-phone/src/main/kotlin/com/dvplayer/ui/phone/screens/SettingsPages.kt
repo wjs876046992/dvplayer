@@ -94,20 +94,28 @@ internal fun SettingsSubPage(
     onBack: () -> Unit,
     content: LazyListScope.() -> Unit,
 ) {
-    LazyColumn(
-        // 键盘弹出时容器让出输入法高度：视口收在键盘上沿，聚焦的输入框
-        // 才能被滚进可视区；API 28 上 ime inset 拿不到高度，窗口本身会被
-        // adjustResize 缩让，这里是无害的空操作。键盘收起 padding 即消失。
-        modifier = Modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(
-            start = DvPageInset,
-            end = DvPageInset,
-            bottom = TabReserve,
-        ),
-    ) {
-        item { ScreenHeader(title = title, onBack = onBack) }
-        content()
-        item { Spacer(Modifier.height(12.dp)) }
+    Column(modifier = Modifier.fillMaxSize().imePadding()) {
+        // 顶栏是页面 chrome：宽屏铺满整个窗口（与媒体库顶栏同口径），
+        // 子页正文仍按 DvPageInset 收进可读宽度。
+        ScreenHeader(
+            title = title,
+            onBack = onBack,
+            modifier = Modifier.padding(horizontal = DvSpace.Gutter),
+        )
+        LazyColumn(
+            // 键盘弹出时容器让出输入法高度：视口收在键盘上沿，聚焦的输入框
+            // 才能被滚进可视区；API 28 上 ime inset 拿不到高度，窗口本身会被
+            // adjustResize 缩让，这里是无害的空操作。键盘收起 padding 即消失。
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(
+                start = DvPageInset,
+                end = DvPageInset,
+                bottom = TabReserve,
+            ),
+        ) {
+            content()
+            item { Spacer(Modifier.height(12.dp)) }
+        }
     }
 }
 

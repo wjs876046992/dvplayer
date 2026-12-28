@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -740,9 +741,12 @@ fun DvScaffold(
         null
     }
 
+    val config = LocalConfiguration.current
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         // 断点只认窗口宽度：分屏、折叠屏展开、桌面窗口拖动都会重新量。
-        val window = DvWindow(maxWidth, maxHeight)
+        // 以 LocalConfiguration 的屏幕宽高为准：旋转 / 切窗口时它可靠地重组，
+        // 避免断点停在旧宽度、大屏不加列不铺满。
+        val window = DvWindow(config.screenWidthDp.dp, config.screenHeightDp.dp)
         CompositionLocalProvider(LocalDvWindow provides window) {
             Box(
                 modifier = Modifier
