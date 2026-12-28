@@ -693,12 +693,12 @@ class PrivateSourceEntryUiTest {
         repo.connections[hiddenCloud.id] = SourceConnection(hiddenCloud.id, hiddenCloud.name, hiddenCloud.kind, ok = true)
         repo.connections[normalCloud.id] = SourceConnection(normalCloud.id, normalCloud.name, normalCloud.kind, ok = true)
         val payloads = CopyOnWriteArrayList<String>()
+        var stage by mutableIntStateOf(0)
         repo.catalog.gateway = { payload ->
-            payloads.add(payload)
+            payloads.add("$stage|$payload")
             """{"ok":true,"data":{}}"""
         }
 
-        var stage by mutableIntStateOf(0)
         compose.setContent {
             androidx.compose.runtime.CompositionLocalProvider(
                 com.dvplayer.ui.phone.ui.LocalRepo provides repo,
@@ -738,24 +738,22 @@ class PrivateSourceEntryUiTest {
             }
         }
         compose.waitForIdle()
-        compose.waitUntil(15_000) { payloads.isNotEmpty() }
-        val privateHomePayload = payloads.joinToString("\n")
+        compose.waitUntil(15_000) { payloads.any { it.startsWith("0|") } }
+        val privateHomePayload = payloads.filter { it.startsWith("0|") }.joinToString("\n")
         assertTrue("隐私云首页请求应放行自身源", privateHomePayload.contains(hiddenCloud.id))
         assertFalse("隐私云首页请求不得放行其它云源", privateHomePayload.contains(normalCloud.id))
 
-        payloads.clear()
         stage = 1
         compose.waitForIdle()
-        compose.waitUntil(15_000) { payloads.isNotEmpty() }
-        val privateFolderPayload = payloads.joinToString("\n")
+        compose.waitUntil(15_000) { payloads.any { it.startsWith("1|") } }
+        val privateFolderPayload = payloads.filter { it.startsWith("1|") }.joinToString("\n")
         assertTrue("隐私云目录请求应放行自身源", privateFolderPayload.contains(hiddenCloud.id))
         assertFalse("隐私云目录请求不得放行其它云源", privateFolderPayload.contains(normalCloud.id))
 
-        payloads.clear()
         stage = 2
         compose.waitForIdle()
-        compose.waitUntil(15_000) { payloads.isNotEmpty() }
-        val normalPayload = payloads.joinToString("\n")
+        compose.waitUntil(15_000) { payloads.any { it.startsWith("2|") } }
+        val normalPayload = payloads.filter { it.startsWith("2|") }.joinToString("\n")
         assertTrue("普通云首页请求应包含非隐私云源", normalPayload.contains(normalCloud.id))
         assertFalse("普通云首页请求不得包含隐私云源", normalPayload.contains(hiddenCloud.id))
     }
