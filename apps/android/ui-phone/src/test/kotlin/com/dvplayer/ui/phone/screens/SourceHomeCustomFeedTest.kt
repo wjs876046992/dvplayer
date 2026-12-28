@@ -137,6 +137,44 @@ class SourceHomeCustomFeedTest {
     }
 
     @Test
+    fun customHomeFailureRecordsErrorAndSuccessClearsIt() = runBlocking {
+        // customHome 失败记录原因：屏上无内容时 UI 据此出错误态（源名 + 原因 +
+        // 重试），不再静默落空首页。重试成功后错误清空、结构化首页落地。
+        val repo = customRepo(null)
+        repo.homeError = true
+        val state = SourceHomeState()
+        loadSourceHome(repo, state, "src-1", emptyList())
+        assertEquals("断网", state.customHomeError)
+
+        // 重试成功：错误清空。
+        repo.homeError = false
+        repo.homeFeed = HomeFeed(sections = listOf(section("s1", "推荐", null, "i1")))
+        loadSourceHome(repo, state, "src-1", emptyList(), preserveOnFailure = true)
+        assertNull(state.customHomeError)
+        assertTrue(state.customHomeLoaded)
+        assertEquals(listOf("s1"), state.customSections.map { it.id })
+    }
+
+    @Test
+    fun customHomeRefreshFailureKeepsErrorUpdated() = runBlocking {
+        // 刷新失败（手里没有旧结构化首页）：错误更新到最新原因，不清空。
+        val repo = customRepo(null)
+        repo.homeError = true
+        val state = SourceHomeState()
+        loadSourceHome(repo, state, "src-1", emptyList())
+        assertEquals("断网", state.customHomeError)
+
+        repo.homeError = false
+        repo.homeFeed = HomeFeed(sections = listOf(section("s1", "推荐", null, "i1")))
+        loadSourceHome(repo, state, "src-1", emptyList(), preserveOnFailure = true)
+        // 成功一轮后错误已清；再失败一轮又记录。
+        assertNull(state.customHomeError)
+        repo.homeError = true
+        loadSourceHome(repo, state, "src-1", emptyList(), preserveOnFailure = true)
+        assertEquals("断网", state.customHomeError)
+    }
+
+    @Test
     fun nonCustomSourceNeverCallsCustomHome() = runBlocking {
         val repo = FakeRepo(context)
         repo.addSource(

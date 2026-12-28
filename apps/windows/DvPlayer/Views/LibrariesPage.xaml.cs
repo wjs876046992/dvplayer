@@ -77,6 +77,13 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     /// <summary>custom v2 栏目独立于普通库快照，成功空首页也保留这一状态。</summary>
     private readonly List<HomeSectionDto> _customHomeSections = new();
     private string? _customHomeSourceId;
+    /// <summary>自定义源首页（CustomHome）最近一次加载失败的原因；成功取回后清空。
+    /// 回退逐库后屏上仍无内容时据此出错误态（源名 + 原因 + 重试），不再让 Hero
+    /// 停在「正在读取…」误导用户以为还在加载——源已经在了，只是这次没加载出来。</summary>
+    private string? _customHomeError;
+    /// <summary>本轮是否有库的第一页读取失败：StatusText 已带原因，重试钮据此
+    /// 显示（与 RefreshHome 同入口），失败不再只有一行字没有出口。</summary>
+    private bool _libraryReadFailed;
     /// <summary>自定义首页海报的并发上限：一次打完所有卡，站点限速时只会一起排队。</summary>
     private static readonly SemaphoreSlim CustomPosterSlots = new(6, 6);
     private List<LibraryCardItem> _libraryCards = new();
@@ -440,6 +447,10 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     /// <summary>顶栏刷新按钮：整页重拉（Hero 候选、继续观看、媒体行都重跑一遍）。</summary>
     public void RefreshHome() => _ = LoadOverviewAsync();
 
+    /// <summary>自定义源首页失败错误态的重试钮：与顶栏刷新同一入口，
+    /// 复用 RefreshHome 的 _loadVersion 世代守卫与单飞机制，不另起加载路径。</summary>
+    private void OnHomeRetryClick(object sender, RoutedEventArgs e) => RefreshHome();
+
     /// <summary>
     /// 首页一次性要拉库列表、每库一页、播放记录、Hero 详情和一堆海报。
     /// 分两段跑：先把手上的东西画出来，Hero 详情和海报在后台补。
@@ -596,6 +607,13 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         {
             ClearCustomHome();
         }
+        // 每轮开始清掉上一轮的自定义源首页错误：这一轮可能成功（成功分支再清
+        // 一次），也可能根本不是自定义源——旧错误不能残留到这一轮的界面。
+        // 重试钮一并收起：重试成功路径会提前 return，不会走到错误态分支，
+        // 不在这里收的话上一轮的错误钮会一直挂在页上。
+        _customHomeError = null;
+        _libraryReadFailed = false;
+        HomeRetryButton.Visibility = Visibility.Collapsed;
         StatusText.Text = "正在读取…";
 
         if (sourceName is not null && !sourceOk)
@@ -724,6 +742,7 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
 
             if (home.Ok && home.Data is not null)
             {
+                _customHomeError = null;
                 _serverLibraryCards = BuildLibraryCards(_resolvedLibraries.Where(r =>
                     !r.Hidden && r.Library.Category != "hidden"));
                 RebuildHomeLibraryCards();
@@ -746,6 +765,9 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
                 return;
             }
 
+            // 记录自定义源首页加载失败原因：回退逐库后屏上仍无内容时，UI 据此出
+            // 错误态（源名 + 原因 + 重试），不再静默让 Hero 停在「正在读取…」。
+            _customHomeError = home.Error;
             Trace("custom home 不可用，回退逐库预览");
             ClearCustomHome();
         }
@@ -854,6 +876,7 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
                 "读取库内容失败：" + (failed[0].Page.Error ?? "未知错误"),
             _ => "部分库读取失败：" + string.Join("、", failed.Select(p => p.Library.Title)),
         };
+        _libraryReadFailed = failed.Count > 0;
         Trace("sections 画完");
         Services.Trace.Write($"home core done v={version} libs={_libraries.Count} failed={failed.Count}");
 
@@ -873,6 +896,41 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             HeroMeta.Text = "";
             HeroOverview.Text = "这个库里还没有条目。";
             HideHeroExtras();
+        }
+
+        // 自定义源首页加载失败：回退逐库后主区域仍无内容时，出明确错误态
+        // （源名 + 原因 + 重试），不再让 Hero 停在「正在读取…」误导用户以为
+        // 还在加载——源已经在了，只是这次没加载出来。主区域有内容（库行 /
+        // hero 候选）时不报错，失败信息已在 StatusText / Hero。重试钮复用
+        // RefreshHome（_loadVersion 世代守卫 + 单飞），与首拉同机制。
+        if (_customHomeError is not null && sections.Count == 0 && _heroPool.Count == 0)
+        {
+            var customName = services.Connections.FirstOrDefault(c => c.Id == customSourceId)?.Name
+                ?? services.Settings.Sources.FirstOrDefault(s => s.Id == customSourceId)?.Name
+                ?? sourceName;
+            var detail = string.IsNullOrEmpty(customName)
+                ? _customHomeError
+                : $"「{customName}」：{_customHomeError}";
+            StatusText.Text = "首页加载失败：" + detail;
+            HeroTitle.Text = "首页加载失败";
+            HeroMeta.Text = detail;
+            HeroOverview.Text = string.Empty;
+            HeroChips.ItemsSource = null;
+            HeroChips.Visibility = Visibility.Collapsed;
+            HeroDots.ItemsSource = null;
+            HeroDots.Visibility = Visibility.Collapsed;
+            HeroPrev.Visibility = Visibility.Collapsed;
+            HeroNext.Visibility = Visibility.Collapsed;
+            HideHeroExtras();
+            _heroTimer.Stop();
+            HomeRetryButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            // 自定义源首页没失败、但库内容读取失败：StatusText 已带原因，
+            // 补一个重试钮给出口（RefreshHome 同入口）；都没有时收起。
+            HomeRetryButton.Visibility =
+                _libraryReadFailed ? Visibility.Visible : Visibility.Collapsed;
         }
 
         // 继续观看（当前源的全部记录，取前 12 条未看完的）。

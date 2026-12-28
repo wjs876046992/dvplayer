@@ -607,20 +607,39 @@ struct LibrariesPage: View {
                             customSectionBlock(row)
                         }
 
-                        // custom 首页真实失败的源：旧栏目保留，给一个可诊断状态。
-                        ForEach(customHomeErrors.keys.sorted(), id: \.self) { sourceId in
-                            Caption(text: "「\(sourceName(for: sourceId))」首页加载失败：\(customHomeErrors[sourceId] ?? "")",
-                                    size: 12.5)
+                        // 主区域底部形态由纯函数判定（见 [homeEmptySlot]，带单测）：
+                        // 真全空且没有自定义源首页错误 → 空态引导卡；真全空但首页
+                        // 加载失败 → 错误态（源名 + 原因 + 重试）——源已经在了，只是
+                        // 这次没加载出来，出「接入第一个媒体库」引导会误导用户再去
+                        // 添加一个服务器。有内容时底部什么都不压，失败信息走下面的
+                        // 红字 Caption（可诊断，不打扰正在看的内容）。
+                        let hasContent = !continueRecords.isEmpty || !heroes.isEmpty
+                            || !sections.isEmpty || !renderedCustomSections.isEmpty
+                            || !rawLibraries.isEmpty
+                        let emptySlot = Self.homeEmptySlot(
+                            hasContent: hasContent,
+                            customHomeErrorCount: customHomeErrors.count)
+                        // custom 首页真实失败的源：有内容时旧栏目保留，给一个可诊断
+                        // 状态；真全空时下面的错误态块接管（含同样的源名 + 原因），
+                        // 这里不再重复一条。
+                        if emptySlot != .error {
+                            ForEach(customHomeErrors.keys.sorted(), id: \.self) { sourceId in
+                                Caption(text: "「\(sourceName(for: sourceId))」首页加载失败：\(customHomeErrors[sourceId] ?? "")",
+                                        size: 12.5)
+                            }
                         }
 
                         // 首屏还没内容：连接中 / 正在读库时只留中间的加载动画，
-                        // 不要同时压一张「接入第一个媒体库」的引导卡。
-                        if continueRecords.isEmpty, heroes.isEmpty, sections.isEmpty,
-                           renderedCustomSections.isEmpty,
-                           rawLibraries.isEmpty,
-                           !loading, emptyHint == nil, !awaitingLibraries {
-                            emptyArea
-                                .padding(.top, 24)
+                        // 不要同时压引导卡 / 错误态。
+                        if emptySlot != .none, !loading, emptyHint == nil, !awaitingLibraries {
+                            Group {
+                                if emptySlot == .error {
+                                    customHomeErrorArea
+                                } else {
+                                    emptyArea
+                                }
+                            }
+                            .padding(.top, 24)
                         }
                     }
                     .padding(.top, Theme.sectionGap)
@@ -661,6 +680,18 @@ struct LibrariesPage: View {
                             ProgressView().controlSize(.small)
                         }
                         Caption(text: hint.text)
+                        // 读库 / 取数失败的出口：和自定义源首页错误态同一口径
+                        // 给「重试」（homeRefreshSerial，与顶栏刷新同一入口，
+                        // 单飞与世代守卫内置）。连接中 / 源已删除这类提示不给：
+                        // 前者会自动落定，后者重试也无意义。
+                        if hint.retryable {
+                            Button {
+                                state.homeRefreshSerial += 1
+                            } label: {
+                                retryButtonLabel
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
             }
@@ -760,9 +791,9 @@ struct LibrariesPage: View {
     /// 首页还没内容时解释一下：连接中 / 这个源离线 / 读库失败 / 没有源。
     /// 不能只看 `core == nil`：多个源里只有一个离线时，core 仍然非空，
     /// 点那个离线源会得到一个空首页。
-    private var emptyHint: (text: String, spinner: Bool)? {
+    private var emptyHint: (text: String, spinner: Bool, retryable: Bool)? {
         if state.connecting {
-            return ("正在连接媒体源…", true)
+            return ("正在连接媒体源…", true, false)
         }
 
         if state.core == nil {
@@ -771,34 +802,45 @@ struct LibrariesPage: View {
                 return nil
             }
             if let error = state.coreError {
-                return (error, false)
+                return (error, false, true)
             }
-            return ("媒体源没有连上，去「服务器」检查一下。", false)
+            return ("媒体源没有连上，去「服务器」检查一下。", false, false)
         }
 
         if !isAll {
             let connection = state.connections.first { $0.id == state.scope }
             if state.pendingConnections.contains(state.scope) {
-                return ("正在连接媒体源…", true)
+                return ("正在连接媒体源…", true, false)
             }
             if connection == nil {
-                return ("这个源已经不在服务器列表里了。", false)
+                return ("这个源已经不在服务器列表里了。", false, false)
             }
             if connection?.ok == false {
-                return ("这个源没有连上，去「服务器」检查地址或账号。", false)
+                return ("这个源没有连上，去「服务器」检查地址或账号。", false, false)
             }
         }
 
         // 已经连上、只是库列表还没回来（其它源还在连，refresh 还没跑完）。
         if state.connecting {
-            return ("正在读取媒体库…", true)
+            return ("正在读取媒体库…", true, false)
         }
 
         if let error = state.coreError {
-            return (error, false)
+            return (error, false, true)
         }
 
         return nil
+    }
+
+    /// 错误态「重试」胶囊按钮的 label：自定义源首页错误态与读库失败提示
+    /// 共用同一版式（accent 胶囊 + 中等字重）。
+    private var retryButtonLabel: some View {
+        Text("重试")
+            .font(.system(size: 13.5, weight: .medium))
+            .foregroundStyle(Theme.onAccent)
+            .padding(.horizontal, 18)
+            .frame(height: 36)
+            .background(Theme.accent, in: Capsule())
     }
 
     /// 全空引导卡：一个库都没有（刚装好、或所有源都没库）时的第一步。
@@ -821,6 +863,61 @@ struct LibrariesPage: View {
                     .padding(.horizontal, 18)
                     .frame(height: 36)
                     .background(Theme.accent, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 56)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radiusCard))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusCard)
+                .stroke(Theme.hairline, lineWidth: 1)
+        )
+    }
+
+    /// 首页主区域底部的形态（纯函数，供单测直接驱动）。
+    enum HomeEmptySlot: Equatable {
+        /// 屏上已有内容（继续观看 / hero / 库行 / 自定义栏目 / 库卡任一）：
+        /// 底部不压引导卡也不压错误块。
+        case none
+        /// 真全空且没有自定义源首页错误：空态引导卡（第一步是去添加源）。
+        case guide
+        /// 真全空但有自定义源首页加载失败：错误态（源名 + 原因 + 重试）。
+        /// 源已经在了、只是这次没加载出来，不能出「接入第一个媒体库」引导
+        /// 把用户支去再添加一个服务器。
+        case error
+    }
+
+    /// 「真全空」= 继续观看 / hero / 库行 / 自定义栏目 / 库卡全都没有。
+    /// 真全空时按有没有自定义源首页错误分流：有错误出错误态（可重试），
+    /// 无错误出空态引导卡。有内容时一律不出底部块（失败信息另有红字行）。
+    static func homeEmptySlot(hasContent: Bool, customHomeErrorCount: Int) -> HomeEmptySlot {
+        guard !hasContent else { return .none }
+        return customHomeErrorCount > 0 ? .error : .guide
+    }
+
+    /// 自定义源首页加载失败的错误态：源已在、首页没拉出来时的出口。
+    /// 版式语言与空态引导卡一致（图标 + 标题 + 说明 + 玻璃胶囊按钮），交互
+    /// 口径对齐 TV 首页错误态：「重试」走 homeRefreshSerial——与顶栏刷新同一
+    /// 入口，.task(id:) 重跑 load()，单飞（SwiftUI 取消旧任务）与世代守卫
+    /// （loadedScopeKey / connectionSerial）复用现有机制，不另起加载路径。
+    private var customHomeErrorArea: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 34))
+                .foregroundStyle(Theme.line)
+            Text("首页加载失败")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Theme.text)
+            ForEach(customHomeErrors.keys.sorted(), id: \.self) { sourceId in
+                Caption(text: "「\(sourceName(for: sourceId))」：\(customHomeErrors[sourceId] ?? "")",
+                        size: 12.5)
+            }
+
+            Button {
+                state.homeRefreshSerial += 1
+            } label: {
+                retryButtonLabel
             }
             .buttonStyle(.plain)
         }

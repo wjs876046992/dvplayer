@@ -797,8 +797,15 @@
             <ItemsControl x:Name="Sections" ItemTemplate="{StaticResource SectionTemplate}"
                           Margin="0,26,0,0" />
 
-            <TextBlock x:Name="StatusText" Style="{StaticResource Caption}"
-                       Margin="0,16,0,0" TextWrapping="Wrap" />
+            <StackPanel Margin="0,16,0,0">
+              <TextBlock x:Name="StatusText" Style="{StaticResource Caption}" TextWrapping="Wrap" />
+              <!-- 自定义源首页失败的错误态重试钮：平时收起，仅错误态显示。
+                   复用 RefreshHome（_loadVersion 世代守卫 + 单飞），与首拉同机制。 -->
+              <Button x:Name="HomeRetryButton" Style="{StaticResource AccentButton}"
+                      Content="重试" Margin="0,12,0,0" Padding="20,9"
+                      HorizontalAlignment="Left" Visibility="Collapsed"
+                      Click="OnHomeRetryClick" />
+            </StackPanel>
           </StackPanel>
               </Border>
             </StackPanel>

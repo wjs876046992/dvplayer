@@ -1036,7 +1036,29 @@ fun SourceHomeScreen(
                 } else {
                     libs.isNotEmpty() && libRows.values.all { it.isEmpty() }
                 }
-                if (!myMediaMode && watches.isEmpty() && homeRowSourceEmpty) {
+                // 自定义源首页加载失败且屏上没有任何内容：错误态（源名 + 原因 +
+                // 重试），优先于「还没有内容」空文案——源已经在了、只是这次没加载
+                // 出来，得给出重试出口，不能让用户误以为源是空的。屏上有内容
+                // （customHome 成功 / 回退按库拉到了）时不报错。
+                val homeNoContent = state.heroes.isEmpty() &&
+                    libRows.values.all { it.isEmpty() } && watches.isEmpty()
+                if (!myMediaMode && state.customHomeError != null && homeNoContent) {
+                    item {
+                        CustomHomeErrorState(
+                            sourceName = config?.name.orEmpty(),
+                            reason = state.customHomeError.orEmpty(),
+                            onRetry = {
+                                // 与下拉刷新同一入口：refreshTick 触发重拉 effect，
+                                // 单飞（effect 取消在跑的一轮）与 heroGeneration 世代
+                                // 守卫复用现有机制；refreshing 置位让顶部转圈给出反馈。
+                                if (!state.refreshing) {
+                                    state.refreshing = true
+                                    state.refreshTick++
+                                }
+                            },
+                        )
+                    }
+                } else if (!myMediaMode && watches.isEmpty() && homeRowSourceEmpty) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                             Text("这个源里还没有内容", style = DvType.Caption, color = p.faint)
@@ -1047,6 +1069,61 @@ fun SourceHomeScreen(
 
             item { Spacer(Modifier.height(8.dp)) }
         }
+        }
+    }
+}
+
+/**
+ * 自定义源首页加载失败的错误态：源已经在了、只是这次首页没拉出来。
+ * 版式语言对齐 TV 首页错误态（图标 + 标题 + 一句话说明 + 胶囊按钮），给出
+ * 明确出口；「重试」走 [SourceHomeState.refreshTick]（与下拉刷新同一入口），
+ * 重拉 effect 的单飞与 [SourceHomeState.heroGeneration] 世代守卫复用现有
+ * 机制，不另起加载路径。屏上有内容时调用方不组合本组件（有内容不报错）。
+ */
+@Composable
+private fun CustomHomeErrorState(
+    sourceName: String,
+    reason: String,
+    onRetry: () -> Unit,
+) {
+    val p = DvTheme.palette
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = DvSpace.Gutter, vertical = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        DvGlyph(DvGlyph.Refresh, tint = p.faint, sizeDp = 30)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "首页加载失败",
+            style = DvType.SectionTitle,
+            color = p.text,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (sourceName.isBlank()) reason else "「$sourceName」：$reason",
+            style = DvType.Caption,
+            color = p.muted,
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(DvRadius.Capsule))
+                .background(p.accent)
+                .clickableNoRipple(onRetry)
+                .padding(horizontal = 18.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DvGlyph(DvGlyph.Refresh, tint = p.onAccent, sizeDp = 13)
+            Spacer(Modifier.width(7.dp))
+            Text(
+                "重试",
+                style = DvType.Caption,
+                color = p.onAccent,
+                fontWeight = FontWeight.Medium,
+            )
         }
     }
 }
@@ -1537,10 +1614,17 @@ internal suspend fun loadSourceHome(
     preserveOnFailure: Boolean = false,
 ): Boolean {
     val isCustom = repo.configs.firstOrNull { it.id == sourceId }?.kind == "custom"
-    val customFeed = if (isCustom) {
-        runCatchingNoCancellation { repo.customHome(sourceId) }.getOrNull()
+    val customResult = if (isCustom) {
+        runCatchingNoCancellation { repo.customHome(sourceId) }
     } else {
         null
+    }
+    val customFeed = customResult?.getOrNull()
+    // 自定义源首页加载失败记录原因、成功清空。失败时 UI 在屏上无内容处出错误态
+    // （源名 + 原因 + 重试），不再静默落空首页；刷新失败也更新到最新原因——
+    // 手里还有上次成功的结构化首页时 UI 优先显示内容，不弹错误。
+    if (isCustom) {
+        state.customHomeError = customResult?.exceptionOrNull()?.message
     }
     // customHome 成功（含成功返回空 feed）才算有结构化首页；能力缺失 / 请求失败
     // 回退旧库行。成功空 feed 不等于能力缺失，不回退成错误或库行。
@@ -1980,6 +2064,13 @@ internal class SourceHomeState {
     /** 自定义源 v2 结构化首页是否已成功取回（含成功空 feed）；false 走旧库行。 */
     var customHomeLoaded by mutableStateOf(false)
     var customSections by mutableStateOf<List<HomeSection>>(emptyList())
+    /**
+     * 自定义源首页（customHome）最近一次加载失败的原因；成功取回后清空。
+     * 屏上无内容时 UI 据此出错误态（源名 + 原因 + 重试），不再静默落空首页
+     * ——旧行为是 customHome 失败静默回退按库拉，站点类源没有库时首页整片
+     * 空白、没有任何出口。有内容时不显示（有内容不报错）。
+     */
+    var customHomeError by mutableStateOf<String?>(null)
     var libArts by mutableStateOf<Map<String, List<String>>>(emptyMap())
     var libBackdrops by mutableStateOf<Map<String, List<String>>>(emptyMap())
     var watches by mutableStateOf<List<PlayRecord>>(emptyList())
