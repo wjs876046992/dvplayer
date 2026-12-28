@@ -1,0 +1,32 @@
+name: Attach debug APKs to Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download latest debug APK artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+        run: |
+          for RUN_ID in $(gh api "repos/$REPO/actions/runs?branch=feat/private-media-servers&event=push&status=completed&per_page=30" \
+            --jq '.workflow_runs[] | select(.name=="Android") | .id'); do
+            if gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].name' | grep -qx android-debug-apk; then
+              echo "Using Android run $RUN_ID"
+              break
+            fi
+          done
+          test -n "${RUN_ID:-}" || { echo "No android-debug-apk artifact found"; exit 1; }
+          gh run download "$RUN_ID" -R "$REPO" -n android-debug-apk -D apks
+          ls -lh apks
+          gh release upload "$REF" $(find apks -type f -name '*.apk' | sort) -R "$REPO" --clobber
