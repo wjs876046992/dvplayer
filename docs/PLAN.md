@@ -55,8 +55,8 @@ AVR（直通听感）、PGS / AV1 样片、蓝光原盘样片、Android DV 真�
 | ADR-0015 | Android 存储：Kotlin VFS + 核心虚拟源 |
 
 关键约束：桌面端**零 fork**，不维护 libmpv 私有补丁；mpv pin 到 `1eb941f`
-（gpu-next 的 DV/FEL 依赖该版本），升级后跑 `fel-ab.sh` 回归；依赖版本钉在
-`deps/pins.env`，vendored 构建不依赖系统库。
+（gpu-next 的 DV/FEL 依赖该版本），升级后跑 `fel-ab.sh` 回归；依赖版本以
+构建脚本为准（`deps/pins.env` 留有记录），vendored 构建不依赖系统库。
 
 ## 4. 相关
 

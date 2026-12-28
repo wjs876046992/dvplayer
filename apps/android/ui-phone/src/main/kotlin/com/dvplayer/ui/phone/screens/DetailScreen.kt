@@ -802,7 +802,7 @@ private fun DetailBody(
                                     )
 
                                     // 其余操作合并成一行：每个都是圆形底 + 图标 + 小字，不再垫整条底色。
-                                    // 只在有得选时才摆按钮：单音轨 / 单字幕 / 没配 Trakt 都不显示。
+                                    // 轨道钮只在有得选时才摆：单音轨 / 单字幕不显示。
                                     val audios = mediaInfo?.audios.orEmpty()
                                     val subtitles = mediaInfo?.subtitles.orEmpty()
                                     val showAudio = audios.size > 1
