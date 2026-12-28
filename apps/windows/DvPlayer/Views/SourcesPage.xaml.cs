@@ -161,6 +161,7 @@ public partial class SourcesPage : Page
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        CancelTitleLongPress();
         AppServices.Instance.ConnectionChanged -= OnConnectionChanged;
         // 页面卸载兜底摘 resize 重挂：表单开着时被导航走也不能留悬挂引用。
         DetachResizeRelayout();
@@ -225,6 +226,15 @@ public partial class SourcesPage : Page
         // Plex 例外：它没有账号密码，走官方网页登录，凭据面板换成登录面板。
         var plex = kind == "plex";
         var cloud = kind is "p115" or "quark";
+        if (PrivacyOptionsPanel is not null && PrivacySwitch is not null)
+        {
+            PrivacyOptionsPanel.Visibility = custom ? Visibility.Collapsed : Visibility.Visible;
+            if (custom)
+            {
+                PrivacySwitch.IsChecked = false;
+                PrivacyPasswordBox.Clear();
+            }
+        }
         var needsCredentials =
             kind is "fnos" or "feiniu" or "emby" or "jellyfin" or "smb" or "cifs" or "webdav";
 
@@ -896,12 +906,16 @@ public partial class SourcesPage : Page
                 restored.Add(source);
             }
         }
-        if (restored.Count != settings.Sources.Count)
+        if (restored.Count != settings.Sources.Count ||
+            !restored.Select(s => s.Id).ToHashSet(StringComparer.Ordinal)
+                .SetEquals(settings.Sources.Select(s => s.Id)))
         {
             return;
         }
-        settings.Sources.Clear();
-        settings.Sources.AddRange(restored);
+        for (var i = 0; i < settings.Sources.Count; i++)
+        {
+            settings.Sources[i] = restored[i];
+        }
         RefreshSources();
         (Window.GetWindow(this) as MainWindow)?.RefreshSourceStatus();
     }
@@ -1013,18 +1027,26 @@ public partial class SourcesPage : Page
     /// <summary>拖动中实时把 id 挪到 targetId 的位置（只改内存，松手才保存）。</summary>
     private void MoveSourceLive(string id, string targetId, Point pointer)
     {
-        var sources = AppServices.Instance.Settings.Sources;
-        var from = sources.FindIndex(s => s.Id == id);
-        var to = sources.FindIndex(s => s.Id == targetId);
+        var settings = AppServices.Instance.Settings;
+        var normal = PrivacySourceRules.NormalSources(settings.Sources, settings.PrivacySources);
+        var from = normal.FindIndex(s => s.Id == id);
+        var to = normal.FindIndex(s => s.Id == targetId);
         if (from < 0 || to < 0 || from == to)
         {
             return;
         }
 
         var before = CaptureCardPositions();
-        var item = sources[from];
-        sources.RemoveAt(from);
-        sources.Insert(to, item);
+        var item = normal[from];
+        normal.RemoveAt(from);
+        normal.Insert(to, item);
+        // 可见顺序合并非隐私槽位，隐藏源保持原下标；不 Clear、不动隐私记录。
+        var merged = PrivacySourceRules.MergeVisibleOrder(
+            settings.Sources, normal.Select(s => s.Id).ToList(), settings.PrivacySources);
+        for (var i = 0; i < settings.Sources.Count && i < merged.Count; i++)
+        {
+            settings.Sources[i] = merged[i];
+        }
         _dragOrderChanged = true;
         _dragSourceCardVisual = null;
         _dragTransform = null;
@@ -1068,8 +1090,8 @@ public partial class SourcesPage : Page
     private void RefreshSources()
     {
         var services = AppServices.Instance;
-        var sources = services.Settings.Sources;
-        var connections = services.Connections;
+        var sources = services.NormalSources;
+        var connections = services.NormalConnections;
 
         foreach (var pair in _profiles.ToArray())
             if (!sources.Contains(pair.Value.Owner)) _profiles.Remove(pair.Key);
@@ -1088,7 +1110,7 @@ public partial class SourcesPage : Page
         }
         SourceGrid.ItemsSource = items;
 
-        var ok = connections.Count(c => c.Ok);
+        var ok = connections.Count(c => c.Id != null && sources.Any(s => s.Id == c.Id) && c.Ok);
         EmptyState.Visibility = sources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ReconnectButton.IsEnabled = sources.Count > 0;
 
@@ -1207,8 +1229,8 @@ public partial class SourcesPage : Page
     {
         var generation = ++_cardDataGeneration;
         var services = AppServices.Instance;
-        var sources = services.Settings.Sources.ToList();
-        var connections = services.Connections.ToList();
+        var sources = services.NormalSources;
+        var connections = services.NormalConnections;
         var cacheDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "dvplayer");
@@ -1524,6 +1546,9 @@ public partial class SourcesPage : Page
         UserBox.Text = string.Empty;
         PassBox.Value = string.Empty;
         ProxyBox.Text = string.Empty;
+        PrivacySwitch.IsChecked = false;
+        PrivacyPasswordBox.Clear();
+        PrivacyPasswordBox.IsEnabled = false;
         CloudLoginPanel.Reset();
         ResetPlexLogin();
         LoadCollageOptions(null);
@@ -1797,15 +1822,12 @@ public partial class SourcesPage : Page
         LibraryCollageStyleBox.SelectedItem = selected ?? LibraryCollageStyleBox.Items[0];
     }
 
-    private void SaveCollageOptions(AppSettings settings, string sourceId)
+    private LibraryCollageOptions FormCollageOptions() => new()
     {
-        settings.LibraryCollages[sourceId] = new LibraryCollageOptions
-        {
-            Enabled = LibraryCollageSwitch.IsChecked == true,
-            Style = (LibraryCollageStyleBox.SelectedItem as ComboBoxItem)?.Tag as string
-                    ?? LibraryCollageOptions.Slice,
-        };
-    }
+        Enabled = LibraryCollageSwitch.IsChecked == true,
+        Style = (LibraryCollageStyleBox.SelectedItem as ComboBoxItem)?.Tag as string
+                ?? LibraryCollageOptions.Slice,
+    };
 
     /// <summary>截图巡检用：打开「添加服务器」并选中 Plex（只有登录按钮的表单）。</summary>
     public void ShowPlexAddFormForShot() => ShowAddForm("plex");
@@ -1816,7 +1838,7 @@ public partial class SourcesPage : Page
     /// <summary>截图巡检用：打开第一个源的编辑表单。</summary>
     public void EditFirstSourceForShot()
     {
-        var first = AppServices.Instance.Settings.Sources.FirstOrDefault();
+        var first = AppServices.Instance.NormalSources.FirstOrDefault();
         if (first is not null)
         {
             StartEdit(first.Id, scrollIntoView: false);
@@ -1978,6 +2000,12 @@ public partial class SourcesPage : Page
     /// <summary>编辑：把现有源填回表单；密码脱敏回显，不改就保持原样。</summary>
     private void StartEdit(string id, bool scrollIntoView)
     {
+        // 普通编辑入口不打开已隐藏源，收到隐私源 id 直接拒绝。
+        if (AppServices.Instance.IsPrivateSource(id))
+        {
+            return;
+        }
+
         var source = AppServices.Instance.Settings.Sources.FirstOrDefault(s => s.Id == id);
         if (source is null)
         {
@@ -2043,6 +2071,9 @@ public partial class SourcesPage : Page
             CloudLoginPanel.SetSource(source.Kind, source.Credential, source.Account, source.Proxy);
         }
         LoadCollageOptions(id);
+        PrivacySwitch.IsChecked = false;
+        PrivacyPasswordBox.Clear();
+        PrivacyPasswordBox.IsEnabled = false;
 
         MainLineNameBox.Text = source.LineNames?.TryGetValue(source.Base, out var primaryName) == true
             ? primaryName
@@ -2085,6 +2116,11 @@ public partial class SourcesPage : Page
     private async void OnLineClick(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string id } button)
+        {
+            return;
+        }
+
+        if (AppServices.Instance.IsPrivateSource(id))
         {
             return;
         }
@@ -2410,6 +2446,11 @@ public partial class SourcesPage : Page
     /// <summary>手动切换线路：写回设置后重连，下次启动也优先用这条。</summary>
     private async Task SwitchLineAsync(string id, string line)
     {
+        if (AppServices.Instance.IsPrivateSource(id))
+        {
+            return;
+        }
+
         if (!AppServices.Instance.SwitchLine(id, line))
         {
             return;
@@ -2453,6 +2494,8 @@ public partial class SourcesPage : Page
         settings.Sources.RemoveAll(s => s.Id == id);
         settings.LibraryCollages.Remove(id);
         settings.HomeLibraries.Remove(id);
+        settings.PrivacySources.Remove(id);
+        AppServices.Instance.RemoveUnlockedPrivate(id);
         if (_editingId == id)
         {
             // 编辑的就是这条：不收表单的话，之后点保存会用同一个 id 把它写回来。
@@ -2532,23 +2575,26 @@ public partial class SourcesPage : Page
                 proxy,
                 Credential: credential,
                 Account: string.IsNullOrWhiteSpace(account) ? null : account);
-            settings.Sources.RemoveAll(s => s.Id == cloudConfig.Id);
-            settings.Sources.Add(cloudConfig);
-            settings.LastSourceId = cloudConfig.Id;
-            SaveCollageOptions(settings, cloudConfig.Id);
-            settings.Save();
-            SyncAutoRunner.ScheduleLocalChange();
+            if (!TryCommitFormSave(cloudConfig, checkAddressDuplicate: false, out var cloudPlan))
+            {
+                return;
+            }
 
             PassBox.Value = string.Empty;
+            PrivacyPasswordBox.Clear();
             CloseAddPanel();
-            _ = ReconnectAsync(null);
+            if (cloudPlan!.SkipReconnect)
+            {
+                RefreshSources();
+            }
+            else
+            {
+                _ = ReconnectAsync(null);
+            }
             _ = RefreshCardDataAsync();
             (Window.GetWindow(this) as MainWindow)?.RefreshSourceStatus();
             return;
         }
-
-        // 本地文件夹：校验路径，不要账号密码，进度文件放本机配置目录。
-        if (kind == "local")
 
         // 本地文件夹 / STRM 库：校验路径，不要账号密码，进度文件放本机配置目录。
         if (kind is "local" or "strm")
@@ -2569,7 +2615,6 @@ public partial class SourcesPage : Page
                 return;
             }
 
-            var localSettings = AppServices.Instance.Settings;
             var localConfig = new SourceConfig(
                 _editingId ?? "src-" + Guid.NewGuid().ToString("N")[..8],
                 string.IsNullOrWhiteSpace(NameBox.Text)
@@ -2583,13 +2628,19 @@ public partial class SourcesPage : Page
                 Paths: paths.Count > 1 ? paths : null,
                 OnlineScrape: kind == "strm" && OnlineScrapeCheck.IsChecked == true);
 
-            localSettings.Sources.RemoveAll(s => s.Id == localConfig.Id);
-            localSettings.HomeLibraries.Remove(localConfig.Id);
-            localSettings.Sources.Add(localConfig);
-            localSettings.LastSourceId = localConfig.Id;
-            SaveCollageOptions(localSettings, localConfig.Id);
-            localSettings.Save();
-            SyncAutoRunner.ScheduleLocalChange();
+            if (!TryCommitFormSave(localConfig, checkAddressDuplicate: false, out var localPlan))
+            {
+                return;
+            }
+
+            // 隐私保存跳过自动重连与自动打开库页；普通保存维持原行为。
+            if (localPlan!.SkipReconnect || !localPlan.OpenAfterSave)
+            {
+                CloseAddPanel();
+                RefreshSources();
+                (Window.GetWindow(this) as MainWindow)?.RefreshSourceStatus();
+                return;
+            }
 
             AddStatus.Text = "正在扫描…";
             var (localOk, localError) = await ReconnectAsync(null);
@@ -2687,41 +2738,257 @@ public partial class SourcesPage : Page
             LineNames: lineNames.Count > 0 ? lineNames : null,
             OnlineScrape: kind == "strm" && OnlineScrapeCheck.IsChecked == true);
 
-        // 地址可能变了，先卸掉旧的挂载（重连时会按新地址重挂）。
+        if (!TryCommitFormSave(config, checkAddressDuplicate: true, out var serverPlan))
+        {
+            return;
+        }
+
+        // 地址可能变了，落盘成功后再卸掉旧挂载（重连时会按新地址重挂）。
         if (editing is not null)
         {
             NetMount.Release(editing.Id);
         }
 
-        // 同一地址同一账号不重复加，按最新提交的为准（编辑自己不算重复）。
-        // 被顶掉的可能是挂载过的源：不 Release 会留下盘符/会话。
-        var deduped = settings.Sources
-            .Where(s => s.Id != config.Id && s.Base == baseUri && s.Username == user)
-            .ToList();
-        foreach (var old in deduped)
-        {
-            NetMount.Release(old.Id);
-            settings.Sources.Remove(old);
-            settings.LibraryCollages.Remove(old.Id);
-            settings.HomeLibraries.Remove(old.Id);
-        }
-
-        settings.Sources.RemoveAll(s => s.Id == config.Id);
-        settings.Sources.Add(config);
-        settings.LastSourceId = config.Id;
-        SaveCollageOptions(settings, config.Id);
-        settings.Save();
-        SyncAutoRunner.ScheduleLocalChange();
-
         // 连接可能被慢源拖很久（甚至不返回）：设置已经落盘，先把表单收起来，
         // 连接结果由卡片和状态栏显示，别让「保存并连接」一直等下去。
-        // 状态栏只报整轮结果（「已连接 N 个服务器」/「部分源不可用：…」），
-        // 不能把「别的源连上了」说成刚保存的这个源连上了。
         PassBox.Value = string.Empty;
+        PrivacyPasswordBox.Clear();
         CloseAddPanel();
-        _ = ReconnectAsync(null);
+        if (serverPlan!.SkipReconnect)
+        {
+            RefreshSources();
+        }
+        else
+        {
+            _ = ReconnectAsync(null);
+        }
         _ = RefreshCardDataAsync();
         (Window.GetWindow(this) as MainWindow)?.RefreshSourceStatus();
+    }
+
+    private void OnPrivacySwitchChanged(object sender, RoutedEventArgs e)
+    {
+        if (PrivacySwitch is null || PrivacyPasswordBox is null) return;
+        var on = PrivacySwitch.IsChecked == true;
+        PrivacyPasswordBox.IsEnabled = on;
+        if (!on) PrivacyPasswordBox.Clear();
+    }
+
+    /// <summary>
+    /// 把源配置与隐私记录放进同一组候选副本，一次 Settings.Save() 落盘；
+    /// 落盘失败回滚全部内存引用，表单保留原输入与错误提示。
+    /// </summary>
+    private bool TryCommitFormSave(
+        SourceConfig config, bool checkAddressDuplicate,
+        out PrivacySourceRules.FormSavePlan? committedPlan)
+    {
+        committedPlan = null;
+        var services = AppServices.Instance;
+        var settings = services.Settings;
+        var isPrivate = config.Kind != "custom" && PrivacySwitch.IsChecked == true;
+        var password = isPrivate ? PrivacyPasswordBox.Password : null;
+
+        List<string> mountedIds;
+        try
+        {
+            var hubSources = services.Core?.Sources();
+            mountedIds = hubSources is { Ok: true, Data: { } hubData }
+                ? hubData.Select(s => s.Id).ToList()
+                : services.Connections.Where(c => c.Ok).Select(c => c.Id).ToList();
+        }
+        catch (Exception)
+        {
+            mountedIds = services.Connections.Where(c => c.Ok).Select(c => c.Id).ToList();
+        }
+
+        var built = PrivacySourceRules.BuildFormSavePlan(
+            config, settings.Sources, settings.PrivacySources,
+            isPrivate, password, settings.LastSourceId, mountedIds, checkAddressDuplicate);
+        if (built.Blocked)
+        {
+            AddStatus.Text = built.Error ?? "保存失败";
+            return false;
+        }
+
+        var oldSources = settings.Sources;
+        var oldPrivacy = settings.PrivacySources;
+        var oldLast = settings.LastSourceId;
+        var oldCollages = settings.LibraryCollages;
+        var oldHomeLibraries = settings.HomeLibraries;
+
+        var nextCollages = new Dictionary<string, LibraryCollageOptions>(oldCollages, StringComparer.Ordinal);
+        var nextHomeLibraries = new Dictionary<string, List<HomeLibraryEntry>>(oldHomeLibraries, StringComparer.Ordinal);
+        foreach (var removedId in built.DedupedRemovedIds)
+        {
+            nextCollages.Remove(removedId);
+            nextHomeLibraries.Remove(removedId);
+        }
+        nextCollages[config.Id] = FormCollageOptions();
+
+        settings.Sources = built.NextSources;
+        settings.PrivacySources = built.NextPrivacy;
+        settings.LibraryCollages = nextCollages;
+        settings.HomeLibraries = nextHomeLibraries;
+        if (built.WriteLastSourceId) settings.LastSourceId = built.NextLastSourceId;
+
+        var saved = false;
+        string? saveError = null;
+        try
+        {
+            saved = settings.Save();
+            if (!saved) saveError = settings.LastSaveError;
+        }
+        catch (Exception ex)
+        {
+            saveError = ex.Message;
+        }
+
+        if (!saved)
+        {
+            settings.Sources = oldSources;
+            settings.PrivacySources = oldPrivacy;
+            settings.LastSourceId = oldLast;
+            settings.LibraryCollages = oldCollages;
+            settings.HomeLibraries = oldHomeLibraries;
+            AddStatus.Text = "保存失败：" + (saveError ?? "无法写入本机配置");
+            return false;
+        }
+
+        foreach (var oldId in built.DedupedRemovedIds)
+        {
+            NetMount.Release(oldId);
+            services.RemoveUnlockedPrivate(oldId);
+        }
+        if (built.AddToUnlockedPrivateIds) services.NoteMountedPrivateSource(config.Id);
+        if (!isPrivate) services.RemoveUnlockedPrivate(config.Id);
+
+        SyncAutoRunner.ScheduleLocalChange();
+        if (isPrivate)
+        {
+            (Window.GetWindow(this) as MainWindow)?.NotifySourceMarkedHidden(config.Id);
+            services.NotifyPrivacyVisibilityChanged();
+        }
+
+        committedPlan = built;
+        return true;
+    }
+
+    // —— 标题区鼠标长按：按住 500 ms 后松手才打开隐藏服务器列表 ——
+
+    private readonly DispatcherTimer _titleLongPressTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private Point _titlePressOrigin;
+    private bool _titleHolding;
+    private bool _longPressReady;
+    private bool _privacyFlowOpen;
+
+    private void EnsureTitleTimerHooked()
+    {
+        if (!_titleTimerHooked)
+        {
+            _titleTimerHooked = true;
+            _titleLongPressTimer.Tick += (_, _) =>
+            {
+                _titleLongPressTimer.Stop();
+                if (_titleHolding) _longPressReady = true;
+            };
+        }
+    }
+
+    private bool _titleTimerHooked;
+
+    private void OnTitlePreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || _privacyFlowOpen) return;
+        EnsureTitleTimerHooked();
+        _titlePressOrigin = e.GetPosition(PageTitleText);
+        _titleHolding = true;
+        _longPressReady = false;
+        PageTitleText.CaptureMouse();
+        _titleLongPressTimer.Stop();
+        _titleLongPressTimer.Start();
+    }
+
+    private void OnTitlePreviewMouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_titleHolding) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            CancelTitleLongPress();
+            return;
+        }
+
+        var pos = e.GetPosition(PageTitleText);
+        if (Math.Abs(pos.X - _titlePressOrigin.X) > 8 || Math.Abs(pos.Y - _titlePressOrigin.Y) > 8)
+        {
+            CancelTitleLongPress();
+        }
+    }
+
+    private void OnTitlePreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_titleHolding && !_longPressReady) return;
+        var fire = _longPressReady;
+        var holding = _titleHolding;
+        _titleLongPressTimer.Stop();
+        _titleHolding = false;
+        _longPressReady = false;
+        if (PageTitleText.IsMouseCaptured) PageTitleText.ReleaseMouseCapture();
+        if (holding && fire)
+        {
+            // 消费松手事件，弹出的列表不会被这次松手误点首行。
+            e.Handled = true;
+            OpenPrivateServersEntry();
+        }
+    }
+
+    private void OnTitleLostMouseCapture(object sender, MouseEventArgs e)
+    {
+        if (_titleHolding || _longPressReady)
+        {
+            _titleLongPressTimer.Stop();
+            _titleHolding = false;
+            _longPressReady = false;
+        }
+    }
+
+    private void OnTitleUnloaded(object sender, RoutedEventArgs e) => CancelTitleLongPress();
+
+    private void CancelTitleLongPress()
+    {
+        _titleLongPressTimer.Stop();
+        _titleHolding = false;
+        _longPressReady = false;
+        if (PageTitleText is not null && PageTitleText.IsMouseCaptured)
+        {
+            PageTitleText.ReleaseMouseCapture();
+        }
+    }
+
+    private void OpenPrivateServersEntry()
+    {
+        if (_privacyFlowOpen) return;
+        var services = AppServices.Instance;
+        // 没有任何存活隐藏源：完全静默，不弹空列表或提示。
+        if (PrivacySourceRules.LiveHiddenConfigs(services.Settings.Sources, services.Settings.PrivacySources).Count == 0)
+        {
+            return;
+        }
+
+        _privacyFlowOpen = true;
+        try
+        {
+            var targetId = PrivateServersDialog.PickToOpen(Window.GetWindow(this));
+            RefreshSources();
+            (Window.GetWindow(this) as MainWindow)?.RefreshSourceStatus();
+            if (targetId is not null && services.IsPrivateSource(targetId))
+            {
+                (Window.GetWindow(this) as MainWindow)?.OpenPrivateSource(targetId);
+            }
+        }
+        finally
+        {
+            _privacyFlowOpen = false;
+        }
     }
 
     /// <summary>自定义源对话框里的重连回调：没有源时断开并更新界面，否则走常规重连。</summary>
@@ -2819,6 +3086,8 @@ public partial class SourcesPage : Page
 
         var settings = AppServices.Instance.Settings;
         CustomSourceClient.RemoveStoredSource(settings, source.Id);
+        settings.PrivacySources.Remove(source.Id);
+        AppServices.Instance.RemoveUnlockedPrivate(source.Id);
         if (_editingId == source.Id)
         {
             CloseAddPanel();

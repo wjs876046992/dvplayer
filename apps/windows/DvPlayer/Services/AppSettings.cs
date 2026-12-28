@@ -27,6 +27,9 @@ public sealed class AppSettings
 
     public List<SourceConfig> Sources { get; set; } = new();
 
+    /// <summary>设备本地隐私源记录（源 id → 盐哈希记录）。不进 SourceConfig，不随 WebDAV 同步导出。</summary>
+    public Dictionary<string, PrivacySourceRecord> PrivacySources { get; set; } = new();
+
     public string? LastSourceId { get; set; }
 
     /// <summary>上次选择自定义源文件的目录（导入与替换共用）。</summary>
@@ -310,6 +313,7 @@ public sealed class AppSettings
                 settings.SubtitleStyle = settings.SubtitleStyle?.Normalized();
                 settings.Danmaku = settings.Danmaku?.Normalized();
                 settings.LibraryCollages ??= new();
+                settings.PrivacySources ??= new Dictionary<string, PrivacySourceRecord>(StringComparer.Ordinal);
                 // 不要按本机源过滤：同步包里对方源的首页/封面配置要原样保留，
                 // 再次导出时带回去，否则会被核心当成「已删除」并报冲突。
                 settings.LibraryCollages = settings.LibraryCollages
@@ -376,6 +380,9 @@ public sealed class AppSettings
     private AppSettings SealedForStorage()
     {
         var copy = (AppSettings)MemberwiseClone();
+        copy.PrivacySources = PrivacySources is null
+            ? new Dictionary<string, PrivacySourceRecord>(StringComparer.Ordinal)
+            : new Dictionary<string, PrivacySourceRecord>(PrivacySources, StringComparer.Ordinal);
         // 同步散字段：新版写嵌套 subtitleStyle，旧版本仍读这四项，降级时不丢字号位置。
         var subtitleStyle = EffectiveSubtitleStyle;
         copy.SubtitleStyle = subtitleStyle;

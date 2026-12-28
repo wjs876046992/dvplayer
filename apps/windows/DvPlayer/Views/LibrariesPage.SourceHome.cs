@@ -84,8 +84,40 @@ public partial class LibrariesPage
             _overviewTask = LoadOverviewAsync();
     }
 
-    private static IEnumerable<SourceConfig> CloudSources() =>
-        AppServices.Instance.Settings.Sources.Where(s => s.Kind is "p115" or "quark");
+    private IEnumerable<SourceConfig> CloudSources()
+    {
+        var services = AppServices.Instance;
+        if (CurrentScopedCloudSourceId() is { } scopedId)
+            return services.Settings.Sources.Where(s => s.Id == scopedId && s.Kind is "p115" or "quark");
+        return services.NormalSources.Where(s => s.Kind is "p115" or "quark");
+    }
+
+    private string? CurrentScopedCloudSourceId()
+    {
+        var (effectiveId, isPrivateSession) = EffectivePageScope();
+        if (!isPrivateSession || effectiveId is null) return null;
+        return AppServices.Instance.Settings.Sources
+            .FirstOrDefault(s => s.Id == effectiveId && s.Kind is "p115" or "quark")?.Id;
+    }
+
+    private Task<JsonElement> PageCloudCall(object query) =>
+        CurrentScopedCloudSourceId() is { } scopedId ? Call(query, scopedId) : Call(query);
+
+    private (string? SourceId, bool IsPrivateSession) EffectivePageScope()
+    {
+        var window = (Window.GetWindow(this) as MainWindow) ?? (Application.Current?.MainWindow as MainWindow);
+        var settings = AppServices.Instance.Settings;
+        var last = settings.LastSourceId;
+        if (last is not null && AppServices.Instance.IsPrivateSource(last) && last != MainWindow.ScopeAll)
+            last = MainWindow.ScopeAll;
+        return PrivacySourceRules.ResolveLibrariesScope(_scopeOverride, window?.privateScopeId, last);
+    }
+
+    private bool IsLivePrivateSessionSource(string sourceId)
+    {
+        var (effectiveId, isPrivateSession) = EffectivePageScope();
+        return isPrivateSession && string.Equals(effectiveId, sourceId, StringComparison.Ordinal);
+    }
 
     /// <summary>侧栏 / 来源选择器直达某个网盘账号的账号首页。</summary>
     internal void OpenCatalogSourceHome(string? sourceId) => OpenSourceHome(sourceId);
@@ -98,7 +130,7 @@ public partial class LibrariesPage
     {
         try
         {
-            var data = await Call(new { op = "home" });
+            var data = await PageCloudCall(new { op = "home" });
             if (ScopedLibraries(data).Any())
             {
                 SelectMediaTab();
@@ -131,11 +163,17 @@ public partial class LibrariesPage
 
     private IEnumerable<JsonElement> ScopedLibraries(JsonElement data) =>
         data.Rows("libraries").Where(lib =>
-            _catalogScope is null || lib.Rows("roots").Any(n => n.Text("source") == _catalogScope));
+        {
+            var roots = lib.Rows("roots").ToArray();
+            if (_catalogScope is not null) return roots.Any(n => n.Text("source") == _catalogScope);
+            return roots.Any(n => !AppServices.Instance.IsPrivateSource(n.Text("source")));
+        });
 
     private IEnumerable<JsonElement> ScopedShortcuts(JsonElement data) =>
         data.Rows("shortcuts").Where(s =>
-            _catalogScope is null || s.GetProperty("node").Text("source") == _catalogScope);
+            _catalogScope is not null
+                ? s.GetProperty("node").Text("source") == _catalogScope
+                : !AppServices.Instance.IsPrivateSource(s.GetProperty("node").Text("source")));
 
     private string? SourceNameOf(string? id) =>
         id is null ? null : AppServices.Instance.Settings.Sources.FirstOrDefault(s => s.Id == id)?.Name;

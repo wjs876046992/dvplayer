@@ -2418,8 +2418,12 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             return;
         }
 
-        if (quick.Ok && quick.Data is { Count: > 0 } quickRows)
+        var filteredQuick = PrivacySourceRules.FilterVersions(
+            quick.Data ?? new List<ItemSourceDto>(), target,
+            AppServices.Instance.Settings.PrivacySources, LivePrivateSessionId());
+        if (quick.Ok && filteredQuick.Count > 0)
         {
+            var quickRows = filteredQuick;
             ApplyVersionRows(target, quickRows);
             UpdateVersionUi();
             if (IsLeafKind(_detail?.Kind))
@@ -2434,22 +2438,33 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             return;
         }
 
-        if (!full.Ok || full.Data is null || full.Data.Count == 0)
+        if (!full.Ok || full.Data is null)
         {
             return;
         }
 
-        _versionCache[target] = full.Data;
-        ApplyVersionRows(target, full.Data);
+        var filteredFull = PrivacySourceRules.FilterVersions(
+            full.Data, target, AppServices.Instance.Settings.PrivacySources, LivePrivateSessionId());
+        if (filteredFull.Count == 0)
+        {
+            return;
+        }
+
+        _versionCache[target] = filteredFull;
+        ApplyVersionRows(target, filteredFull);
         UpdateVersionUi();
         if (IsLeafKind(_detail?.Kind))
         {
-            _sourceRows = full.Data;
-            RenderSources(full.Data);
+            _sourceRows = filteredFull;
+            RenderSources(filteredFull);
         }
 
         _ = LoadMediaInfoAsync();
     }
+
+    private string? LivePrivateSessionId() =>
+        (Window.GetWindow(this) as MainWindow)?.privateScopeId
+        ?? (Application.Current?.MainWindow as MainWindow)?.privateScopeId;
 
     /// <summary>用户明确选了某一版：记住它，续播点跟着这份资源自己的实际进度走。</summary>
     private void SelectVersion(ItemSourceDto row)
@@ -2595,7 +2610,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         AddChoice("每次询问", "有多个候选时先打开版本菜单再播放。", VersionMode.Ask, VersionPrefs.Mode == VersionMode.Ask);
 
         panel.Children.Add(CloudCatalog.SectionText("优先来源"));
-        var sources = AppServices.Instance.Settings.Sources.Where(s => s.Kind is not ("local" or "strm")).ToList();
+        var sources = AppServices.Instance.NormalSources.Where(s => s.Kind is not ("local" or "strm")).ToList();
         if (sources.Count == 0)
         {
             panel.Children.Add(CloudCatalog.Faint("还没有服务器或网盘账号。", 12));
@@ -3685,13 +3700,19 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         }
 
         var result = await Task.Run(() => core.ItemSources(_itemId)).ConfigureAwait(true);
-        if (!result.Ok || result.Data is null || result.Data.Count == 0)
+        if (!result.Ok || result.Data is null)
         {
             SourcesSection.Visibility = Visibility.Collapsed;
             return;
         }
 
-        var rows = result.Data;
+        var rows = PrivacySourceRules.FilterVersions(
+            result.Data, _itemId, AppServices.Instance.Settings.PrivacySources, LivePrivateSessionId());
+        if (rows.Count == 0)
+        {
+            SourcesSection.Visibility = Visibility.Collapsed;
+            return;
+        }
         _sourceRows = rows;
 
         if (IsLeafKind(_detail?.Kind))
@@ -3944,8 +3965,14 @@ public partial class SeriesPage : Page, ITopBarScrollAware
                 // 读的是同一份数据（飞牛 `/play/info` + `/stream`），比分开取少一轮。
                 var bundle = await Task.Run(() => core.MediaBundle(id)).ConfigureAwait(true);
 
-                info = bundle.Ok ? bundle.Data?.Info : null;
-                var play = bundle.Ok ? bundle.Data?.Play : null;
+                var playCandidate = bundle.Ok ? bundle.Data?.Play : null;
+                var bundleSourceId = PrivacySourceRules.SourceIdOfItem(playCandidate?.ItemId ?? id);
+                var livePrivateId = LivePrivateSessionId();
+                var bundleAllowed = !AppServices.Instance.IsPrivateSource(bundleSourceId) ||
+                    (livePrivateId is not null && bundleSourceId == livePrivateId &&
+                     PrivacySourceRules.SourceIdOfItem(id) == livePrivateId);
+                info = bundleAllowed ? bundle.Data?.Info : null;
+                var play = bundleAllowed ? playCandidate : null;
                 _mediaInfoCache[id] = info;
                 _resumeCache[id] = play?.PositionSeconds ?? 0;
                 _durationCache[id] = play?.DurationSeconds ?? 0;

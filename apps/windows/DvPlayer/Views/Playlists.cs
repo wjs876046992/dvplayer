@@ -451,6 +451,7 @@ internal static class Playlists
 
         var series = (result.Data?.Items ?? new List<MediaItemDto>())
             .Where(item => item.Kind is "series" or "Series" or "tv" or "TV")
+            .Where(item => !AppServices.Instance.IsPrivateSource(item.SourceId))
             .ToList();
 
         // 搜索是跨源的：先只在本源里找。以前不看的 SourceId，

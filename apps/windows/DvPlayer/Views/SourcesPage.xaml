@@ -154,7 +154,13 @@
 
     <!-- 统一工具条：标题 + 刷新 + 添加 -->
     <Grid Height="52" Margin="0,0,0,14">
-      <TextBlock Text="服务器" Style="{StaticResource PageTitle}" VerticalAlignment="Center" />
+      <TextBlock x:Name="PageTitleText" Text="服务器" Style="{StaticResource PageTitle}"
+                 VerticalAlignment="Center"
+                 PreviewMouseLeftButtonDown="OnTitlePreviewMouseLeftButtonDown"
+                 PreviewMouseLeftButtonUp="OnTitlePreviewMouseLeftButtonUp"
+                 PreviewMouseMove="OnTitlePreviewMouseMove"
+                 LostMouseCapture="OnTitleLostMouseCapture"
+                 Unloaded="OnTitleUnloaded" />
 
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
         <Button x:Name="ReconnectButton" Style="{StaticResource ToolButton}"
@@ -594,6 +600,32 @@
               <ComboBoxItem Content="等距画廊" Tag="isometricGrid" />
             </ComboBox>
           </Grid>
+        </StackPanel>
+
+        <!-- 隐私服务器：通用选项，三种标准源保存分支共用；自定义脚本源不开放。 -->
+        <StackPanel x:Name="PrivacyOptionsPanel" Margin="0,16,0,0">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+              <TextBlock Text="隐私服务器" FontSize="14"
+                         Foreground="{DynamicResource TextBrush}" />
+              <TextBlock Text="从普通列表、搜索和聚合首页隐藏，长按「服务器」标题进入"
+                         FontSize="12.5" Foreground="{DynamicResource FaintBrush}"
+                         Margin="0,4,0,0" TextWrapping="Wrap" />
+            </StackPanel>
+            <ToggleButton x:Name="PrivacySwitch" Grid.Column="1"
+                          Style="{StaticResource Switch}" VerticalAlignment="Center"
+                          Checked="OnPrivacySwitchChanged" Unchecked="OnPrivacySwitchChanged" />
+          </Grid>
+          <TextBlock Text="隐私密码（可选）" Style="{StaticResource FieldLabel}" Margin="0,10,0,0" />
+          <PasswordBox x:Name="PrivacyPasswordBox" Style="{StaticResource InputPassword}"
+                       MaxLength="256" IsEnabled="False" />
+          <TextBlock Text="留空则进入时无需密码；密码只加密哈希后保存在这台设备，不上云同步。"
+                     FontSize="12.5" Foreground="{DynamicResource FaintBrush}"
+                     Margin="0,4,0,0" TextWrapping="Wrap" />
         </StackPanel>
 
         <StackPanel Orientation="Horizontal" Margin="0,20,0,0">

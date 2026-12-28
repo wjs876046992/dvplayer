@@ -44,7 +44,7 @@ internal static class ScopeCatalog
 
             foreach (var library in result.Data)
             {
-                if (library.Category == "cloud")
+                if (library.Category == "cloud" || AppServices.Instance.IsPrivateSource(library.SourceId))
                 {
                     continue;
                 }
@@ -68,7 +68,7 @@ internal static class ScopeCatalog
         var libraries = new List<ScopeLibrary>();
         var shortcuts = new List<ScopeShortcut>();
         var settings = AppServices.Instance.Settings;
-        if (!settings.Sources.Any(source => source.Kind is "p115" or "quark"))
+        if (!AppServices.Instance.NormalSources.Any(source => source.Kind is "p115" or "quark"))
         {
             return (libraries, shortcuts);
         }
@@ -91,6 +91,10 @@ internal static class ScopeCatalog
             foreach (var root in Rows(library, "roots"))
             {
                 var owner = root.Text("source");
+                if (AppServices.Instance.IsPrivateSource(owner))
+                {
+                    continue;
+                }
                 if (sourceId is not null && owner != sourceId)
                 {
                     continue;
@@ -115,7 +119,7 @@ internal static class ScopeCatalog
             }
 
             var owner = node.Text("source");
-            if (sourceId is not null && owner != sourceId)
+            if (AppServices.Instance.IsPrivateSource(owner) || (sourceId is not null && owner != sourceId))
             {
                 continue;
             }

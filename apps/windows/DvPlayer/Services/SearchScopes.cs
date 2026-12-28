@@ -105,7 +105,8 @@ public static class SearchScopes
     public static SearchScopePlan Resolve(AppSettings settings)
     {
         var scope = settings.SearchScope ??= new SearchScopeSelection();
-        var configured = settings.Sources.Select(source => source.Id).ToHashSet(StringComparer.Ordinal);
+        var normalSources = PrivacySourceRules.NormalSources(settings.Sources, settings.PrivacySources);
+        var configured = normalSources.Select(source => source.Id).ToHashSet(StringComparer.Ordinal);
 
         switch (scope.Kind)
         {
@@ -156,17 +157,19 @@ public static class SearchScopes
     /// <summary>关闭跨源时退到哪个源：上次选的 → 第一个配置过的。</summary>
     public static string? FallbackSource(AppSettings settings, HashSet<string>? configured = null)
     {
-        configured ??= settings.Sources.Select(source => source.Id).ToHashSet(StringComparer.Ordinal);
+        var normal = PrivacySourceRules.NormalSources(settings.Sources, settings.PrivacySources);
+        configured ??= normal.Select(source => source.Id).ToHashSet(StringComparer.Ordinal);
         if (settings.LastSourceId is { Length: > 0 } last && configured.Contains(last))
         {
             return last;
         }
 
-        return settings.Sources.FirstOrDefault()?.Id;
+        return normal.FirstOrDefault()?.Id;
     }
 
     public static string SourceName(AppSettings settings, string? id) =>
-        settings.Sources.FirstOrDefault(source => source.Id == id)?.Name is { Length: > 0 } name
+        PrivacySourceRules.NormalSources(settings.Sources, settings.PrivacySources)
+            .FirstOrDefault(source => source.Id == id)?.Name is { Length: > 0 } name
             ? name
             : "媒体源";
 

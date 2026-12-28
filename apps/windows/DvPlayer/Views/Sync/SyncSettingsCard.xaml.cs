@@ -617,7 +617,7 @@ public partial class SyncSettingsCard : UserControl
             }
             if (!next.SequenceEqual(settings.Sources))
             {
-                settings.Sources = next;
+                ApplySourceListReplacement(settings, next);
                 sourcesChanged = true;
             }
         }
@@ -702,7 +702,7 @@ public partial class SyncSettingsCard : UserControl
                 }
                 if (!next.SequenceEqual(settings.Sources))
                 {
-                    settings.Sources = next;
+                    ApplySourceListReplacement(settings, next);
                     sourcesChanged = true;
                 }
             }
@@ -754,7 +754,7 @@ public partial class SyncSettingsCard : UserControl
             }
             if (!nextSources.SequenceEqual(settings.Sources))
             {
-                settings.Sources = nextSources;
+                ApplySourceListReplacement(settings, nextSources);
                 sourcesChanged = true;
             }
         }
@@ -791,7 +791,7 @@ public partial class SyncSettingsCard : UserControl
             }
             if (!next.SequenceEqual(settings.Sources))
             {
-                settings.Sources = next;
+                ApplySourceListReplacement(settings, next);
                 sourcesChanged = true;
             }
         }
@@ -932,6 +932,35 @@ public partial class SyncSettingsCard : UserControl
             }
         }
         return new ApplyResult(tmdbChanged, sourcesChanged);
+    }
+
+    /// <summary>同步应用后的源列表整体替换：只按 oldIds - nextIds 清理对应隐私记录，随调用方一次落盘。</summary>
+    private static void ApplySourceListReplacement(AppSettings settings, List<SourceConfig> next)
+    {
+        var oldIds = settings.Sources.Select(source => source.Id).ToList();
+        var removedIds = PrivacySourceRules.RemovedSourceIds(oldIds, next.Select(source => source.Id));
+        settings.Sources = next;
+        if (removedIds.Count == 0) return;
+
+        settings.PrivacySources = PrivacySourceRules.RemovePrivacyKeys(
+            settings.PrivacySources ?? new Dictionary<string, PrivacySourceRecord>(), removedIds);
+        foreach (var id in removedIds) AppServices.Instance.RemoveUnlockedPrivate(id);
+        if (settings.LastSourceId is { } last && removedIds.Contains(last, StringComparer.Ordinal))
+        {
+            settings.LastSourceId = MainWindow.ScopeAll;
+        }
+
+        var snapshot = removedIds.ToArray();
+        var dispatcher = Application.Current?.Dispatcher;
+        void NotifyWindow()
+        {
+            (Application.Current?.MainWindow as MainWindow)?.HandleSourcesRemovedBySync(snapshot);
+        }
+        if (dispatcher is not null)
+        {
+            if (dispatcher.CheckAccess()) NotifyWindow();
+            else dispatcher.BeginInvoke(NotifyWindow);
+        }
     }
 
     private static IEnumerable<SourceConfig> DecodeSources(

@@ -97,7 +97,11 @@ public static class VersionPrefs
 
     public static string? PreferredSourceId
     {
-        get => Load().PreferredSourceId;
+        get
+        {
+            var id = Load().PreferredSourceId;
+            return id is not null && AppServices.Instance.IsPrivateSource(id) ? null : id;
+        }
         set
         {
             Load().PreferredSourceId = string.IsNullOrWhiteSpace(value) ? null : value.Trim();

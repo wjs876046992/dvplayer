@@ -87,13 +87,17 @@ internal static class CloudCatalog
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    internal static Task<JsonElement> Call(object query)
+    internal static Task<JsonElement> Call(object query, string? scopedSourceId = null)
     {
         var settings = AppServices.Instance.Settings;
+        // 默认只传非隐私云源；显式 scopedSourceId 时只放行这一个云源（供存活隐私云会话子树使用）。
+        var sourcePool = scopedSourceId is not null
+            ? settings.Sources.Where(s => s.Kind is "p115" or "quark" && s.Id == scopedSourceId).Take(1)
+            : AppServices.Instance.NormalSources.Where(s => s.Kind is "p115" or "quark");
         var payload = new
         {
             query, dir = Path.GetDirectoryName(AppSettings.FilePath),
-            sources = settings.Sources.Where(s => s.Kind is "p115" or "quark")
+            sources = sourcePool
                 .Select(s => new { s.Id, s.Kind, s.Name, s.Base, s.Proxy, s.Credential }).ToArray(),
             tmdbKey = settings.TmdbApiKey, proxy = settings.TmdbProxy, prefs = settings.ScrapePreferences
         };
@@ -509,6 +513,11 @@ public partial class LibrariesPage
 
     internal void OpenSourceHome(string? id)
     {
+        if (id is not null && id != MainWindow.ScopeAll && AppServices.Instance.IsPrivateSource(id) &&
+            !IsLivePrivateSessionSource(id))
+        {
+            id = MainWindow.ScopeAll;
+        }
         _initialScopeOpened = true;
         var source = AppServices.Instance.Settings.Sources.FirstOrDefault(s => s.Id == id);
         var cloud = source?.Kind is "p115" or "quark";
@@ -542,20 +551,24 @@ public partial class LibrariesPage
     private long? _catalogLibraryId;
     private string? _catalogLibraryTitle;
 
-    private void OpenCloudBrowser(JsonElement root) => ShowCatalog(new CloudExplorer(root, CloseCatalog, id => OpenCatalogLibrary(id)));
+    private void OpenCloudBrowser(JsonElement root) => ShowCatalog(new CloudExplorer(
+        root, CloseCatalog, id => OpenCatalogLibrary(id),
+        CurrentScopedCloudSourceId() is not null ? PageCloudCall : null));
     private void OpenCatalogLibrary(long id, string? title = null)
     {
         _catalogLibraryTitle = title ?? _catalogLibraryTitle;
         ShowCatalog(new CatalogBrowseView(
             id, CloseCatalog, libraryId => OpenCatalogManager(libraryId),
-            itemId => NavigationService?.Navigate(new SeriesPage(itemId)), title));
+            itemId => NavigationService?.Navigate(new SeriesPage(itemId)), title,
+            CurrentScopedCloudSourceId() is not null ? PageCloudCall : null));
     }
     private void OpenCatalogManager(long id, string? title = null)
     {
         _catalogLibraryId = id;
         _catalogLibraryTitle = title ?? _catalogLibraryTitle;
         ShowCatalog(new CloudLibraryView(
-            id, () => OpenCatalogLibrary(id, _catalogLibraryTitle), OpenCloudBrowser));
+            id, () => OpenCatalogLibrary(id, _catalogLibraryTitle), OpenCloudBrowser,
+            CurrentScopedCloudSourceId() is not null ? PageCloudCall : null));
     }
 
     internal CloudExplorer? CurrentCloudExplorer => CatalogHost.Content as CloudExplorer;
@@ -635,20 +648,21 @@ public partial class LibrariesPage
         int generation = ++_catalogGeneration;
         CatalogHome.Children.Clear();
         CatalogWall.Children.Clear();
-        var last = AppServices.Instance.Settings.LastSourceId;
+        var (effectiveId, isPrivateSession) = EffectivePageScope();
+        var last = effectiveId;
         if (_catalogScope is null && last != "all" && last != MainWindow.ScopeAll)
         {
             ClearCloudLibraryCards();
             return;
         }
-        if (!AppServices.Instance.Settings.Sources.Any(s => s.Kind is "p115" or "quark"))
+        if (!CloudSources().Any(s => s.Kind is "p115" or "quark"))
         {
             ClearCloudLibraryCards();
             return;
         }
         try
         {
-            var data = await Call(new { op = "home" });
+            var data = await PageCloudCall(new { op = "home" });
             if (generation != _catalogGeneration) return;
             RenderCatalogHome(data, ScopedLibraries(data).ToArray());
         }
@@ -679,8 +693,8 @@ public partial class LibrariesPage
                 var actions = new WrapPanel();
                 void Add(string label, string action) => actions.Children.Add(ActionButton(label, async () =>
                 {
-                    await Call(new { op = "shortcut", id = s.Id(), action, name = name.Text });
-                    Render((await Call(new { op = "home" })).Rows("shortcuts").ToArray());
+                    await PageCloudCall(new { op = "shortcut", id = s.Id(), action, name = name.Text });
+                    Render((await PageCloudCall(new { op = "home" })).Rows("shortcuts").ToArray());
                 }));
                 Add("改名", "rename"); Add("上移", "up"); Add("下移", "down");
                 if (s.GetProperty("hidden").GetBoolean()) Add("显示", "show"); else Add("隐藏", "hide");
@@ -693,8 +707,8 @@ public partial class LibrariesPage
                         {
                             try
                             {
-                                await Call(new { op = "shortcut", id = shortcut.Id(), action = "rebind", node = chosen });
-                                var home = await Call(new { op = "home" });
+                                await PageCloudCall(new { op = "shortcut", id = shortcut.Id(), action = "rebind", node = chosen });
+                                var home = await PageCloudCall(new { op = "home" });
                                 await Dispatcher.InvokeAsync(() => Render(home.Rows("shortcuts").ToArray()));
                             }
                             catch (Exception ex)
@@ -702,7 +716,7 @@ public partial class LibrariesPage
                                 await Dispatcher.InvokeAsync(() => ShowError(dialog, ex));
                             }
                         });
-                    }, shortcut.GetProperty("node").Text("source"));
+                    }, shortcut.GetProperty("node").Text("source"), PageCloudCall);
                     return Task.CompletedTask;
                 });
                 rebind.Padding = new Thickness(11, 5, 11, 5);

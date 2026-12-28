@@ -3819,6 +3819,7 @@ public partial class MainWindow : FluentWindow
             }
 
             if (!string.IsNullOrEmpty(last) &&
+                !AppServices.Instance.IsPrivateSource(last) &&
                 settings.Sources.Any(source => source.Id == last))
             {
                 OpenSource(last);
@@ -3953,7 +3954,8 @@ public partial class MainWindow : FluentWindow
         var services = AppServices.Instance;
         var settings = services.Settings;
 
-        var items = settings.Sources
+        var inPrivateSession = privateScopeId is not null;
+        var items = services.NormalSources
             .Select(source =>
             {
                 var connection = services.Connections.FirstOrDefault(c => c.Id == source.Id);
@@ -3969,10 +3971,10 @@ public partial class MainWindow : FluentWindow
             })
             .ToList();
 
-        var selected = selectId ?? settings.LastSourceId;
-        if (selected != ScopeAll && items.All(i => i.Id != selected))
+        var selected = inPrivateSession ? null : selectId ?? settings.LastSourceId;
+        if (!inPrivateSession && selected != ScopeAll && items.All(i => i.Id != selected))
         {
-            // 记的源被删了或从没选过：退到第一个连上的。
+            // 记的源被删了、是隐私源或从没选过：退到第一个非隐私可见源（不把隐私源写进持久指针）。
             selected = (items.FirstOrDefault(i => i.Ok) ?? items.FirstOrDefault())?.Id;
             if (selected is not null)
             {
@@ -3983,9 +3985,8 @@ public partial class MainWindow : FluentWindow
 
         _syncingSources = true;
         SourceNav.ItemsSource = items;
-        // 停在源首页时点亮这个源；在服务器 / 记录 / 搜索页时这里不会有选中态
-        // （清掉选中由 OnNavSelectionChanged / OpenSource 负责）。
-        var onSourceHome = selectId is not null || ContentFrame?.Content is LibrariesPage;
+        // 隐私会话中侧栏不高亮任何源、也不把隐藏 id 设为选中项。
+        var onSourceHome = !inPrivateSession && (selectId is not null || ContentFrame?.Content is LibrariesPage);
         SourceNav.SelectedItem = onSourceHome
             ? items.FirstOrDefault(i => i.Id == selected)
             : null;
@@ -4102,7 +4103,7 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        var sources = AppServices.Instance.Settings.Sources;
+        var sources = AppServices.Instance.NormalSources;
         if (items.Count != sources.Count ||
             items.Where((item, i) => item.Id != sources[i].Id).Any())
         {
@@ -4110,7 +4111,7 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        var connections = AppServices.Instance.Connections;
+        var connections = AppServices.Instance.NormalConnections;
         foreach (var item in items)
         {
             var connection = connections.FirstOrDefault(c => c.Id == item.Id);
@@ -4464,18 +4465,31 @@ public partial class MainWindow : FluentWindow
     /// 只改内存，由松手 / 丢捕获时统一落盘，避免拖动一次写十几次盘。</summary>
     private void MoveSourceOrder(string dragId, string targetId, bool save = false)
     {
-        var sources = AppServices.Instance.Settings.Sources;
-        var from = sources.FindIndex(s => s.Id == dragId);
-        var to = sources.FindIndex(s => s.Id == targetId);
+        if (AppServices.Instance.IsPrivateSource(dragId) || AppServices.Instance.IsPrivateSource(targetId))
+        {
+            return;
+        }
+
+        var settings = AppServices.Instance.Settings;
+        var sources = settings.Sources;
+        var normal = PrivacySourceRules.NormalSources(settings.Sources, settings.PrivacySources);
+        var from = normal.FindIndex(s => s.Id == dragId);
+        var to = normal.FindIndex(s => s.Id == targetId);
         if (from < 0 || to < 0 || from == to)
         {
             return;
         }
 
         var before = CaptureNavPositions();
-        var item = sources[from];
-        sources.RemoveAt(from);
-        sources.Insert(to, item);
+        var item = normal[from];
+        normal.RemoveAt(from);
+        normal.Insert(to, item);
+        // 可见顺序合并非隐私槽位，隐私源保持原下标不动。
+        var merged = PrivacySourceRules.MergeVisibleOrder(sources, normal.Select(s => s.Id).ToList(), settings.PrivacySources);
+        for (var i = 0; i < sources.Count && i < merged.Count; i++)
+        {
+            sources[i] = merged[i];
+        }
         Trace.Write("nav order " + string.Join(" | ", sources.Select(x => x.Name)));
 
         if (save)
@@ -4517,7 +4531,7 @@ public partial class MainWindow : FluentWindow
         {
             return;
         }
-        var sources = AppServices.Instance.Settings.Sources;
+        var sources = AppServices.Instance.NormalSources;
         var index = sources.FindIndex(s => s.Id == id);
         var target = index + delta;
         if (index < 0 || target < 0 || target >= sources.Count)
@@ -4533,7 +4547,7 @@ public partial class MainWindow : FluentWindow
         {
             return;
         }
-        var sources = AppServices.Instance.Settings.Sources;
+        var sources = AppServices.Instance.NormalSources;
         if (sources.Count < 2 || sources.All(s => s.Id != id))
         {
             return;
@@ -4545,18 +4559,146 @@ public partial class MainWindow : FluentWindow
         }
     }
 
+    // —— 内存态隐私会话与返回栈裁剪（不写 LastSourceId） ——
+
+    /// <summary>当前存活的隐私会话源 id；null 表示无隐私会话。仅内存持有，绝不落盘。</summary>
+    internal string? privateScopeId;
+    private LibrariesPage? _privateRootPage;
+    private int _privateJournalBaseCount;
+    private string? _lastSourceOpenId;
+    private int _lastSourceOpenBaseline;
+
+    private int CurrentBackStackCount() =>
+        ContentFrame?.BackStack?.Cast<object?>().Count() ?? 0;
+
+    private void TrimJournalToBaselineNow(int baseline)
+    {
+        while (PrivacySourceRules.BackStackEntriesToRemove(CurrentBackStackCount(), baseline) > 0 &&
+               ContentFrame.CanGoBack)
+        {
+            ContentFrame.RemoveBackEntry();
+        }
+    }
+
+    /// <summary>下一次导航落地后把本次会话压入的返回栈项裁净（仿 OpenLiveSource 的一次性回调）。</summary>
+    private void ScheduleJournalTrim(int baseline)
+    {
+        void TrimOnNavigated(object sender, NavigationEventArgs args)
+        {
+            ContentFrame.Navigated -= TrimOnNavigated;
+            TrimJournalToBaselineNow(baseline);
+        }
+        ContentFrame.Navigated += TrimOnNavigated;
+    }
+
+    private bool ExitPrivateSessionIfActive(bool scheduleTrim = true)
+    {
+        if (privateScopeId is null) return false;
+        var baseline = _privateJournalBaseCount;
+        privateScopeId = null;
+        _privateRootPage = null;
+        if (scheduleTrim && PrivacySourceRules.OnNormalNavigation().TrimJournal) ScheduleJournalTrim(baseline);
+        return true;
+    }
+
+    /// <summary>密码验证通过（或免密）并增量挂载成功后进入该隐藏服务器自己的库页；不写 LastSourceId。</summary>
+    internal void OpenPrivateSource(string sourceId)
+    {
+        var services = AppServices.Instance;
+        if (!services.IsPrivateSource(sourceId) || services.Settings.Sources.All(s => s.Id != sourceId))
+        {
+            return;
+        }
+
+        _privateJournalBaseCount = CurrentBackStackCount();
+        privateScopeId = sourceId;
+        var page = new LibrariesPage(sourceId);
+        page.RecordsRequested += () => NavigateTo("records");
+        _privateRootPage = page;
+
+        ContentFrame.Navigate(page);
+        SelectHomeNav();
+        RefreshSourceNav(null);
+        UpdateSourcePill();
+    }
+
+    /// <summary>可见源在表单里被设为隐藏：清掉指向该 id 的驻留日志项并刷新侧栏与列表。</summary>
+    internal void NotifySourceMarkedHidden(string sourceId)
+    {
+        var settings = AppServices.Instance.Settings;
+        if (settings.LastSourceId == sourceId)
+        {
+            settings.LastSourceId = ScopeAll;
+            settings.Save();
+        }
+
+        if (string.Equals(privateScopeId, sourceId, StringComparison.Ordinal))
+        {
+            var baseline = _privateJournalBaseCount;
+            privateScopeId = null;
+            _privateRootPage = null;
+            ScheduleJournalTrim(baseline);
+            Navigate("sources");
+            RefreshSourceStatus();
+            return;
+        }
+
+        if (_lastSourceOpenId == sourceId)
+        {
+            TrimJournalToBaselineNow(_lastSourceOpenBaseline);
+            _lastSourceOpenId = null;
+        }
+
+        RefreshSourceStatus();
+        (ContentFrame?.Content as SourcesPage)?.ReloadOrder();
+    }
+
+    /// <summary>WebDAV 同步替换源列表后删除了一批源 id：被删的隐私会话目标立即关闭。</summary>
+    internal void HandleSourcesRemovedBySync(IReadOnlyList<string> removedIds)
+    {
+        void Apply()
+        {
+            var removed = new HashSet<string>(removedIds, StringComparer.Ordinal);
+            if (privateScopeId is { } active && removed.Contains(active))
+            {
+                var baseline = _privateJournalBaseCount;
+                privateScopeId = null;
+                _privateRootPage = null;
+                ScheduleJournalTrim(baseline);
+                Navigate("sources");
+            }
+            else if (AppServices.Instance.Settings.LastSourceId is { } last && removed.Contains(last))
+            {
+                AppServices.Instance.Settings.LastSourceId = ScopeAll;
+            }
+            RefreshSourceStatus();
+            (ContentFrame?.Content as SourcesPage)?.ReloadOrder();
+        }
+
+        if (Dispatcher.CheckAccess()) Apply();
+        else Dispatcher.BeginInvoke(Apply);
+    }
+
     /// <summary>给设置页用：加完本地源直接跳到它的首页。</summary>
     public void OpenSourceById(string id) => OpenSource(id);
 
     private void OpenSource(string id)
     {
         var settings = AppServices.Instance.Settings;
+        var targetPrivate = id != ScopeAll && AppServices.Instance.IsPrivateSource(id);
+        if (PrivacySourceRules.OnNormalOpenSource(targetPrivate).Reject)
+        {
+            // 普通入口遇隐私 id 拒绝进入；持久指针单独指向隐私 id 也不会因此展示隐私库。
+            return;
+        }
+
+        var exitedPrivate = ExitPrivateSessionIfActive();
 
         // 「全部源」：LastSourceId 写 "all"，首页认它就不做单源过滤，
         // 库/海报/Hero 直接聚合所有已连接的源（核心本来就是跨源的）。
         if (id == ScopeAll)
         {
-            if (settings.LastSourceId == ScopeAll && ContentFrame.Content is LibrariesPage allPage)
+            if (!exitedPrivate && settings.LastSourceId == ScopeAll && ContentFrame.Content is LibrariesPage allPage)
             {
                 allPage.OpenSourceHome(ScopeAll);
                 SelectHomeNav();
@@ -4564,6 +4706,7 @@ public partial class MainWindow : FluentWindow
                 return;
             }
 
+            _lastSourceOpenId = null;
             settings.LastSourceId = ScopeAll;
             settings.Save();
             Trace.Write("open source id=all");
@@ -4576,7 +4719,7 @@ public partial class MainWindow : FluentWindow
         }
 
         // 已经在看这个源了：也许停在「收藏」或库内网格，回到媒体首页就行。
-        if (settings.LastSourceId == id && ContentFrame.Content is LibrariesPage page)
+        if (!exitedPrivate && settings.LastSourceId == id && ContentFrame.Content is LibrariesPage page)
         {
             page.OpenSourceHome(id);
             // 点了已经打开的源：选中态也要补上，别只在鼠标悬停时好看。
@@ -4585,6 +4728,8 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
+        _lastSourceOpenId = id;
+        _lastSourceOpenBaseline = CurrentBackStackCount();
         settings.LastSourceId = id;
         settings.Save();
         Trace.Write("open source id=" + id);
@@ -4738,8 +4883,9 @@ public partial class MainWindow : FluentWindow
 
     private void Navigate(string tag)
     {
+        var exitedPrivate = ExitPrivateSessionIfActive();
         // 已经在源首页了就别重建：重建会让首页把库列表、每个库、海报全再拉一遍。
-        if (tag == "libraries" && ContentFrame.Content is LibrariesPage)
+        if (tag == "libraries" && !exitedPrivate && ContentFrame.Content is LibrariesPage)
         {
             return;
         }
@@ -5292,6 +5438,34 @@ public partial class MainWindow : FluentWindow
             ClearSourceSelection();
         }
 
+        // 内存隐私会话：只有停留在本次会话的库根或从它打开的详情/人物子页时保留；
+        // 库根返回落到普通页、或切到其它普通页时结束会话并把会话压入的日志项裁净。
+        if (privateScopeId is not null &&
+            !AppServices.Instance.IsPrivateSource(privateScopeId))
+        {
+            privateScopeId = null;
+            _privateRootPage = null;
+        }
+        if (privateScopeId is not null)
+        {
+            if (ReferenceEquals(e.Content, _privateRootPage))
+            {
+                UpdateSourcePill();
+            }
+            else if (e.Content is SeriesPage or PersonPage or DailyDetailPage)
+            {
+                // 库内详情 / 人物导航默认不清除会话。
+                if (PrivacySourceRules.OnDetailNavigation().ClearSession) ExitPrivateSessionIfActive();
+            }
+            else
+            {
+                var baseline = _privateJournalBaseCount;
+                ExitPrivateSessionIfActive(scheduleTrim: false);
+                TrimJournalToBaselineNow(baseline);
+                RefreshSourceNav();
+            }
+        }
+
         // 搜索页的查询词只有一个来源：顶栏搜索框。切回搜索页时把落盘的词
         // 填回框里（页面 OnLoaded 自己会搜一次，这里别再触发一轮）。
         if (e.Content is SearchPage)
@@ -5623,7 +5797,8 @@ public partial class MainWindow : FluentWindow
             return;
         }
 
-        var source = AppServices.Instance.Settings.Sources.FirstOrDefault(s => s.Id == id);
+        if (AppServices.Instance.IsPrivateSource(id)) return;
+        var source = AppServices.Instance.NormalSources.FirstOrDefault(s => s.Id == id);
         if (source is { Kind: "p115" or "quark" })
         {
             await ShowSourceDrillAsync(source);
@@ -5743,6 +5918,8 @@ public partial class MainWindow : FluentWindow
 
     private void OpenCloudDestination(string sourceId, long? libraryId, JsonElement? node, string? libraryTitle = null)
     {
+        if (AppServices.Instance.IsPrivateSource(sourceId)) return;
+        ExitPrivateSessionIfActive();
         var settings = AppServices.Instance.Settings;
         settings.LastSourceId = sourceId;
         settings.Save();
@@ -5771,11 +5948,19 @@ public partial class MainWindow : FluentWindow
         }
 
         var services = AppServices.Instance;
-        var source = services.Settings.Sources.FirstOrDefault(s => s.Id == services.Settings.LastSourceId);
+        if (privateScopeId is not null)
+        {
+            // 隐私会话中胶囊只显示通用文案，不暴露隐藏服务器名，也不写 LastSourceId。
+            SourcePillText.Text = "隐私媒体库";
+            SourcePillDot.Fill = FindBrush("SuccessBrush");
+            return;
+        }
+
+        var source = services.NormalSources.FirstOrDefault(s => s.Id == services.Settings.LastSourceId);
         if (services.Settings.LastSourceId == ScopeAll)
         {
             SourcePillText.Text = "全部源";
-            SourcePillDot.Fill = services.Connections.Any(c => c.Ok)
+            SourcePillDot.Fill = services.NormalConnections.Any(c => c.Ok)
                 ? FindBrush("SuccessBrush")
                 : FindBrush("FaintBrush");
             return;
@@ -5783,7 +5968,7 @@ public partial class MainWindow : FluentWindow
 
         if (source is null)
         {
-            SourcePillText.Text = services.Settings.Sources.Count > 0 ? "媒体源" : "未添加源";
+            SourcePillText.Text = services.NormalSources.Count > 0 ? "媒体源" : "未添加源";
             SourcePillDot.Fill = FindBrush("FaintBrush");
             return;
         }

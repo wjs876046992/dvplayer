@@ -168,7 +168,7 @@ public partial class SearchPage : Page
             ScopeBar.Children.Add(all);
         }
 
-        foreach (var source in settings.Sources)
+        foreach (var source in AppServices.Instance.NormalSources)
         {
             var active = scope.Kind switch
             {
@@ -439,7 +439,7 @@ public partial class SearchPage : Page
 
         panel.Children.Add(CloudCatalog.Muted("包含的库（勾「整个源」表示该源的全部库）"));
         var rows = new List<(CheckBox Box, SearchScopeMember Member)>();
-        foreach (var source in settings.Sources)
+        foreach (var source in AppServices.Instance.NormalSources)
         {
             var whole = new SearchScopeMember { SourceId = source.Id, Title = "整个源" };
             rows.Add((MemberCheck(source.Name + " · 整个源", whole, aggregate, 0), whole));
@@ -804,8 +804,7 @@ public partial class SearchPage : Page
             var cursor = append ? _nextCursor : null;
             var limit = Math.Max(1, settings.PageSize);
             var offset = append && cursor == null ? _offset : 0;
-            var result = await Task.Run(() =>
-                core.Discover(query, plan.Sources, plan.Libraries, offset, limit, cursor: cursor)).ConfigureAwait(true);
+            var result = await RunNormalDiscoverAsync(core, query, plan, offset, limit, cursor).ConfigureAwait(true);
             if (version != _version)
             {
                 return;
@@ -878,6 +877,52 @@ public partial class SearchPage : Page
         }
     }
 
+    /// <summary>普通搜索只查非隐私源：sources 只放非隐私且已挂载进主 hub 的源 id，塌缩为空时本地返回空页不调用 discover。</summary>
+    private static Task<ApiResult<DiscoveryDto>> RunNormalDiscoverAsync(
+        MediaCore core, string query, SearchScopePlan scopePlan, int offset, int limit, string? cursor)
+    {
+        return Task.Run(() =>
+        {
+            var settings = AppServices.Instance.Settings;
+            var mounted = new List<string>();
+            try
+            {
+                var hubSources = core.Sources();
+                if (hubSources.Ok && hubSources.Data is not null)
+                    mounted.AddRange(hubSources.Data.Select(s => s.Id));
+            }
+            catch (Exception ex)
+            {
+                Trace.Write("search hub sources failed: " + ex.Message);
+            }
+            if (mounted.Count == 0)
+                mounted.AddRange(AppServices.Instance.NormalConnections.Where(c => c.Ok).Select(c => c.Id));
+
+            List<MediaLibraryDto> hubLibraries = new();
+            try
+            {
+                var libs = core.Libraries();
+                if (libs.Ok && libs.Data is not null) hubLibraries = libs.Data;
+            }
+            catch (Exception ex)
+            {
+                Trace.Write("search hub libraries failed: " + ex.Message);
+            }
+
+            var isGlobalAll = scopePlan.Sources.Length == 0 && scopePlan.Libraries.Length == 0 && !scopePlan.Empty;
+            var planned = PrivacySourceRules.BuildNormalDiscoverPlan(
+                isGlobalAll, scopePlan.Sources, scopePlan.Libraries, mounted,
+                settings.Sources, hubLibraries, settings.PrivacySources);
+            if (planned.LocalEmpty)
+            {
+                return ApiResult<DiscoveryDto>.Success(
+                    new DiscoveryDto(new List<MediaItemDto>(), 0, new List<string>(), false));
+            }
+
+            return core.Discover(query, planned.Sources, planned.Libraries, offset, limit, cursor: cursor);
+        });
+    }
+
     private void StopIndexRefresh()
     {
         _indexRefreshTimer.Stop();
@@ -936,8 +981,7 @@ public partial class SearchPage : Page
         _indexRefreshAttempts++;
         try
         {
-            var result = await Task.Run(() =>
-                core.Discover(query, plan.Sources, plan.Libraries, 0, limit, cursor: null)).ConfigureAwait(true);
+            var result = await RunNormalDiscoverAsync(core, query, plan, 0, limit, null).ConfigureAwait(true);
             if (version != _version)
             {
                 return;

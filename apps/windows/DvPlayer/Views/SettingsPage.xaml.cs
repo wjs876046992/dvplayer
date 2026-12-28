@@ -772,8 +772,9 @@ public partial class SettingsPage : Page
     private void RefreshSourceSummary()
     {
         var services = AppServices.Instance;
-        var total = services.Settings.Sources.Count;
-        var ok = services.Connections.Count(c => c.Ok);
+        var total = services.NormalSources.Count;
+        var normalIds = services.NormalSources.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var ok = services.Connections.Count(c => c.Ok && normalIds.Contains(c.Id));
 
         SourceSummaryText.Text = total == 0
             ? "还没有配置媒体源"

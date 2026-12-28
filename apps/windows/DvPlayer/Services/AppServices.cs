@@ -16,7 +16,8 @@ public sealed record SourceConnection(
     long? LatencyMs = null,
     DateTime? ConnectedAt = null,
     long? Ms = null,
-    bool Connecting = false);
+    bool Connecting = false,
+    bool OfflineIndex = false);
 
 /// <summary>进程级服务容器。正式项目会用依赖注入，这里先保持简单。</summary>
 public sealed class AppServices
@@ -54,7 +55,7 @@ public sealed class AppServices
         get
         {
             // Connections 会被核心回调线程整体替换：先取快照，避免两次读取拿到不同数组。
-            var snapshot = Connections;
+            var snapshot = NormalConnections;
             return snapshot.Count(c => c.Ok) switch
             {
                 0 => "未连接",
@@ -62,6 +63,75 @@ public sealed class AppServices
                 var n => $"{n} 个源",
             };
         }
+    }
+
+    // —— 设备本地隐私源与内存态解锁挂载集合 ——
+
+    private readonly object _unlockedPrivateGate = new();
+    private readonly HashSet<string> _unlockedPrivateIds = new(StringComparer.Ordinal);
+
+    /// <summary>按源 id 判断是否有本机隐私记录；不看 hub 是否已挂载（挂载不是免密凭证）。</summary>
+    public bool IsPrivateSource(string? sourceId) =>
+        PrivacySourceRules.IsPrivate(Settings.PrivacySources, sourceId);
+
+    /// <summary>常规界面与聚合一律消费的可见源配置列表。</summary>
+    public List<SourceConfig> NormalSources =>
+        PrivacySourceRules.NormalSources(Settings.Sources, Settings.PrivacySources);
+
+    /// <summary>常规界面消费的连接状态列表（剔除已解锁但仍处于隐私状态的源）。</summary>
+    public List<SourceConnection> NormalConnections =>
+        Connections.Where(c => !IsPrivateSource(c.Id)).ToList();
+
+    public HashSet<string> UnlockedPrivateIdsSnapshot()
+    {
+        lock (_unlockedPrivateGate) return new HashSet<string>(_unlockedPrivateIds, StringComparer.Ordinal);
+    }
+
+    public bool IsUnlockedPrivate(string id)
+    {
+        lock (_unlockedPrivateGate) return _unlockedPrivateIds.Contains(id);
+    }
+
+    /// <summary>可见源设为隐藏时若已在主 hub 挂载，记入集合使后续全量重建保留其路由与播放。</summary>
+    public void NoteMountedPrivateSource(string id)
+    {
+        lock (_unlockedPrivateGate) _unlockedPrivateIds.Add(id);
+    }
+
+    public void RemoveUnlockedPrivate(string id)
+    {
+        lock (_unlockedPrivateGate) _unlockedPrivateIds.Remove(id);
+    }
+
+    /// <summary>隐私可见性变化后通知常规页面与侧栏立即重读非隐私列表。</summary>
+    public void NotifyPrivacyVisibilityChanged()
+    {
+        void Raise() => ConnectionChanged?.Invoke(this, EventArgs.Empty);
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+            dispatcher.BeginInvoke(Raise);
+        else
+            Raise();
+    }
+
+    private void RaiseConnectionChanged()
+    {
+        var handler = ConnectionChanged;
+        if (handler is null) return;
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+            dispatcher.BeginInvoke(() => handler.Invoke(this, EventArgs.Empty));
+        else
+            handler.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpsertConnection(SourceConnection connection)
+    {
+        var list = Connections.ToList();
+        var index = list.FindIndex(c => c.Id == connection.Id);
+        if (index >= 0) list[index] = connection;
+        else list.Add(connection);
+        Connections = list.ToArray();
     }
 
     /// <summary>共享核心版本号；DLL 缺失时返回 null。</summary>
@@ -170,12 +240,17 @@ public sealed class AppServices
         Core = null;
         DetailCache.Reset();
 
-        var configs = Settings.Sources.ToList();
+        var unlockedPrivate = UnlockedPrivateIdsSnapshot();
+        // 全量重建挂载：非隐私源 ∪ 本次运行已解锁（或在设为隐藏时已挂载）的隐私源。
+        // 未解锁的其余隐私源不进新 hub；仍未解锁的隐私源即使已挂载也靠常规过滤隔离。
+        var configs = Settings.Sources
+            .Where(c => !IsPrivateSource(c.Id) || unlockedPrivate.Contains(c.Id))
+            .ToList();
         if (configs.Count == 0)
         {
             VersionCache.Bind(0, configs);
             Connections = Array.Empty<SourceConnection>();
-            return (false, "还没有配置媒体源");
+            return (false, Settings.Sources.Count == 0 ? "还没有配置媒体源" : "没有需要连接的媒体源");
         }
 
         MediaCore? core;
@@ -196,7 +271,7 @@ public sealed class AppServices
         // hub 一建好就交给界面：核心那边「谁连完谁先挂」，先连上的源可以立刻
         // 出首页，不用等最慢的那个（慢源可能几十秒才超时）。还没出结果的源在
         // Connections 里是 Connecting，页面按「正在连接」显示，不会画成空首页。
-        VersionCache.Bind(core.InstanceId, configs);
+        VersionCache.Bind(core.InstanceId, configs.Where(c => !IsPrivateSource(c.Id)).ToList());
         Core = core;
 
         // 每个源先以「正在连接」出现在列表里，之后谁先连完谁先变状态，
@@ -246,7 +321,7 @@ public sealed class AppServices
         {
             try
             {
-                effective[i] = await Task.Run(() => NetMount.Prepare(config)).ConfigureAwait(false);
+                effective[i] = await PrepareForHubAsync(config).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -288,7 +363,8 @@ public sealed class AppServices
                         dto.OfflineIndex ? "网盘离线，仅可浏览本机索引" : dto.Ok ? null : dto.Error ?? "连接失败",
                         dto.LatencyMs,
                         dto.Ok ? DateTime.Now : null,
-                        Ms: dto.Ms));
+                        Ms: dto.Ms,
+                        OfflineIndex: dto.OfflineIndex));
                 })).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -375,6 +451,152 @@ public sealed class AppServices
         return (true, failed.Count == 0
             ? null
             : "部分源不可用：" + string.Join("；", failed.Select(r => $"{r.Name}：{r.Error}")));
+    }
+
+    private static Task<SourceConfig> PrepareForHubAsync(SourceConfig config) =>
+        Task.Run(() => NetMount.Prepare(config));
+
+    /// <summary>增量挂载的结果：Ok 表示在线登录成功，Enterable 表示可进入库页（含可用离线索引）。</summary>
+    public sealed record SingleMountResult(bool Ok, bool Enterable, string? Error, bool ReusedExisting);
+
+    private readonly object _mountInFlightGate = new();
+    private readonly Dictionary<string, Task<SingleMountResult>> _mountInFlight = new(StringComparer.Ordinal);
+
+    /// <summary>按源 id 单飞的增量挂载：同 id 在途时复用同一 Task，不重复登录。</summary>
+    public Task<SingleMountResult> MountSingleSourceAsync(string sourceId)
+    {
+        lock (_mountInFlightGate)
+        {
+            if (_mountInFlight.TryGetValue(sourceId, out var running))
+            {
+                return running;
+            }
+
+            var task = MountSingleSourceCoreAsync(sourceId);
+            _mountInFlight[sourceId] = task;
+            _ = task.ContinueWith(_ =>
+            {
+                lock (_mountInFlightGate)
+                {
+                    if (_mountInFlight.TryGetValue(sourceId, out var current) && ReferenceEquals(current, task))
+                    {
+                        _mountInFlight.Remove(sourceId);
+                    }
+                }
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return task;
+        }
+    }
+
+    private async Task<SingleMountResult> MountSingleSourceCoreAsync(string sourceId)
+    {
+        await _connectGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var config = Settings.Sources.FirstOrDefault(s => s.Id == sourceId);
+            if (config is null)
+            {
+                return new SingleMountResult(false, false, "该服务器已被移除", false);
+            }
+
+            // 已在当前主 hub 挂载且在线：直接复用会话，避免再次登录轮换 token。
+            if (Core is { IsValid: true } &&
+                Connections.FirstOrDefault(c => c.Id == sourceId) is { Ok: true })
+            {
+                if (IsPrivateSource(sourceId)) NoteMountedPrivateSource(sourceId);
+                return new SingleMountResult(true, true, null, true);
+            }
+
+            MediaCore? core = Core is { IsValid: true } existing ? existing : null;
+            if (core is null)
+            {
+                try
+                {
+                    core = MediaCore.Create();
+                }
+                catch (Exception ex) when (ex is MediaCoreMissingException or DllNotFoundException or BadImageFormatException)
+                {
+                    Trace.Write("single mount create core failed: " + ex.Message);
+                    return new SingleMountResult(false, false, "媒体核心不可用", false);
+                }
+                if (core is null)
+                {
+                    return new SingleMountResult(false, false, "媒体核心不可用", false);
+                }
+
+                VersionCache.Bind(core.InstanceId, NormalSources);
+                Core = core;
+            }
+
+            SourceConfig effective;
+            try
+            {
+                effective = await PrepareForHubAsync(config).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Trace.Write("single mount prepare " + DescribeSource(config) + " failed: " + ex.Message);
+                UpsertConnection(new SourceConnection(config.Id, config.Name, config.Kind, false, "网络挂载失败"));
+                RaiseConnectionChanged();
+                return new SingleMountResult(false, false, "无法准备该服务器的连接，请稍后重试", false);
+            }
+
+            Trace.Write("mount single " + DescribeSource(effective));
+            ApiResult<List<SourceConnectDto>> added;
+            try
+            {
+                added = await Task.Run(() => core.AddMany(new List<SourceConfig> { effective })).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Trace.Write("single mount add failed: " + ex.Message);
+                UpsertConnection(new SourceConnection(config.Id, config.Name, config.Kind, false, "连接调用失败"));
+                RaiseConnectionChanged();
+                return new SingleMountResult(false, false, "连接服务器失败，请稍后重试", false);
+            }
+
+            var dto = added.Data?.FirstOrDefault(d => d.Id == sourceId) ?? added.Data?.FirstOrDefault();
+            SourceConnection connection = dto is not null
+                ? new SourceConnection(
+                    dto.Id, dto.Name, dto.Kind, dto.Ok,
+                    dto.OfflineIndex ? "网盘离线，仅可浏览本机索引" : dto.Ok ? null : dto.Error ?? "连接失败",
+                    dto.LatencyMs, dto.Ok ? DateTime.Now : null, Ms: dto.Ms, OfflineIndex: dto.OfflineIndex)
+                : new SourceConnection(sourceId, config.Name, config.Kind, false, added.Error ?? "连接失败");
+            UpsertConnection(connection);
+
+            var enterable = PrivacySourceRules.CanEnterMountedSource(connection.Ok, false, false);
+            if (!enterable && dto is { OfflineIndex: true })
+            {
+                bool hasLibraries = false;
+                try
+                {
+                    var libs = await Task.Run(() => core.Libraries()).ConfigureAwait(false);
+                    hasLibraries = libs.Ok && libs.Data?.Any(l => l.SourceId == sourceId) == true;
+                }
+                catch (Exception ex)
+                {
+                    Trace.Write("single mount offline libraries failed: " + ex.Message);
+                }
+                enterable = PrivacySourceRules.CanEnterMountedSource(false, true, hasLibraries);
+            }
+
+            if (enterable && IsPrivateSource(sourceId))
+            {
+                NoteMountedPrivateSource(sourceId);
+            }
+            else if (!IsPrivateSource(sourceId))
+            {
+                RemoveUnlockedPrivate(sourceId);
+            }
+
+            RaiseConnectionChanged();
+            var safeError = enterable || connection.Ok ? null : "无法连接该服务器，请稍后重试";
+            return new SingleMountResult(connection.Ok, enterable, safeError, false);
+        }
+        finally
+        {
+            _connectGate.Release();
+        }
     }
 
     /// <summary>日志用的源描述：地址、账号和口令形态，绝不写口令原文。</summary>
@@ -505,6 +727,7 @@ public sealed class AppServices
     /// </summary>
     public bool SwitchLine(string id, string line)
     {
+        if (IsPrivateSource(id)) return false;
         var settings = Settings;
         var index = settings.Sources.FindIndex(s => s.Id == id);
         if (index < 0)
@@ -539,6 +762,7 @@ public sealed class AppServices
     /// <summary>断开所有源（删除最后一个源时用）。</summary>
     public void Disconnect()
     {
+        lock (_unlockedPrivateGate) _unlockedPrivateIds.Clear();
         Core?.Dispose();
         Core = null;
         Connections = Array.Empty<SourceConnection>();
