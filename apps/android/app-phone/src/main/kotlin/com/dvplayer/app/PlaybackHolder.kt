@@ -94,6 +94,12 @@ object PlaybackHolder {
     /** 通知 / 锁屏控制。跟着 session 一起建。 */
     private var mediaSession: MediaSessionController? = null
 
+    /** 当前会话的系统组件封面供给；跟着 session 建、随 [close] 取消。 */
+    private var artworkFeed: SessionArtworkFeed<android.graphics.Bitmap>? = null
+
+    /** 当前会话的封面路径（核心路径）：换内核回滚时同一内容再取一次图。 */
+    private var currentArtworkPath: String? = null
+
     private var scope: CoroutineScope? = null
     private var ticker: Job? = null
 
@@ -281,6 +287,8 @@ object PlaybackHolder {
             mediaSession = controller
             PlaybackForegroundService.start(appContext, controller.notification())
             startTicker(appContext, created, controller)
+            // 系统组件封面：起播后异步取，不挡起播；失败静默无封面。
+            startArtwork(controller, source.posterPath)
         }.onFailure { Log.w(TAG, "媒体会话 / 前台服务启动失败：${it.message}") }
 
         return created
@@ -308,6 +316,23 @@ object PlaybackHolder {
                 )
             }
         }
+    }
+
+    /**
+     * 系统媒体组件（锁屏 / 通知栏 / 蓝牙面板）的封面：起播后异步取资源封面
+     * 交给媒体会话。下载走仓库位图通道（三级缓存 + 单飞，鉴权头核心拼），
+     * 不阻塞起播；无路径 / 失败静默降级为无封面（系统默认图标）。
+     */
+    private fun startArtwork(controller: MediaSessionController, path: String?) {
+        artworkFeed?.cancel()
+        currentArtworkPath = path?.takeIf { it.isNotBlank() }
+        val cover = currentArtworkPath ?: return
+        val feed = SessionArtworkFeed(
+            load = { p -> DvRepoHolder.repo?.bitmap(p, SessionArtworkFeed.WIDTH_PX) },
+            onArtwork = controller::setArtwork,
+        )
+        artworkFeed = feed
+        feed.start(cover)
     }
 
     /**
@@ -394,6 +419,8 @@ object PlaybackHolder {
             mediaSession = controller
             PlaybackForegroundService.start(AppContextHolder.get(), controller.notification())
             startTicker(AppContextHolder.get(), old, controller)
+            // 封面同一内容：回滚重建的会话再取一次图（缓存命中，秒回）。
+            startArtwork(controller, currentArtworkPath)
         }.onFailure { Log.w(TAG, "回滚后媒体会话恢复失败：${it.message}") }
 
         return old
@@ -447,6 +474,10 @@ object PlaybackHolder {
         // MediaSession 也还挂着「正在播放」，系统面板会显示过期状态。
         mediaSession?.release()
         mediaSession = null
+        // 封面供给随会话取消：退出后不再往已释放的会话塞图。
+        artworkFeed?.cancel()
+        artworkFeed = null
+        currentArtworkPath = null
         // 退出时那次「上报停止」的 Job：要等它落地再通知详情页刷新，否则
         // 「回详情重取」和「写续播点」并发，网络慢时会读回旧的续播点
         // （桌面版 PlayerWindow 关窗时也是先 await 上报再发通知）。

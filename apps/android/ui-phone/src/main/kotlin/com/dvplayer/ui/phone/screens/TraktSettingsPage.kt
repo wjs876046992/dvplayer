@@ -236,7 +236,8 @@ internal fun SettingsTraktPage(onBack: () -> Unit) {
                                     code.userCode,
                                     style = DvType.CardTitle.copy(
                                         fontFamily = FontFamily.Monospace,
-                                        fontSize = 22.sp,
+                                        // 与桌面 TraktSettingsCard 同口径：20pt semibold 等宽。
+                                        fontSize = 20.sp,
                                         fontWeight = FontWeight.SemiBold,
                                     ),
                                     color = p.accent,
