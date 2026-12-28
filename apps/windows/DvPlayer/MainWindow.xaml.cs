@@ -886,9 +886,20 @@ public partial class MainWindow : FluentWindow
                 filePlayer.HoverPipForShot(false);
                 await Task.Delay(700);
                 filePlayer.CapturePipOverlayForShot(Path.Combine(pipDir, "pip-unhover.png"));
-                filePlayer.ClosePipForTest();
+                // 恢复到大窗按钮：悬浮窗收起、主窗回前台（原位原尺寸），
+                // 播放继续；窗口真相日志核三窗矩形 / 可见性。
+                filePlayer.TapPipControlForShot("restore");
                 await Task.Delay(1000);
-                filePlayer.LogPipWindowTruth("closed+1.0");
+                filePlayer.LogPipWindowTruth("restored+1.0");
+                await Task.Delay(2000);
+                // 再开悬浮窗：给关闭按钮一个开着的状态。
+                filePlayer.OpenPipForTest();
+                await Task.Delay(800);
+                // 关闭 = 真正停止播放：点按后播放窗走和主窗关闭按钮同一
+                // 关窗序列（进度回写 stopped + mpv 释放），核 IsAlive 已关。
+                filePlayer.TapPipControlForShot("stop");
+                await Task.Delay(1500);
+                Trace.Write($"pipctl stop play-closed={!filePlayer.IsAlive}");
                 await Task.Delay(300);
                 filePlayer.Close();
                 Close();

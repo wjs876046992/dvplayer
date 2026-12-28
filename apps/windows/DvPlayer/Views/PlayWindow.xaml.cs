@@ -1803,9 +1803,6 @@ public partial class PlayWindow : Window
     /// <summary>自检入口（--play-pip-shot）：开画中画。</summary>
     internal void OpenPipForTest() => OpenPip();
 
-    /// <summary>自检入口（--play-pip-shot）：关画中画。</summary>
-    internal void ClosePipForTest() => ClosePip();
-
     // —— 自检：悬浮窗悬停控件行（--play-pip-shot）——
 
     /// <summary>自检入口：直接触发控件行按钮 Click（合成输入到不了 WPF
@@ -1913,7 +1910,11 @@ public partial class PlayWindow : Window
         // owned window：永远盖在视频层上，视频层最小化 / 关闭时跟着藏 / 关。
         _pipOverlay.Owner = _surface;
         _pipOverlay.PinToggled += (_, _) => TogglePipPin();
-        _pipOverlay.CloseRequested += (_, _) => ClosePip();
+        // 恢复到大窗：视频层回主窗矩形、主窗回前台，播放继续。
+        _pipOverlay.RestoreRequested += (_, _) => ClosePip();
+        // 关闭：真正停止播放——和主窗关闭按钮同一会话出口（进度回写 +
+        // mpv 释放），悬浮窗 / 视频层在关窗回调里一起收掉。
+        _pipOverlay.StopRequested += (_, _) => Close();
         _pipOverlay.SeekRequested += ratio => SeekPipToRatio(ratio);
         // 悬停控件行：切集 / 播放暂停 / 快进快退全走主窗同一出口
         // （JumpEpisode / TogglePause / SeekBy），不另起路径。
@@ -1954,6 +1955,10 @@ public partial class PlayWindow : Window
                     $"work={work.Left:0},{work.Top:0} {work.Width:0}x{work.Height:0} aspect={_videoAspect:0.###}");
     }
 
+    /// <summary>
+    /// 收画中画（恢复到大窗）：视频层回主窗矩形、主窗回前台（原位原尺寸），
+    /// 播放继续。真正停止播放走 <see cref="Close"/>，不在这条路径上。
+    /// </summary>
     private void ClosePip()
     {
         if (!_pipOpen)

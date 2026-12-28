@@ -1,7 +1,8 @@
 import AppKit
 
 /// 画中画悬浮窗：无边框置顶黑窗，承载从主播放窗重挂过来的视频画布
-/// （`MpvVideoView`），外加一层透明浮层（置顶 / 关闭按钮 + 任意处拖动）。
+/// （`MpvVideoView`），外加一层透明浮层（置顶 / 恢复到大窗 / 关闭按钮
+/// + 任意处拖动）。
 ///
 /// 为什么是「搬画布」而不是复制一份视频：mpv 的 render API 只允许一个
 /// 渲染上下文（0.42 的 `mp_set_main_render_context` 强制），画面没法同时
@@ -10,13 +11,18 @@ import AppKit
 ///
 /// 窗口的开关 / 画布重挂由 `PlayerWindowController` 统一调度（openPip /
 /// closePip），这里只管悬浮窗自己的形态：层级（置顶开关）、按钮、拖动、
-/// 键盘（Esc / P 关闭）。
+/// 键盘（Esc / P 恢复到大窗）。
 @MainActor
 final class PipWindowController: NSWindowController, NSWindowDelegate {
-    /// 用户要关悬浮窗（关闭按钮 / Esc / P）：调用方负责把视频画布重挂回
-    /// 主窗口，然后再 `closeWindow()`。先重挂再关窗，画布的 close 观察者
-    /// 才会绑回主窗，不会被悬浮窗的 willClose 误触发 shutdownRenderContext。
-    var onRequestClose: (() -> Void)?
+    /// 用户要恢复到大窗（恢复按钮 / Esc / P）：调用方负责把视频画布重挂回
+    /// 主窗口、主窗回前台，然后再 `closeWindow()`。先重挂再关窗，画布的
+    /// close 观察者才会绑回主窗，不会被悬浮窗的 willClose 误触发
+    /// shutdownRenderContext。
+    var onRequestRestore: (() -> Void)?
+
+    /// 用户要真正停止播放（关闭按钮）：调用方走主窗关闭同一会话
+    /// （停播 + 进度回写），悬浮窗随会话收尾一起关，不留悬空窗。
+    var onRequestStop: (() -> Void)?
 
     /// 置顶开关。每次打开默认置顶，不持久化。
     private(set) var isPinned = true
@@ -80,7 +86,8 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         overlay.autoresizingMask = [.width, .height]
         overlay.frame = content.bounds
         overlay.onTogglePin = { [weak self] in self?.togglePin() }
-        overlay.onClose = { [weak self] in self?.onRequestClose?() }
+        overlay.onRestore = { [weak self] in self?.onRequestRestore?() }
+        overlay.onClose = { [weak self] in self?.onRequestStop?() }
         overlay.onSeekRatio = { [weak self] ratio in self?.onSeekRatio?(ratio) }
         content.addSubview(overlay)
 
@@ -115,7 +122,7 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         NSLog("[Play] pip pinned=\(isPinned) level=\(window.level.rawValue)")
     }
 
-    /// 关窗。画布该先移回主窗还是跟着走，由调用方决定（见 onRequestClose）。
+    /// 关窗。画布该先移回主窗还是跟着走，由调用方决定（见 onRequestRestore）。
     func closeWindow() {
         window?.close()
     }
@@ -126,15 +133,28 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         return overlay.controlButtonScreenCenters(in: window)
     }
 
-    /// 浮层图钉 / 关闭按钮中心换算到屏幕坐标（左下原点）：自检合成点击用。
+    /// 自检缝 / 兜底入口：转发浮层（合成输入不可达时进程内验按钮通道，
+    /// 和 Windows 的 TapForShot 同一思路）。
+    func tapButtonForShot(_ which: String) {
+        overlay.tapForShot(which)
+    }
+
+    /// 自检兜底入口：直接走 mouseEntered 同一路显示悬停态（没有合成
+    /// 输入权限的机器上 mouseMoved 进不来，悬停不触发）。
+    func showHoverForShot() {
+        overlay.showHoverForShot()
+    }
+
+    /// 浮层图钉 / 恢复 / 关闭按钮中心换算到屏幕坐标（左下原点）：自检合成点击用。
     /// 浮层铺满 contentView，无边框窗 contentView 与 frame 同原点。
-    func overlayButtonScreenCenters() -> (pin: NSPoint, close: NSPoint)? {
+    func overlayButtonScreenCenters() -> (pin: NSPoint, restore: NSPoint, close: NSPoint)? {
         guard let window else { return nil }
         func screen(_ center: NSPoint) -> NSPoint {
             NSPoint(x: window.frame.minX + center.x,
                     y: window.frame.minY + center.y)
         }
         return (screen(overlay.pinButtonCenterInWindow),
+                screen(overlay.restoreButtonCenterInWindow),
                 screen(overlay.closeButtonCenterInWindow))
     }
 
@@ -142,11 +162,11 @@ final class PipWindowController: NSWindowController, NSWindowDelegate {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.window else { return event }
             switch event.keyCode {
-                case 53: // esc：收画中画（画布回主窗继续播）
-                    self.onRequestClose?()
+                case 53: // esc：恢复到大窗（画布回主窗继续播）
+                    self.onRequestRestore?()
                     return nil
                 case 35: // p：和主窗同一键，再按一次收掉画中画
-                    self.onRequestClose?()
+                    self.onRequestRestore?()
                     return nil
                 default:
                     return event
@@ -189,12 +209,15 @@ private final class PipPanel: NSWindow {
 ///
 /// - 任意处 mouseDown → `performDrag`：和系统标题栏拖动同一条路径，
 ///   鼠标多快都不掉队。
-/// - 右上角两个小按钮（置顶 / 关闭）是 NSButton 子视图，自己吃掉鼠标
-///   事件，和拖动不冲突。
+/// - 右上角三个小按钮（置顶 / 恢复到大窗 / 关闭）自己吃掉鼠标事件，
+///   和拖动不冲突。
 /// - 按钮平时不显示：悬停淡入、移开淡出——悬浮窗常态是纯画面，按钮
-///   只在需要时出现（功能一个不减：取消置顶 / 关闭 / 拖动都保留）。
+///   只在需要时出现（功能一个不减：取消置顶 / 恢复 / 关闭 / 拖动都保留）。
 final class PipOverlayView: NSView {
     var onTogglePin: (() -> Void)?
+    /// 恢复到大窗：画布回主窗、主窗回前台，播放继续。
+    var onRestore: (() -> Void)?
+    /// 关闭：真正停止播放（会话级关闭，和主窗关闭同语义）。
     var onClose: (() -> Void)?
     /// 进度条跳转出口（ratio 0...1）：控制器接到 session.seek。
     var onSeekRatio: ((Double) -> Void)?
@@ -205,6 +228,8 @@ final class PipOverlayView: NSView {
     var onSeekDelta: ((Double) -> Void)?
 
     private let pinButton = NSButton()
+    /// 恢复到大窗：Lucide 风格自绘钮（和悬停控件行同一套字形体系）。
+    private let restoreButton = PipControlButton()
     private let closeButton = NSButton()
 
     /// 底部进度条（iina 口径）：跟按钮组一起悬停淡入，点 / 拖可跳转。
@@ -245,9 +270,15 @@ final class PipOverlayView: NSView {
         pinButton.target = self
         pinButton.action = #selector(pinClicked)
 
-        configure(closeButton, symbol: "xmark", tooltip: "关闭画中画")
+        configure(closeButton, symbol: "xmark", tooltip: "关闭播放")
         closeButton.target = self
         closeButton.action = #selector(closeClicked)
+
+        // 恢复到大窗字形：和 Windows 浮层共享同一组 Lucide 24 网格数据
+        // （大窗描边 + 右下实心小窗 + 左上箭头），双端观感一致。
+        restoreButton.setGlyph(stroke: [PipGlyphs.restoreFrame, PipGlyphs.restoreArrow],
+                               fill: [PipGlyphs.restoreMini])
+        restoreButton.onTap = { [weak self] in self?.onRestore?() }
 
         // 控件行字形：和手机播放页同一套 Lucide path（快退 / 快进环形箭头 + 10，
         // 主传输实心，切集竖条 + 三角；上一集水平镜像复用下一集字形）。
@@ -277,13 +308,14 @@ final class PipOverlayView: NSView {
 
         // 初始隐藏：悬停才淡入。alpha 0 的按钮仍会吃点击，所以隐藏
         // 用 isHidden（命中也一起关掉），淡入前先恢复。
-        for view in [pinButton, closeButton, progressStrip,
+        for view in [pinButton, restoreButton, closeButton, progressStrip,
                      prevButton, rewindButton, playButton, forwardButton, nextButton] {
             view.alphaValue = 0
             view.isHidden = true
         }
 
         addSubview(pinButton)
+        addSubview(restoreButton)
         addSubview(closeButton)
         addSubview(progressStrip)
         addSubview(titleBadge)
@@ -321,7 +353,8 @@ final class PipOverlayView: NSView {
         let x = bounds.width - p - s
         let y = bounds.height - p - s
         closeButton.frame = NSRect(x: x, y: y, width: s, height: s)
-        pinButton.frame = NSRect(x: x - Self.buttonSpacing - s, y: y, width: s, height: s)
+        restoreButton.frame = NSRect(x: x - Self.buttonSpacing - s, y: y, width: s, height: s)
+        pinButton.frame = NSRect(x: x - 2 * (Self.buttonSpacing + s), y: y, width: s, height: s)
 
         // 进度条钉底边：左右留边给时间标签，条身吃掉中间。
         let inset: CGFloat = 10
@@ -409,9 +442,36 @@ final class PipOverlayView: NSView {
         NSPoint(x: pinButton.frame.midX, y: pinButton.frame.midY)
     }
 
+    /// 恢复到大窗按钮中心（浮层坐标，左下原点）：同上。
+    var restoreButtonCenterInWindow: NSPoint {
+        NSPoint(x: restoreButton.frame.midX, y: restoreButton.frame.midY)
+    }
+
     /// 关闭按钮中心（浮层坐标，左下原点）：同上。
     var closeButtonCenterInWindow: NSPoint {
         NSPoint(x: closeButton.frame.midX, y: closeButton.frame.midY)
+    }
+
+    /// 自检缝：合成输入到不了按钮时（机器没给合成输入权限，CGEvent 静默
+    /// 丢弃），直接走按钮同一入口验通道接线（和 Windows TapForShot 同一
+    /// 思路）：控件行五个 + 角标三个。
+    func tapForShot(_ which: String) {
+        switch which {
+            case "prev": prevButton.onTap?()
+            case "rewind": rewindButton.onTap?()
+            case "play": playButton.onTap?()
+            case "forward": forwardButton.onTap?()
+            case "next": nextButton.onTap?()
+            case "pin": pinButton.performClick(nil)
+            case "restore": restoreButton.onTap?()
+            case "close": closeButton.performClick(nil)
+            default: break
+        }
+    }
+
+    /// 自检兜底入口：直接走 mouseEntered 同一路显示悬停态。
+    func showHoverForShot() {
+        setButtonsShown(true)
     }
 
     // MARK: 悬停淡入 / 淡出
@@ -438,7 +498,7 @@ final class PipOverlayView: NSView {
     }
 
     private var hoverGroup: [NSView] {
-        [pinButton, closeButton, progressStrip,
+        [pinButton, restoreButton, closeButton, progressStrip,
          prevButton, rewindButton, playButton, forwardButton, nextButton]
     }
 

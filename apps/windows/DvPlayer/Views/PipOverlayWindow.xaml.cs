@@ -11,7 +11,7 @@ namespace DvPlayer.Views;
 
 /// <summary>
 /// 画中画悬浮窗的浮层（见 <c>PipOverlayWindow.xaml</c>）：跟着视频层的矩形走，
-/// 右上角置顶 / 关闭按钮，其余地方按下拖动。
+/// 右上角置顶 / 恢复到大窗 / 关闭按钮，其余地方按下拖动。
 ///
 /// 拖动交给窗口服务器：往视频层的 HWND 发「按下标题栏」消息（HTCAPTION），
 /// 系统原生移动拖拽接管——和拖标题栏同一条路径，鼠标多快都不掉队；视频层
@@ -25,8 +25,11 @@ public partial class PipOverlayWindow : Window
     /// <summary>置顶按钮被点：播放窗切视频层的置顶状态。</summary>
     public event EventHandler? PinToggled;
 
-    /// <summary>关闭按钮被点：播放窗收画中画（视频面回主窗）。</summary>
-    public event EventHandler? CloseRequested;
+    /// <summary>恢复到大窗按钮被点：播放窗收画中画，主窗回前台，播放继续。</summary>
+    public event EventHandler? RestoreRequested;
+
+    /// <summary>关闭按钮被点：播放窗真正停止播放（和主窗关闭同一会话出口）。</summary>
+    public event EventHandler? StopRequested;
 
     /// <summary>上一集 / 下一集被点：播放窗走选集跳转（和主窗同通道）。</summary>
     public event EventHandler? PrevEpisodeRequested;
@@ -106,6 +109,12 @@ public partial class PipOverlayWindow : Window
             case "forward":
                 OnForwardClick(this, new RoutedEventArgs());
                 break;
+            case "restore":
+                OnRestoreClick(this, new RoutedEventArgs());
+                break;
+            case "stop":
+                OnCloseClick(this, new RoutedEventArgs());
+                break;
         }
     }
 
@@ -148,7 +157,9 @@ public partial class PipOverlayWindow : Window
 
     private void OnPinClick(object sender, RoutedEventArgs e) => PinToggled?.Invoke(this, EventArgs.Empty);
 
-    private void OnCloseClick(object sender, RoutedEventArgs e) => CloseRequested?.Invoke(this, EventArgs.Empty);
+    private void OnRestoreClick(object sender, RoutedEventArgs e) => RestoreRequested?.Invoke(this, EventArgs.Empty);
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => StopRequested?.Invoke(this, EventArgs.Empty);
 
     // —— 悬停淡入 / 淡出 ——
 
