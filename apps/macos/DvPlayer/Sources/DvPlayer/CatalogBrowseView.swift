@@ -10,6 +10,7 @@ struct CatalogBrowseView: View {
     let onBack: () -> Void
     let onManage: () -> Void
     let onOpenDetail: (String) -> Void
+    var catalogSources: [SourceConfig]? = nil
 
     @State private var items: [MediaItem] = []
     @State private var offset = 0
@@ -196,7 +197,8 @@ struct CatalogBrowseView: View {
     private func pollStatus() async {
         while !Task.isCancelled {
             do {
-                let info = try await MacCatalogClient.status(state: state, id: libraryId)
+                let info = try await MacCatalogClient.status(state: state, id: libraryId,
+                                          sourcesOverride: catalogSources)
                 guard !Task.isCancelled else { return }
                 let wasRunning = scan.running
                 scan = info
@@ -221,8 +223,10 @@ struct CatalogBrowseView: View {
 
     private func startScan() async {
         do {
-            _ = try await MacCatalogClient.scan(state: state, id: libraryId)
-            scan = try await MacCatalogClient.status(state: state, id: libraryId)
+            _ = try await MacCatalogClient.scan(state: state, id: libraryId,
+                                               sourcesOverride: catalogSources)
+            scan = try await MacCatalogClient.status(state: state, id: libraryId,
+                                          sourcesOverride: catalogSources)
             await load(reset: true)
         } catch {
             errorText = error.localizedDescription
@@ -231,7 +235,8 @@ struct CatalogBrowseView: View {
 
     private func cancelScan() async {
         do {
-            scan = try await MacCatalogClient.cancel(state: state, id: libraryId)
+            scan = try await MacCatalogClient.cancel(state: state, id: libraryId,
+                                                    sourcesOverride: catalogSources)
         } catch {
             statusText = error.localizedDescription
         }

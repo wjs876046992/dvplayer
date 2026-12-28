@@ -41,7 +41,7 @@ enum PlaylistLoader {
 
         // 2) 飞牛的 parent_guid 不是可浏览的目录，按剧名把剧集找回来。
         if let series = record.seriesTitle, !series.trimmingCharacters(in: .whitespaces).isEmpty,
-           let seriesId = await findSeries(core, title: series),
+           let seriesId = await findSeries(core, title: series, preferredSourceId: record.sourceId),
            let result = await loadContainer(core, id: seriesId, record: record) {
             return result
         }
@@ -148,12 +148,22 @@ enum PlaylistLoader {
         MediaText.trimExtension(MediaText.clean(title)).trimmingCharacters(in: .whitespaces)
     }
 
-    private static func findSeries(_ core: Core, title: String) async -> String? {
+    private static func findSeries(_ core: Core, title: String,
+                                   preferredSourceId: String? = nil) async -> String? {
+        // 无范围搜索会命中主 hub 里已挂载的隐私源：只允许非隐私候选或播放记录自身所在源。
+        let store = PrivacySourceStore()
+        guard let records = try? await Task.detached(priority: .utility, operation: {
+            try store.load()
+        }).value else { return nil }
+        let privateIds = Set(records.keys)
         guard let result = try? await core.search(title) else { return nil }
         let wanted = normalize(title)
         guard !wanted.isEmpty else { return nil }
 
-        let series = result.items.filter { ["series", "tv"].contains($0.kind.lowercased()) }
+        let series = result.items.filter { item in
+            guard ["series", "tv"].contains(item.kind.lowercased()) else { return false }
+            return !privateIds.contains(item.sourceId) || item.sourceId == preferredSourceId
+        }
 
         // 先精确匹配；再退一步用归一化后的包含关系。
         // 都没有就返回 nil——以前会退回「搜到的第一部剧」，

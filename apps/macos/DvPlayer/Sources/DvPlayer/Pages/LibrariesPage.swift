@@ -309,12 +309,32 @@ struct LibrariesPage: View {
 
     // MARK: - 当前范围
 
-    private var isAll: Bool { state.isAllScope }
+    private var isAll: Bool { state.isEffectiveAllScope }
+    private var effectiveScope: String { state.effectiveScope }
+    /// 包含隐私会话身份的范围键：切进 / 切出隐私会话即使普通 scope 未变也会重载。
+    private var effectiveScopeKey: String {
+        state.privateScopeId.map { "private:\($0)" } ?? (isAll ? "all" : effectiveScope)
+    }
+
+    /// 当前有效范围下的库与记录：隐私会话只放行该源；普通会话只放行非隐私源。
+    private var scopedLibraries: [MediaLibrary] {
+        if let privateId = state.privateScopeId {
+            return state.libraries.filter { $0.sourceId == privateId }
+        }
+        return state.normalLibraries
+    }
+
+    private var scopedRecords: [PlayRecord] {
+        if let privateId = state.privateScopeId {
+            return state.records.filter { $0.sourceId == privateId }
+        }
+        return state.normalRecords
+    }
 
     /// 当前范围若是 115 / 夸克账号，首页走网盘账号首页（不画通用 Hero）。
     private var cloudScopeConfig: SourceConfig? {
         guard !isAll,
-              let source = state.settings.sources.first(where: { $0.id == state.scope }),
+              let source = state.settings.sources.first(where: { $0.id == effectiveScope }),
               source.kind == "p115" || source.kind == "quark" else { return nil }
         return source
     }
@@ -322,7 +342,7 @@ struct LibrariesPage: View {
     /// 当前范围若是直播源（存在 category=live 的媒体库），直接进直播视图，不套剧集首页。
     private var liveScopeLibrary: MediaLibrary? {
         guard !isAll else { return nil }
-        return state.liveLibrary(for: state.scope)
+        return state.liveLibrary(for: effectiveScope)
     }
 
     // 下面几个都是缓存值（输入变化才重算，见 HomeDataCache）：以前是计算
@@ -380,13 +400,13 @@ struct LibrariesPage: View {
     var body: some View {
         // 输入变了才在同一帧重算缓存，没变直接复用；滚动期 LazyVStack 物化
         // 只读缓存值，不再随物化反复重跑计算链（见 HomeDataCache）。
-        let _ = homeData.refresh(records: state.records, libraries: state.libraries,
-                                 scope: state.scope,
+        let _ = homeData.refresh(records: scopedRecords, libraries: scopedLibraries,
+                                 scope: effectiveScope,
                                  homeLibraries: state.settings.homeLibraries,
                                  sections: sections)
         ZStack {
             if let liveLibrary = liveScopeLibrary {
-                CustomLiveView(sourceId: state.scope, library: liveLibrary)
+                CustomLiveView(sourceId: effectiveScope, library: liveLibrary)
                     .transition(.opacity)
             } else if let cloud = cloudScopeConfig {
                 cloudAccountHome(cloud)
@@ -430,7 +450,7 @@ struct LibrariesPage: View {
                    value: state.homeDetailId)
         // 库列表是 refresh() 里后到的：核心就绪那一刻它可能还是空的。
         // 只按 core 是否为空重载，会先画出一个空首页，之后 libraries 到了也不再拉。
-        .task(id: "\(state.scope)|\(state.core == nil)|\(state.libraries.count)|\(state.homeRefreshSerial)|\(state.homeLibraryRevision)") {
+        .task(id: "\(effectiveScope)|\(state.core == nil)|\(scopedLibraries.count)|\(state.homeRefreshSerial)|\(state.homeLibraryRevision)") {
             await load()
         }
         // 从详情页返回（sectionsRefresh 递增）：重拉各库第一页、只替换首页行的
@@ -448,12 +468,13 @@ struct LibrariesPage: View {
             catalogRoute = .wall(request.libraryId, title)
             browserOrigin = nil
         }
-        .onChange(of: state.scope) { _ in
+        .onChange(of: effectiveScope) { _ in
+            // 切进或切出隐私会话都清空网盘子路由，子路由放行权限随之失效。
             catalogRoute = nil
             browserOrigin = nil
         }
         .sheet(isPresented: $managingLibraries) {
-            MyMediaSheet(scope: state.scope, isAll: isAll) { library, title in
+            MyMediaSheet(scope: effectiveScope, isAll: isAll) { library, title in
                 managingLibraries = false
                 openBrowse(BrowseTarget(id: library.id, title: title, isLibrary: true))
             }
@@ -480,11 +501,17 @@ struct LibrariesPage: View {
 
     @ViewBuilder
     private func cloudAccountHome(_ source: SourceConfig) -> some View {
+        // 私有会话中只放行该隐私云源；普通会话只放行非隐私云源。
+        // 权限随当前页 `catalogSources` 参数传入子路由树，退出页面 / 会话即失效。
+        let allowedCatalogSources: [SourceConfig] = state.privateScopeId == source.id
+            ? [source]
+            : state.normalSources.filter { $0.kind == "p115" || $0.kind == "quark" }
         if let route = catalogRoute {
             switch route {
             case .browser(let node):
                 CloudFolderBrowser(
                     node: node, title: node.name,
+                    catalogSources: allowedCatalogSources,
                     onBack: {
                         catalogRoute = browserOrigin
                         browserOrigin = nil
@@ -507,12 +534,14 @@ struct LibrariesPage: View {
                         let name = state.settings.catalogAlias(for: id) ?? title
                         catalogRoute = .workbench(id, name)
                     },
-                    onOpenDetail: { id in self.setDetail(id) }
+                    onOpenDetail: { id in self.setDetail(id) },
+                    catalogSources: allowedCatalogSources
                 )
                 .id("wall-\(id)")
             case .workbench(let id, let title):
                 CatalogLibraryWorkbench(
                     libraryId: id, title: title,
+                    catalogSources: allowedCatalogSources,
                     onBack: {
                         let name = state.settings.catalogAlias(for: id) ?? title
                         catalogRoute = .wall(id, name)
@@ -553,7 +582,8 @@ struct LibrariesPage: View {
                 onManageLibrary: { id, title in
                     browserOrigin = nil
                     catalogRoute = .workbench(id, title)
-                }
+                },
+                catalogSources: allowedCatalogSources
             )
             .id("cloudhome-\(source.id)")
         }
@@ -808,8 +838,8 @@ struct LibrariesPage: View {
         }
 
         if !isAll {
-            let connection = state.connections.first { $0.id == state.scope }
-            if state.pendingConnections.contains(state.scope) {
+            let connection = state.connections.first { $0.id == effectiveScope }
+            if state.pendingConnections.contains(effectiveScope) {
                 return ("正在连接媒体源…", true, false)
             }
             if connection == nil {
@@ -1618,8 +1648,11 @@ struct LibrariesPage: View {
     /// 命中同源真实库但已隐藏 / 非首页分类的栏目不渲染——隐藏库不能因 feed 重新显示。
     private var renderedCustomSections: [CustomSectionRow] {
         var rows: [CustomSectionRow] = []
-        for config in state.settings.sources {
-            guard isAll || config.id == state.scope,
+        let sourceOrder = state.privateScopeId != nil
+            ? state.settings.sources.filter { $0.id == effectiveScope }
+            : state.normalSources
+        for config in sourceOrder {
+            guard isAll || config.id == effectiveScope,
                   let feedSections = customSections[config.id] else { continue }
             let sameSourceLibraries = state.libraries(of: config.id)
             let resolved = HomeLibraries.resolve(libs: sameSourceLibraries,
@@ -1745,7 +1778,10 @@ struct LibrariesPage: View {
     }
 
     private func sourceName(for sourceId: String) -> String {
-        state.settings.sources.first { $0.id == sourceId }?.name
+        if state.isPrivateSource(sourceId), sourceId != state.privateScopeId {
+            return "媒体源"
+        }
+        return state.settings.sources.first { $0.id == sourceId }?.name
             ?? state.connections.first { $0.id == sourceId }?.name
             ?? ""
     }
@@ -1780,8 +1816,8 @@ struct LibrariesPage: View {
     /// 当前范围里已连接的自定义源 id。customHome 按源调用一次，不按库调用；
     /// 没连上的源不碰，保留旧库列表行为。
     private func connectedCustomSourceIds(all: Bool) -> [String] {
-        let configs = all ? state.settings.sources
-            : state.settings.sources.filter { $0.id == state.scope }
+        let configs = all ? state.normalSources
+            : state.settings.sources.filter { $0.id == effectiveScope }
         return configs.filter { config in
             config.kind == "custom"
                 && state.connections.contains(where: { $0.id == config.id && $0.ok })
@@ -1838,8 +1874,8 @@ struct LibrariesPage: View {
 
     private func load() async {
         let all = isAll
-        let scope = state.scope
-        let scopeKey = all ? "all" : scope
+        let scope = effectiveScope
+        let scopeKey = effectiveScopeKey
         let generation = state.connectionSerial
 
         if let liveLibrary = liveScopeLibrary {
@@ -1947,7 +1983,7 @@ struct LibrariesPage: View {
         }
 
         let resolved = HomeLibraries.resolveGrouped(
-            all ? state.libraries : state.libraries(of: scope),
+            scopedLibraries,
             config: state.settings.homeLibraries
         ).filter { !$0.hidden }
         // 首页每行默认按「添加时间」倒序，和点进库里的默认排序一致。
@@ -2088,7 +2124,7 @@ struct LibrariesPage: View {
     /// 整源替换——不按数组位置用普通库第一页覆盖。
     private func refreshSections() async {
         guard let core = state.core else { return }
-        let scopeKey = isAll ? "all" : state.scope
+        let scopeKey = effectiveScopeKey
         let generation = state.connectionSerial
         let targets = sections
         let customTargets = customSections
@@ -2142,7 +2178,7 @@ struct LibrariesPage: View {
     /// 复用判据里「应当已加载的普通库行数」：可见真实库扣掉已被 custom 首页
     /// 接管的源的库。仍只数真实库 ID——栏目不是库，栏目数不能顶库数。
     private func expectedRegularSectionCount(all: Bool) -> Int {
-        let libs = all ? state.libraries : state.libraries(of: state.scope)
+        let libs = scopedLibraries
         return HomeLibraries.resolveGrouped(libs, config: state.settings.homeLibraries)
             .filter { !$0.hidden && !customHomeTakenOver.contains($0.library.sourceId) }
             .count
@@ -2172,7 +2208,8 @@ struct LibrariesPage: View {
         // 保住 custom 源的 Hero 行为；随机取样补详情仍只走真实库（见 sampleHeroDetails）。
         // 按源在设置里的顺序进池，保证「全部源」下源轮流露出的顺序稳定。
         var seenSources = Set<String>()
-        for sourceId in state.settings.sources.map(\.id) + customSections.keys.sorted() {
+        let sourceOrderIds = state.privateScopeId.map { [$0] } ?? state.normalSources.map(\.id)
+        for sourceId in sourceOrderIds + customSections.keys.sorted() {
             guard seenSources.insert(sourceId).inserted,
                   let feedSections = customSections[sourceId] else { continue }
             for section in feedSections {
@@ -2262,7 +2299,7 @@ struct LibrariesPage: View {
 
     /// 未看完的旧记录：给横幅主按钮「继续观看 · 第 N 集」用。
     private func resumeRecord(for itemId: String) -> PlayRecord? {
-        state.records.first { record in
+        scopedRecords.first { record in
             guard record.itemId == itemId || record.parentId == itemId else { return false }
             guard record.durationSeconds > 0 else { return false }
             let progress = Double(record.positionSeconds) / Double(record.durationSeconds)

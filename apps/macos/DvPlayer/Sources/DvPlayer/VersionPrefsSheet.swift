@@ -38,7 +38,7 @@ struct VersionPrefsSheet: View {
                 Text("优先来源")
                     .font(.system(size: Tokens.caption, weight: .semibold))
                     .foregroundStyle(Theme.faint)
-                let sources = state.settings.sources.filter { $0.kind != "local" && $0.kind != "strm" }
+                let sources = state.normalSources.filter { $0.kind != "local" && $0.kind != "strm" }
                 if sources.isEmpty {
                     Text("还没有可选的媒体源")
                         .font(.system(size: Tokens.caption))

@@ -14,6 +14,7 @@ struct DirectoryPickerRequest: Identifiable {
 struct CatalogDirectoryPicker: View {
     @EnvironmentObject private var state: AppState
     let request: DirectoryPickerRequest
+    var catalogSources: [SourceConfig]? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var stack: [CatalogNode] = []
@@ -24,7 +25,7 @@ struct CatalogDirectoryPicker: View {
     @State private var generation = 0
 
     private var sources: [SourceConfig] {
-        state.settings.sources.filter {
+        (catalogSources ?? state.normalSources).filter {
             ($0.kind == "p115" || $0.kind == "quark") &&
                 (request.onlySource == nil || $0.id == request.onlySource)
         }
@@ -191,7 +192,7 @@ struct CatalogDirectoryPicker: View {
         do {
             let page = try await MacCatalogClient.page(
                 state: state, node: current, cursor: reset ? 0 : (cursor ?? 0),
-                limit: 100, sort: "name")
+                limit: 100, sort: "name", sourcesOverride: catalogSources)
             guard token == generation else { return }
             let folders = page.nodes.filter { $0.kind == "folder" }
             nodes = reset ? folders : nodes + folders

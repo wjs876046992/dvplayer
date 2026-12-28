@@ -29,7 +29,7 @@ struct RecordsPage: View {
     @State private var loading = false
 
     private var continuing: [PlayRecord] {
-        state.records
+        state.normalRecords
             .filter { $0.durationSeconds <= 0
                 || Double($0.positionSeconds) < Double($0.durationSeconds) * 0.98 }
     }
@@ -58,7 +58,7 @@ struct RecordsPage: View {
             buckets[key]?.append(record)
         }
 
-        let connections = state.connections
+        let connections = state.normalConnections
         var index: [String: Int] = [:]
         for (position, connection) in connections.enumerated() {
             index[connection.id] = position
@@ -101,7 +101,7 @@ struct RecordsPage: View {
                 }
             }
             .overlay {
-                if loading && state.records.isEmpty {
+                if loading && state.normalRecords.isEmpty {
                     ProgressView().controlSize(.large)
                 }
             }
@@ -190,14 +190,14 @@ struct RecordsPage: View {
 
             VStack(alignment: .leading, spacing: 11) {
                 SectionTitle(text: "视频收藏",
-                             trailing: state.favorites.isEmpty ? nil : "\(state.favorites.count)")
+                             trailing: state.normalFavorites.isEmpty ? nil : "\(state.normalFavorites.count)")
 
-                if state.favorites.isEmpty {
+                if state.normalFavorites.isEmpty {
                     Caption(text: "还没有收藏的视频。在详情页点「加入收藏」即可。", size: 12.5)
                 } else {
                     // 和 Windows 的通用页一样：一行横向海报，箭头滚动；
                     // 铺满的网格留给「收藏」分段。
-                    HorizontalRow(items: state.favorites, itemWidth: 184) { item in
+                    HorizontalRow(items: state.normalFavorites, itemWidth: 184) { item in
                         PosterCard(item: item, width: 168) {
                             state.openDetail(item.id)
                         }
@@ -213,7 +213,7 @@ struct RecordsPage: View {
 
     private var watchList: some View {
         VStack(spacing: 0) {
-            ForEach(state.records) { record in
+            ForEach(state.normalRecords) { record in
                 HStack(spacing: 14) {
                     // 行 body（海报 + 标题）点画面进详情，和继续观看卡、Windows
                     // 记录页的 OnRecordBodyClick 同口径：单集 / 季跟着 parentId
@@ -287,12 +287,12 @@ struct RecordsPage: View {
 
     private var favoritesGrid: some View {
         Group {
-            if state.favorites.isEmpty {
+            if state.normalFavorites.isEmpty {
                 EmptyState(icon: "heart", title: "还没有收藏",
                            hint: "在详情页点「加入收藏」就会出现在这里")
             } else {
                 LazyVGrid(columns: gridColumns, alignment: .leading, spacing: 22) {
-                    ForEach(state.favorites) { item in
+                    ForEach(state.normalFavorites) { item in
                         PosterCard(item: item, width: 168) {
                             state.openDetail(item.id)
                         }

@@ -14,7 +14,10 @@ struct CustomLiveView: View {
     @FocusState private var refreshFocused: Bool
 
     var body: some View {
-        let live = state.libraries.filter { $0.category.lowercased() == "live" }
+        let base = state.privateScopeId != nil
+            ? state.libraries.filter { $0.sourceId == state.privateScopeId }
+            : state.normalLibraries
+        let live = base.filter { $0.category.lowercased() == "live" }
         let groups = live.filter { $0.sourceId == sourceId }
         let current = groups.first { $0.id == selectedLibrary?.id && $0.sourceId == selectedLibrary?.sourceId } ?? library
         VStack(alignment: .leading, spacing: 12) {

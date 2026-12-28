@@ -64,6 +64,20 @@ struct ShellView: View {
         // 轮播写入）都从环境取同一个实例；ShellView 自身 body 直接读持有的实例。
         .environmentObject(heroAmbient)
         .background(Theme.bg)
+        .overlay(alignment: .topLeading) {
+            // 隐私会话根页 Esc：无详情打开时退出会话并回到普通源列表；
+            // 详情打开时不拦截 Esc（让详情自己的返回先工作），隐私会话保持。
+            if state.privateScopeId != nil && !state.detailOpen {
+                Button("") {
+                    state.exitPrivateSession(toSources: true)
+                }
+                .keyboardShortcut(.cancelAction)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
         .ignoresSafeArea(.container, edges: .top)
         // 导航展开 / 收起时，正文左缘、顶栏都走同一条 spring 推挤（§6.10）。
         .animation(Theme.navSpring, value: state.railOpen)
@@ -100,7 +114,13 @@ struct ShellView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: state.serverForm?.id)
-        // 确认卡片盖住整窗（含侧栏），和 Windows 的模态确认框一致。
+        // 隐私入口卡片：隐藏列表 / 密码输入 / 隐私管理。
+        .overlay {
+            PrivateSourceOverlays()
+                .environmentObject(state)
+        }
+        .animation(.easeOut(duration: 0.16), value: state.privateOverlay)
+        // 确认卡片盖住整窗（含侧栏与隐私管理弹层），和 Windows 的模态确认框一致。
         .overlay {
             if let request = state.confirm {
                 ConfirmDialogView(request: request,
@@ -130,7 +150,7 @@ struct ShellView: View {
             SyncAutoRunner.trigger(state: state)
         }
         .task(id: sourceIconKey) {
-            await CustomSourceIconStore.shared.refresh(configs: state.settings.sources)
+            await CustomSourceIconStore.shared.refresh(configs: state.normalSources)
         }
         .task {
             while !Task.isCancelled {
@@ -177,7 +197,7 @@ struct ShellView: View {
     }
 
     private var sourceIconKey: String {
-        state.settings.sources.map {
+        state.normalSources.map {
             "\($0.id)|\($0.kind)|\($0.base)|\($0.dataDir ?? "")"
         }.joined(separator: ";")
     }
@@ -307,7 +327,7 @@ private struct RailView: View {
                 .padding(.horizontal, 10)
                 .padding(.top, 18)
 
-            if !state.connections.isEmpty {
+            if !state.normalConnections.isEmpty {
                 Text("服务器")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.faint)
@@ -425,7 +445,7 @@ private struct RailView: View {
     private var nav: some View {
         VStack(spacing: 2) {
             railItem(icon: "house", title: "首页",
-                     selected: state.page == .home) { state.page = .home }
+                     selected: state.page == .home) { state.openHome() }
             railItem(icon: "sparkles", title: "每日推荐",
                      selected: state.page == .daily) { state.page = .daily }
             railItem(icon: "clock.arrow.circlepath", title: "记录",
@@ -449,14 +469,15 @@ private struct RailView: View {
                     badge: badge, action: action)
     }
 
-    /// 展开面板里的服务器列表：和顶栏源胶囊共用 `state.scope`，点某台 = 它的首页。
+    /// 展开面板里的服务器列表：只列非隐私连接，点某台 = 它的普通首页并退出隐私会话。
     private var serverNav: some View {
         VStack(spacing: 2) {
-            ForEach(state.connections) { connection in
+            ForEach(state.normalConnections) { connection in
                 SidebarItem(
                     icon: "rectangle.stack",
                     title: connection.name,
-                    selected: state.page == .home && state.scope == connection.id,
+                    selected: state.page == .home && state.privateScopeId == nil
+                        && state.scope == connection.id,
                     dot: state.pendingConnections.contains(connection.id)
                         ? Theme.faint
                         : (connection.ok ? Theme.success
@@ -479,11 +500,15 @@ private struct RailView: View {
                         targetId: connection.id,
                         draggingId: $draggingId,
                         dropTargetId: $dropTargetId,
-                        move: { id, target in state.moveSource(id, to: target) }
+                        move: { id, target in
+                            guard !state.isPrivateSource(id), !state.isPrivateSource(target) else { return }
+                            state.moveSource(id, to: target)
+                        }
                     )
                 )
                 .contextMenu {
-                    let ids = state.settings.sources.map(\.id)
+                    // 右键移动按可见兄弟 id 计算相邻目标，跳过隐藏的源。
+                    let ids = state.normalSources.map(\.id)
                     let index = ids.firstIndex(of: connection.id)
                     Button("上移") {
                         if let index, index > 0 {
@@ -731,7 +756,7 @@ private struct TopBar: View {
         VStack(alignment: .leading, spacing: 2) {
             scopeRow(id: AppState.scopeAll, name: "全部源", kind: nil, ok: nil)
 
-            ForEach(state.connections) { connection in
+            ForEach(state.normalConnections) { connection in
                 scopeRow(id: connection.id, name: connection.name,
                          kind: connection.kind,
                          iconPng: customIcons.iconPngs[connection.id],
@@ -801,7 +826,7 @@ private struct TopBar: View {
                         .fill(ok ? Theme.success : (offlineIndex ? Theme.accent : Theme.danger))
                         .frame(width: 6, height: 6)
                 }
-                if state.scope == id {
+                if state.privateScopeId == nil && state.scope == id {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.accentInk)

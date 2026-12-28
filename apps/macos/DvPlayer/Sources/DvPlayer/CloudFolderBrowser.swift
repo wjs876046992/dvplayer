@@ -23,6 +23,7 @@ struct CloudFolderBrowser: View {
     var onBack: (() -> Void)?
     let onOpenLibrary: (Int64, String) -> Void
     let onOpenDetail: (String) -> Void
+    var catalogSources: [SourceConfig]? = nil
 
     @State private var path: [ExplorerLevel]
     @State private var grid = true
@@ -41,7 +42,8 @@ struct CloudFolderBrowser: View {
     @State private var directoryPicker: DirectoryPickerRequest?
     @State private var pendingDeleteShortcut: CatalogShortcut?
 
-    init(itemId: String, title: String, onBack: @escaping () -> Void) {
+    init(itemId: String, title: String, onBack: @escaping () -> Void,
+         catalogSources: [SourceConfig]? = nil) {
         let node = CatalogNode.fromLegacyItemId(itemId, title: title)
             ?? CatalogNode(source: itemId.split(separator: ":").first.map(String.init) ?? "",
                            raw: "0", name: title, kind: "folder", itemId: itemId)
@@ -50,10 +52,12 @@ struct CloudFolderBrowser: View {
         self.onBack = onBack
         self.onOpenLibrary = { _, _ in }
         self.onOpenDetail = { id in AppState.shared.homeDetailId = id }
+        self.catalogSources = catalogSources
         _path = State(initialValue: [ExplorerLevel(node: node)])
     }
 
     init(node: CatalogNode, title: String? = nil,
+         catalogSources: [SourceConfig]? = nil,
          onBack: @escaping () -> Void,
          onOpenLibrary: @escaping (Int64, String) -> Void,
          onOpenDetail: @escaping (String) -> Void,
@@ -64,6 +68,7 @@ struct CloudFolderBrowser: View {
         }
         self.rootNode = node
         self.embedded = embedded
+        self.catalogSources = catalogSources
         self.onBack = onBack
         self.onOpenLibrary = onOpenLibrary
         self.onOpenDetail = onOpenDetail
@@ -130,6 +135,7 @@ struct CloudFolderBrowser: View {
             CatalogCreateSheet(initialRoot: request.root,
                                selectedRoots: request.roots,
                                autoScrape: request.scrape,
+                               catalogSources: catalogSources,
                                onCreated: { id, title in
                                    createRequest = nil
                                    onOpenLibrary(id, title)
@@ -140,11 +146,12 @@ struct CloudFolderBrowser: View {
             CatalogScrapeModeSheet(libraryId: request.libraryId,
                                    libraryName: request.libraryName,
                                    node: request.node,
+                                   catalogSources: catalogSources,
                                    onDone: { scrapeRequest = nil; onOpenLibrary(request.libraryId, request.libraryName) })
             .environmentObject(state)
         }
         .sheet(item: $directoryPicker) { request in
-            CatalogDirectoryPicker(request: request)
+            CatalogDirectoryPicker(request: request, catalogSources: catalogSources)
                 .environmentObject(state)
         }
         .confirmationDialog("取消固定快捷文件夹？", isPresented: Binding(
@@ -153,7 +160,8 @@ struct CloudFolderBrowser: View {
             Button("取消固定", role: .destructive) {
                 if let shortcut = pendingDeleteShortcut {
                     Task {
-                        try? await MacCatalogClient.shortcut(state: state, id: shortcut.id, action: "remove")
+                        try? await MacCatalogClient.shortcut(state: state, id: shortcut.id, action: "remove",
+                                                  sourcesOverride: catalogSources)
                         pendingDeleteShortcut = nil
                         await refreshMarks()
                     }
@@ -508,14 +516,16 @@ struct CloudFolderBrowser: View {
         if let shortcut = pinnedShortcuts[node.raw] {
             Button("取消固定") {
                 Task {
-                    try? await MacCatalogClient.shortcut(state: state, id: shortcut.id, action: "remove")
+                    try? await MacCatalogClient.shortcut(state: state, id: shortcut.id, action: "remove",
+                                                  sourcesOverride: catalogSources)
                     await refreshMarks()
                 }
             }
         } else {
             Button("固定到首页") {
                 Task {
-                    try? await MacCatalogClient.pin(state: state, node: node)
+                    try? await MacCatalogClient.pin(state: state, node: node,
+                                         sourcesOverride: catalogSources)
                     await refreshMarks()
                 }
             }
@@ -549,7 +559,8 @@ struct CloudFolderBrowser: View {
                 }
                 Button("扫描此目录 · \(displayTitle(library))") {
                     Task {
-                        _ = try? await MacCatalogClient.scan(state: state, id: library.id, node: node)
+                        _ = try? await MacCatalogClient.scan(state: state, id: library.id, node: node,
+                                                   sourcesOverride: catalogSources)
                         onOpenLibrary(library.id, displayTitle(library))
                     }
                 }
@@ -557,8 +568,10 @@ struct CloudFolderBrowser: View {
                 Button("添加到 · \(displayTitle(library))") {
                     Task {
                         do {
-                            try await MacCatalogClient.bind(state: state, id: library.id, node: node)
-                            _ = try await MacCatalogClient.scan(state: state, id: library.id, node: node)
+                            try await MacCatalogClient.bind(state: state, id: library.id, node: node,
+                                                  sourcesOverride: catalogSources)
+                            _ = try await MacCatalogClient.scan(state: state, id: library.id, node: node,
+                                                   sourcesOverride: catalogSources)
                             onOpenLibrary(library.id, displayTitle(library))
                         } catch {
                             errorText = error.localizedDescription
@@ -671,10 +684,12 @@ struct CloudFolderBrowser: View {
         let roots = orderedSelection()
         guard !roots.isEmpty else { return }
         for node in roots {
-            do { try await MacCatalogClient.bind(state: state, id: library.id, node: node) }
+            do { try await MacCatalogClient.bind(state: state, id: library.id, node: node,
+                                                  sourcesOverride: catalogSources) }
             catch { break }
         }
-        let _ = try? await MacCatalogClient.scan(state: state, id: library.id)
+        let _ = try? await MacCatalogClient.scan(state: state, id: library.id,
+                                                sourcesOverride: catalogSources)
         endSelection()
         onOpenLibrary(library.id, displayTitle(library))
     }
@@ -779,7 +794,8 @@ struct CloudFolderBrowser: View {
         do {
             let page = try await MacCatalogClient.page(
                 state: state, node: level.node, cursor: cursor, limit: 100,
-                sort: nextSort, descending: nextDescending, refresh: reset)
+                sort: nextSort, descending: nextDescending, refresh: reset,
+                sourcesOverride: catalogSources)
             guard token == generation, path.count > index else { return }
             level.items = page.nodes
             level.cursor = page.next
@@ -796,7 +812,7 @@ struct CloudFolderBrowser: View {
 
     private func refreshMarks() async {
         do {
-            home = try await MacCatalogClient.home(state: state)
+            home = try await MacCatalogClient.home(state: state, sourcesOverride: catalogSources)
         } catch {
             // 标记读取失败不应该挡住目录浏览；菜单仍可创建 / 打开媒体库。
             if home == nil { home = CatalogHome() }

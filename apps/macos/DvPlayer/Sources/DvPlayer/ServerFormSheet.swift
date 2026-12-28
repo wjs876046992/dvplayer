@@ -47,6 +47,10 @@ struct ServerFormSheet: View {
     @State private var mainLineName: String
     /// STRM 库：是否允许手动刮削时联网请求 TMDB。
     @State private var onlineScrape: Bool
+    /// 隐私服务器开关与独立的本地防窥密码草稿（绝不写入登录密码 `password`）。
+    @State private var isPrivate: Bool
+    @State private var privacyPassword = ""
+    @State private var saveError: String?
     @State private var collage = LibraryCollageOptions()
     /// 「高级选项」分组是否展开：默认折叠；编辑已有源时若代理 / 备用线路 /
     /// 别名 / 联网刮削 / 海报墙已有值，onAppear 会自动展开，不藏起已填的数据。
@@ -94,6 +98,10 @@ struct ServerFormSheet: View {
             .map { LineDraft(name: config?.lineNames?[$0] ?? "", url: $0) })
         _mainLineName = State(initialValue: config.flatMap { $0.lineNames?[$0.base] } ?? "")
         _onlineScrape = State(initialValue: config?.onlineScrape ?? false)
+        // 普通表单只服务可见源，隐私开关默认关；开关关闭时密码草稿为空。
+        _isPrivate = State(initialValue: false)
+        _privacyPassword = State(initialValue: "")
+        _saveError = State(initialValue: nil)
         _advancedExpanded = State(initialValue: false)
         _formFlip = State(initialValue: config == nil ? 90 : 0)
     }
@@ -593,6 +601,36 @@ struct ServerFormSheet: View {
                 }
             }
 
+            if kind != "custom" {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("隐私服务器", isOn: $isPrivate)
+                        .font(.system(size: Tokens.card))
+                        .foregroundStyle(Theme.text)
+                        .toggleStyle(DvSwitchStyle())
+                        .onChange(of: isPrivate) { on in
+                            if !on { privacyPassword = "" }
+                        }
+                        .help("开启后从普通列表、首页与搜索中隐藏，只能长按源列表标题进入")
+
+                    if isPrivate {
+                        SecretInputField(placeholder: "留空表示无需隐私密码",
+                                         text: $privacyPassword)
+                            .disabled(!isPrivate)
+                        Text("隐私密码只保存在本机，与登录密码无关，不会随同步上传；留空则进入时免密。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.faint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            if let saveError {
+                Text(saveError)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             HStack(spacing: 10) {
                 Button(saving ? "保存中…" : (isExisting ? "保存" : "添加并连接")) { save() }
                     .buttonStyle(PrimaryButtonStyle())
@@ -700,15 +738,26 @@ struct ServerFormSheet: View {
             config.lineNames = cleanedLineNames
         }
 
+        saveError = nil
+        guard privacyPassword.count <= PrivacyPassword.maxPasswordLength else {
+            saveError = "隐私密码不能超过 256 个字符"
+            return
+        }
         saving = true
         let savedCollage = collage
+        let privacyOn = kind != "custom" && isPrivate
+        let privacyDraft = isPrivate ? privacyPassword : ""
         Task {
-            let ok = await state.saveSource(config, collage: savedCollage)
+            let ok = await state.saveSourceWithPrivacy(
+                config, collage: savedCollage,
+                makePrivate: privacyOn, privacyPassword: privacyDraft)
             // 连接在后台继续（可能被慢源拖很久），这里只负责把表单收起来。
             saving = false
-            // Keychain 写失败时表单留在原处，AppState 已弹了原因；
-            // 只有真存进去才关表单报「已保存」。
-            guard ok else { return }
+            // 隐私记录或源配置写入失败时表单留在原处并保留输入；只有真存进去才关表单。
+            guard ok else {
+                saveError = "保存失败，原输入已保留，请根据提示检查后重试"
+                return
+            }
             closeForm()
             state.showToast("已保存")
         }

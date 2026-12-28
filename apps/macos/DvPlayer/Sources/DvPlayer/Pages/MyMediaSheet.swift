@@ -21,8 +21,10 @@ struct MyMediaSheet: View {
     @State private var confirmReset = false
 
     private var rawLibraries: [MediaLibrary] {
-        (isAll ? state.libraries : state.libraries(of: scope))
-            .filter(HomeLibraries.isHomeCategory)
+        let base = isAll
+            ? state.normalLibraries
+            : state.libraries(of: scope).filter { state.privateScopeId == scope || !state.isPrivateSource($0.sourceId) }
+        return base.filter(HomeLibraries.isHomeCategory)
     }
 
     private var resolved: [ResolvedHomeLibrary] {
