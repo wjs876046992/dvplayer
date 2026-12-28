@@ -17,6 +17,11 @@ import org.robolectric.RuntimeEnvironment
  * [awaitUi] 收敛后台线程（Dispatchers.IO / 加载线程）写回的状态：轮询
  * waitForIdle + 短睡直到条件成立。发现页 matchAll、资料页资料抓取、首页
  * feed 加载这类落点时机不由帧钉住，用它的超时分支报错比语义断言报错好读。
+ *
+ * 「所有文件访问」授权态：JVM 上没有 [android.os.Environment.isExternalStorageManager]
+ * 的 shadow（真跑会抛），每个用例前经 [allFilesAccessQuery] 测试缝注入
+ * 缺省未授权（新装应用的初始态），跑完还原生产缺省——组合设置页 /
+ * 源表单的类不必各自记着注入。用例要授权态就在使用前改缝。
  */
 abstract class TvScreenTestBase {
 
@@ -24,6 +29,19 @@ abstract class TvScreenTestBase {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     protected val context: Context get() = RuntimeEnvironment.getApplication()
+
+    /** 生产缺省实现：任何用例改动测试缝之前捕获，[tearDown] 还原用。 */
+    private val productionAllFilesAccessQuery = allFilesAccessQuery
+
+    @org.junit.Before
+    fun seedUngrantedAllFilesAccess() {
+        allFilesAccessQuery = { false }
+    }
+
+    @org.junit.After
+    fun restoreAllFilesAccessQuery() {
+        allFilesAccessQuery = productionAllFilesAccessQuery
+    }
 
     /** 收敛渲染与挂起的工作（不动虚拟时间）。 */
     protected fun settle() = compose.waitForIdle()

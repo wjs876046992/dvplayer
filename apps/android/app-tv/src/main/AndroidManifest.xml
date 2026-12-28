@@ -4,11 +4,19 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <!-- 共享存储读权限只在 Android 12L（API 32）及以下有意义：API 33 起系统
+         忽略本权限（媒体文件改走 READ_MEDIA_* 细粒度权限，任意目录走
+         「所有文件访问」）。maxSdkVersion 把兼容边界声明清楚，权限判定与
+         申请入口也按此分档（30+ 所有文件访问、23–29 运行时框）；与手机端
+         同一声明。 -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
     <!-- 本地源在共享存储里直接扫目录（视频、.strm、.nfo 等任意文件，与手机
          端同口径）。Android 11+ 的媒体读取权限只覆盖媒体文件，任意目录要靠
-         「所有文件访问」；TV 侧暂无应用内申请入口，当前经系统「特殊应用权限
-         → 所有文件访问」授予（调试环境可用 appops 直授）。 -->
+         「所有文件访问」；应用内申请入口在设置页媒体源区块「存储权限」行
+         （跳系统「所有文件访问」设置页，回前台重校验；精简固件没有该设置页
+         时提示手动开启。调试环境可用 appops 直授）。 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- :player 的 MediaSessionController 发媒体通知（与手机端同一份）：
          Android 13+ 发通知必须持有 POST_NOTIFICATIONS（lint NotificationPermission）。 -->

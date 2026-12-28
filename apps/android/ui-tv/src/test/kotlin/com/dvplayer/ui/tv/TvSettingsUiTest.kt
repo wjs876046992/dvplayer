@@ -31,6 +31,7 @@ import com.dvplayer.design.DvToastHost
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -40,7 +41,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * 设置页的交互覆盖：媒体源区块（空态 / 源行 / 切源弹层 / 添加入口）、
+ * 设置页的交互覆盖：媒体源区块（空态 / 源行 / 切源弹层 / 添加入口 /
+ * 存储权限行的状态展示、跳转意图与 ON_RESUME 重校验）、
  * 发现字段输入弹层（落盘与行值翻转）、播放区块（缓存 / 缓冲档位弹层、
  * 两个开关）、输入区块（键盘行两值展示；无可用 IME 时系统键盘选不上、
  * 留在屏幕键盘）、外观（自定义色恢复默认、色块选色）、关于区块（下载加速
@@ -235,6 +237,50 @@ class TvSettingsUiTest : TvScreenTestBase() {
         compose.onNodeWithText("重新连接").assertExists()
         compose.onNodeWithText("删除").assertExists()
         compose.onNodeWithText("取消").assertExists()
+    }
+
+    // ------------------------------------------------------------ 存储权限
+
+    @Test
+    fun `storage permission row shows the ungranted state and guidance`() {
+        renderSettings()
+        scrollSettingsIntoView("存储权限")
+        // 缺省未授权；引导文案按 API 档指向「所有文件访问」（sdk 35 走 30+ 档）。
+        compose.onNodeWithText("未授权").assertExists()
+        compose.onNodeWithText("所有文件访问", substring = true).assertExists()
+    }
+
+    @Test
+    fun `storage permission row opens the per-app all files access page`() {
+        renderSettings()
+        scrollSettingsIntoView("存储权限")
+        compose.onNodeWithText("存储权限").performClick()
+        // 30+ 档：跳本应用专属的「所有文件访问」设置页（带 package: 数据）。
+        val started = org.robolectric.Shadows.shadowOf(compose.activity).nextStartedActivity
+        assertNotNull(started)
+        assertEquals(
+            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            started.action,
+        )
+        assertEquals("package:${context.packageName}", started.dataString)
+    }
+
+    @Test
+    fun `returning from the settings page revalidates the storage permission row`() {
+        renderSettings()
+        scrollSettingsIntoView("存储权限")
+        compose.onNodeWithText("存储权限").performClick()
+        // 从设置页回来时没开：重校验后仍是未授权。
+        compose.onNodeWithText("未授权").assertExists()
+        // 「系统设置」里授予后回前台（ON_RESUME）：重校验，行值跟上。
+        allFilesAccessQuery = { true }
+        val registry = compose.activity.lifecycle as androidx.lifecycle.LifecycleRegistry
+        registry.currentState = androidx.lifecycle.Lifecycle.State.STARTED
+        compose.waitForIdle()
+        registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        compose.waitForIdle()
+        compose.onNodeWithText("已授权").assertExists()
+        compose.onNodeWithText("未授权").assertDoesNotExist()
     }
 
     // ------------------------------------------------------------ 发现

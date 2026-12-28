@@ -3292,3 +3292,48 @@ TV 播放页三项改动，都落在 app-tv / ui-tv，共享核心与其它端�
   暂停时不显示。
 - **验证**（tv4k 模拟器 x86_64）：起播瞬间 / 准备态黑底 + 文字可见；播放中
   缓冲态同样无背景、转圈 + 文字可读（截图存证）。
+
+### 10.15 TV 存储权限：设置页「存储权限」行 + 源表单保存前拦截（2026-12-28）
+
+手机侧的共享存储读权限申请入口（添加本地源表单内「去授权」按钮）此前在
+TV 端没有对应物：TV 用户只能自己去系统设置里找「特殊应用权限 → 所有文件
+访问」，固件差异大时根本找不到。本条把 TV 端补齐，口径与手机侧同族
+（API 30+ 走「所有文件访问」、API 23–29 走 READ_EXTERNAL_STORAGE 运行时框），
+并统一两端清单声明。
+
+- **设置页入口**（`TvSettings` 媒体源区块）：「存储权限」行，行值为授权态
+  （已授权 / 未授权），按当前 API 档给引导文案；点击跳系统「所有文件访问」
+  设置页。跳转链与手机侧一致：先试本应用专属页意图
+  （`ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` + `package:` 数据），
+  打不开再试全量列表页意图；都失败则提示用户到系统设置手动开启——精简
+  固件没有该页面时不硬造路径，如实报告。
+- **回前台重校验**：从系统页返回（ON_RESUME）时重读授权态刷新行值，
+  与手机侧口径一致；不靠回调、只认前台时点的真实状态。
+- **源表单保存前拦截**（`TvSourceFormDialog`）：本地源先查共享存储授权
+  再查目录可读（`tvLocalSubmitError`）。顺序不能反——未授权时共享存储
+  路径对应用整体不可见，`File.exists()` 也会报不存在，先查可读性会误报
+  「目录不存在」；拦截报错指向「设置 → 媒体源 → 存储权限」。应用私有目录
+  不需要共享存储权限，没授权也照常放行（可读性校验不变）。
+- **清单声明统一**（app-phone / app-tv 两份 AndroidManifest）：
+  READ_EXTERNAL_STORAGE 加 `android:maxSdkVersion="32"`——API 33 起系统
+  忽略本权限（媒体文件改走 READ_MEDIA_* 细粒度权限，任意目录走「所有文件
+  访问」），声明兼容边界。TV 清单里「暂无应用内申请入口」的注释同步更新。
+- **测试缝**（`TvStoragePermission.allFilesAccessQuery`）：「所有文件访问」
+  授权态查询（`Environment.isExternalStorageManager`，binder 调用）抽成
+  可注入的测试缝。Robolectric 对这个方法没有 shadow（真跑抛 AIOOBE）；
+  给 Environment 挂自定义 shadow 又会破坏内置 ShadowEnvironment 对
+  `getExternalStoragePublicDirectory` 的拦截（`ShadowContextImpl.getExternalFilesDir`
+  跟着抛）。单测在 setUp 注入受控实现、跑完还原生产缺省（TV 屏幕测试
+  底座 `TvScreenTestBase` 统一做，缺省未授权）。
+- **单测**：`TvStoragePermissionTest`（共享存储路径判定、私有根排除、
+  意图构造、分 API 档授权态、保存前拦截）+ `TvSettingsUiTest` 3 例
+  （行形态、跳转意图、ON_RESUME 重校验）+ `TvSourceManagerUiTest` 2 例
+  （未授权拦截报错、已授权落到可读性校验）；`:ui-tv` / `:app-tv` / `:data`
+  全量单测绿。
+- **验证**（tv4k 模拟器，API 36 ATV x86_64）：appops 置 deny 后行显示
+  「未授权」+ 引导文案；DPAD 聚焦、OK 点击落到 ATV 的
+  `AllFilesAccessActivity`（该镜像有专属页；列表页意图在此镜像上不可解析，
+  与跳转链第一候选一致）；系统页开开关后返回，行值重校验翻转为「已授权」
+  （链路实测验证过，截图未落盘存证）。
+- **遗留**：真盒 192.168.0.217 不可达（ping 丢包、adb connect 超时），
+  真机形态未复核；列表页意图在部分 ATV 镜像上不存在，仅专属页可解析。
