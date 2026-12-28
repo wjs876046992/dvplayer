@@ -14,12 +14,12 @@
 | local               | 石板灰 | 文件夹 |
 | smb / cifs          | 深蓝 | 共享（三点连线） |
 | nfs                 | 琥珀橙 | 硬盘 |
-| webdav              | 青 | 云 |
+| webdav              | WebDAV 项目历史 logo（蓝云 + web DAV 字样，透明底），直接用原图 |
 | strm                | 洋红 | 文件页 + 播放三角（.strm 是文本文件指向流地址） |
 | custom              | 靛紫 | 代码尖括号 `</>`（与 Windows 工程里原有 custom.png 同一设计） |
 | iptv                | 红 | 电视 + 天线（LIVE 红） |
 
-strm / custom / iptv 没有官方公开标识，按 smb / nfs / webdav 的先例用
+strm / custom / iptv 没有官方公开标识，按 smb / nfs 的先例用
 协调一致的通用标记，不硬凑品牌标。
 
 同一天空下的 GUI 都按同一个尺寸画，所以图标在服务器卡片（42 px）和
@@ -33,11 +33,15 @@ Windows 工程内的 `apps/windows/DvPlayer/Assets/sources/`（WPF 的
 
     python3 scripts/make-source-icons.py
 
-Emby / Jellyfin 不用自己画的三角，直接取官方图：
+Emby / Jellyfin / WebDAV 不用自己画的标记，直接取现成图：
 
 - Emby：<https://emby.media/android-chrome-192x192.png>（官方 app 图标）
 - Jellyfin：<https://jellyfin.org/images/logo.svg> 左边的标志，
   用 `rsvg-convert` 渲染后裁出来（没装就退回自己画的三角）
+- WebDAV：开放协议没有单一官方 logo，用 WebDAV 项目（webdav.org）历史
+  标志——蓝云 + 「web DAV」字样。取自 homarr-labs/dashboard-icons
+  （Apache-2.0）的 `png/webdav.png`，透明底等比居中直接用；归属登记在
+  仓库根 `THIRD-PARTY-NOTICES.txt`。下载失败时退回原来的青底通用云。
 
 115 / 夸克网盘的品牌标志从官方 app 图标里抠（App Store 官方 artwork）：
 
@@ -70,6 +74,10 @@ WINDOWS = ROOT / "apps" / "windows" / "DvPlayer" / "Assets" / "sources"
 LOGO_URL = "https://static2.fnnas.com/official/fnos-logo.png"
 EMBY_URL = "https://emby.media/android-chrome-192x192.png"
 JELLYFIN_URL = "https://jellyfin.org/images/logo.svg"
+# WebDAV 项目历史标志（webdav.org 的蓝云 + web DAV 字样）。
+# Simple Icons / Iconify 都没有 webdav 条目，这张是开源仪表盘图标库里
+# 唯一成形的真实标志（Apache-2.0）。
+WEBDAV_URL = "https://raw.githubusercontent.com/homarr-labs/dashboard-icons/main/png/webdav.png"
 # 官方横版 wordmark：「PLEX」字样 + 中间的金色双尖角。只抠金色那块当图标。
 PLEX_URL = "https://www.plex.tv/wp-content/themes/plex/assets/img/plex-logo.svg"
 # App Store 官方 artwork 查询接口（115 网盘 / 夸克网盘）。
@@ -281,13 +289,19 @@ def fetch(url: str, cache_name: str) -> bytes | None:
 
 
 def official_mark(kind: str) -> Image.Image | None:
-    """Emby / Jellyfin / Plex 的官方图标（透明背景，自己带颜色）。"""
+    """Emby / Jellyfin / Plex / WebDAV 的官方图标（透明背景，自己带颜色）。"""
     if kind == "emby":
         data = fetch(EMBY_URL, ".emby-official.png")
         if not data:
             return None
         icon = Image.open(io.BytesIO(data)).convert("RGBA")
         return icon
+
+    if kind == "webdav":
+        data = fetch(WEBDAV_URL, ".webdav-official.png")
+        if not data:
+            return None
+        return Image.open(io.BytesIO(data)).convert("RGBA")
 
     if kind == "plex":
         return plex_mark()
@@ -487,6 +501,7 @@ def build() -> list[Path]:
         ("local", "#4A5568", None, "folder"),
         ("smb", "#2B6CB0", None, "share"),
         ("nfs", "#C05621", None, "disk"),
+        # WebDAV 用现成的历史标志（见 official_mark）；这里的颜色 / 云是下载失败时的兜底。
         ("webdav", "#0E7490", None, "cloud"),
         # 没有官方标识的三种：协调一致的通用标记（见文件头表格）。
         ("strm", "#DB2777", None, "strm"),
@@ -498,15 +513,17 @@ def build() -> list[Path]:
     ]
 
     for kind, color, second, mark_kind in specs:
-        # Emby / Jellyfin / Plex 直接用官方图标（圆角方块是给剩下几种的）。
-        if kind in ("emby", "jellyfin", "plex"):
+        # Emby / Jellyfin / Plex / WebDAV 直接用现成图标（圆角方块是给剩下几种的）。
+        if kind in ("emby", "jellyfin", "plex", "webdav"):
             official = official_mark(kind)
             # Jellyfin 的三角本身四周就留白，撑满 128；Emby 的菱形顶到边，留一点。
             # Plex 的金色尖角又高又窄，撑满会顶到边；留一圈和 Emby 差不多的空。
-            ratio = {"emby": 0.92, "plex": 0.80}.get(kind, 1.0)
+            # WebDAV 的蓝云也顶到边，同 Emby 留一点。
+            ratio = {"emby": 0.92, "plex": 0.80, "webdav": 0.92}.get(kind, 1.0)
             icon = (fit_centered(official, SIZE, ratio)
                     if official is not None
-                    else finish(rounded_plate(color, second), _triangle_mark(big)))
+                    else finish(rounded_plate(color, second),
+                                _mark_for(kind, mark_kind, big)))
         elif kind in ("p115", "quark"):
             # 官方标志抠白色剪影；下载 / 抠图失败时退回通用云。
             icon = cloud_drive_icon(kind) or finish(

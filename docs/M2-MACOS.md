@@ -331,7 +331,8 @@ core.playSource() ──► PlaySource(url, headers, position, duration, 轨道)
   自检：`DVPLAYER_PLAY=bogus DVPLAYER_PLAY_RETRY=1`，日志应出现 `[Play] retry`
   且错误面板仍在。
 - 服务器图标：服务器卡片和侧栏名字左边都显示源自己的图标（飞牛官方牛头 / Emby
-  官方绿菱形 / Jellyfin 官方紫青三角 / 本地文件夹 / SMB 共享 / NFS 硬盘 / WebDAV 云）。
+  官方绿菱形 / Jellyfin 官方紫青三角 / WebDAV 历史标志（蓝云 + web DAV 字样）/
+  本地文件夹 / SMB 共享 / NFS 硬盘）。
   图标文件是仓库 `assets/sources/` 下同一份（`scripts/make-source-icons.py` 生成，
   两端共用），`build.sh` 拷进 `Contents/Resources/sources/`，代码走
   `SourceIcon`。侧栏的连接状态点叠在图标右下角。

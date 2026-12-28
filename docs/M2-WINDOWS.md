@@ -341,8 +341,9 @@ HTTP 状态码；登录请求被反代重定向（http → https）时还会追�
   出编辑表单、页面不跳；拖第一张到第二张 → 顺序互换且仍在服务器页。
 - **服务器图标**：服务器卡片和侧栏名字左边都显示源自己的图标。飞牛用官方牛头
   （品牌蓝底 + 白色剪影），Emby 用官方 app 图标（绿菱形 + 白三角），Jellyfin 用
-  官方标志（紫 → 青三角），本地 / SMB / NFS / WebDAV 各是文件夹 / 共享 / 硬盘 / 云。
-  Emby / Jellyfin 不再自己画三角，直接取官方素材。图标由
+  官方标志（紫 → 青三角），WebDAV 用项目历史标志（蓝云 + web DAV 字样，
+  取自 homarr-labs/dashboard-icons，Apache-2.0），本地 / SMB / NFS 各是
+  文件夹 / 共享 / 硬盘。Emby / Jellyfin 不再自己画三角，直接取官方素材。图标由
   `scripts/make-source-icons.py` 生成到 `Assets/sources/`（macOS 打包用仓库里同一份
   `assets/sources/`）。侧栏的状态点从名字前面挪到图标右下角：连上绿点、失败红点。
 - **Emby / Jellyfin 的报错按源类型显示**：两者共用同一份适配器，以前 Jellyfin

@@ -59,8 +59,9 @@ final class CustomSourceIconStore: ObservableObject {
 /// 服务器图标：`Contents/Resources/sources/<kind>.png`，和 Windows 用同一份图
 /// （`scripts/make-source-icons.py` 同时写到仓库 `assets/sources/` 与 Windows 工程）。
 ///
-/// 飞牛 / Emby / Jellyfin / Plex / 115 / 夸克用官方标志，本地 / SMB / NFS /
-/// WebDAV / STRM / 自定义 / IPTV 各有一个通用标记；不认识的种类退到本地文件夹。
+/// 飞牛 / Emby / Jellyfin / Plex / 115 / 夸克用官方标志，WebDAV 用项目
+/// 历史标志（蓝云 + web DAV 字样），本地 / SMB / NFS / STRM / 自定义 /
+/// IPTV 各有一个通用标记；不认识的种类退到本地文件夹。
 struct SourceIcon: View {
     let kind: String
     var size: CGFloat = 40

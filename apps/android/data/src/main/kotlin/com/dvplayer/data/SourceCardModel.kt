@@ -63,7 +63,8 @@ fun sourceBrandColor(kind: String, fallback: Color): Color = when (kind.lowercas
     "strm" -> Color(0xFFDB2777)
     "smb", "cifs" -> Color(0xFF2A6CB8)
     "nfs" -> Color(0xFFC05020)
-    "webdav" -> Color(0xFF0F7A96)
+    // 图标是 WebDAV 历史标志的蓝云，取它的品牌蓝。
+    "webdav" -> Color(0xFF3681F7)
     "custom" -> Color(0xFF5857E4)
     "iptv" -> Color(0xFFDC2626)
     else -> fallback

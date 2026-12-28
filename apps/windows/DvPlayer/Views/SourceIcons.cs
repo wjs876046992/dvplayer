@@ -6,8 +6,9 @@ namespace DvPlayer.Views;
 
 /// <summary>
 /// 服务器图标：按源的种类取仓库里生成的 PNG（`scripts/make-source-icons.py`）。
-/// 飞牛 / Emby / Jellyfin / Plex / 115 / 夸克用官方标志，本地 / SMB / NFS /
-/// WebDAV / STRM / 自定义 / IPTV 各有一个通用标记。WPF 的 `Image Source`
+/// 飞牛 / Emby / Jellyfin / Plex / 115 / 夸克用官方标志，WebDAV 用项目
+/// 历史标志（蓝云 + web DAV 字样），本地 / SMB / NFS / STRM / 自定义 /
+/// IPTV 各有一个通用标记。WPF 的 `Image Source`
 /// 只认工程内资源，图标由脚本同时写进 `Assets/sources/`，csproj 里作为
 /// Resource 编进程序集。
 /// </summary>
