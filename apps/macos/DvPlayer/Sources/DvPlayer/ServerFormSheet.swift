@@ -615,7 +615,6 @@ struct ServerFormSheet: View {
                     if isPrivate {
                         SecretInputField(placeholder: "留空表示无需隐私密码",
                                          text: $privacyPassword)
-                            .disabled(!isPrivate)
                         Text("隐私密码只保存在本机，与登录密码无关，不会随同步上传；留空则进入时免密。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.faint)

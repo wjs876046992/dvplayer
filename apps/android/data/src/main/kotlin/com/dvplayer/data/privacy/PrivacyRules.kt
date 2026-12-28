@@ -39,7 +39,7 @@ object PrivacyRules {
         records.filter { it.sourceId !in privateIds }
 
     fun filterFavorites(items: List<MediaItem>, privateIds: Set<String>): List<MediaItem> =
-        items.filter { it.sourceId !in privateIds }
+        filterMediaItems(items, privateIds)
 
     fun filterMediaItems(items: List<MediaItem>, privateIds: Set<String>): List<MediaItem> =
         items.filter { it.sourceId !in privateIds }

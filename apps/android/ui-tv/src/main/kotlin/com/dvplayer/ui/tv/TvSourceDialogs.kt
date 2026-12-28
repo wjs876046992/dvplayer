@@ -96,7 +96,6 @@ fun TvSourceManagerDialogs(
 
     manager.form?.let { target ->
         val initialCfg = target.initial
-        // 普通编辑入口拒绝打开已隐藏源（回调收到隐私 id 也不弹表单）。
         if (initialCfg == null || !repo.isPrivateSource(initialCfg.id)) {
             TvSourceFormDialog(
                 initial = initialCfg,

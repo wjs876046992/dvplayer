@@ -1618,9 +1618,6 @@ extension AppState {
             detailItemId = nil
         }
         if scope == config.id { scope = Self.scopeAll }
-        if scope == config.id || settings.lastSourceId == config.id {
-            settings.lastSourceId = Self.scopeAll
-        }
 
         let savedOK = saveSettings()
         guard savedOK else {

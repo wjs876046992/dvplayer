@@ -150,7 +150,7 @@ internal fun TvPrivateSourceDialogs(
             val unlockingId = (current as? TvPrivateFlow.Unlocking)?.sourceId
             TvPrivateSourceListDialog(
                 hidden = hidden,
-                passwordSourceIds = repo.privacyState.filterValues { it.hasPassword }.keys,
+                passwordSourceIds = repo.privacyRecords.filterValues { it.hasPassword }.keys,
                 unlockingId = unlockingId,
                 errorText = listState?.error,
                 initialFocusId = listState?.focusId ?: hidden.firstOrNull()?.id,
@@ -460,7 +460,7 @@ internal fun TvPrivateManageDialog(
     val useIme = tvUseSystemKeyboard(LocalTvKeyboardMode.current, tvHasUsableIme(context))
     TvImeFallbackNotice()
 
-    val hasPassword = repo.privacyState[cfg.id]?.hasPassword == true
+    val hasPassword = repo.privacyRecords[cfg.id]?.hasPassword == true
     var draft by remember { mutableStateOf("") }
     var revealed by remember { mutableStateOf(false) }
     var editingPassword by remember { mutableStateOf(false) }

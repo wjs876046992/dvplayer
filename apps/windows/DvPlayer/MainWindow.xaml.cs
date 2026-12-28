@@ -4559,7 +4559,6 @@ public partial class MainWindow : FluentWindow
         }
     }
 
-    // —— 内存态隐私会话与返回栈裁剪（不写 LastSourceId） ——
 
     /// <summary>当前存活的隐私会话源 id；null 表示无隐私会话。仅内存持有，绝不落盘。</summary>
     internal string? privateScopeId;
@@ -4688,7 +4687,6 @@ public partial class MainWindow : FluentWindow
         var targetPrivate = id != ScopeAll && AppServices.Instance.IsPrivateSource(id);
         if (PrivacySourceRules.OnNormalOpenSource(targetPrivate).Reject)
         {
-            // 普通入口遇隐私 id 拒绝进入；持久指针单独指向隐私 id 也不会因此展示隐私库。
             return;
         }
 

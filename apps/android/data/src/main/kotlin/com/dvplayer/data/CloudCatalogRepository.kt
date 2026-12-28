@@ -50,7 +50,6 @@ class CloudCatalogRepository(
     private val configs: () -> List<SourceConfig>,
     private val scrapePrefs: ScrapePrefs,
     private val onLocalChange: () -> Unit,
-    /** 常规视图下需排除的隐私源 id 提供者（默认不排除，保持独立构造时行为不变）。 */
     private val privateIds: () -> Set<String> = { emptySet() },
     /** 非空时本实例为仅放行单个指定源 id 的作用域视图。 */
     private val scopeSourceId: String? = null,
@@ -60,7 +59,6 @@ class CloudCatalogRepository(
         var callback: ((String) -> String)? = null
     }
 
-    /** 与派生 scoped 视图共享的假核心转发槽，测试对根或子视图设置均生效。 */
     private var gatewayBox: GatewayBox = GatewayBox()
 
     private val appContext = context.applicationContext

@@ -121,7 +121,6 @@ class DiscoverStore(
         } else {
             setOf("movie", "folder")
         }
-        // 候选级剔除隐私源：同名正常片仍留在候选池，隐私源候选绝不优先命中。
         val candidates = result.items.filter { it.kind.lowercase() in wantedKind && !repo.isPrivateSource(it.sourceId) }
         val key = DiscoverApi.normalizeTitle(item.title)
         val year = item.year?.toIntOrNull()

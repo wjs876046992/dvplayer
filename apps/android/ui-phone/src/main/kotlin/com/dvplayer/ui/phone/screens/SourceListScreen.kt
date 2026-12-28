@@ -160,7 +160,7 @@ fun SourceListScreen(
     val normalConfigs = repo.normalConfigs
     val trouble = normalConfigs.count { cfg ->
         val conn = repo.connections[cfg.id]
-        conn == null || (!conn.ok && !conn.offlineIndex)
+        !sourceUsable(conn)
     }
 
     // 线路上下文：卡片上的线路胶囊和 ⋯ 菜单都打开同一个弹层。
@@ -268,7 +268,7 @@ fun SourceListScreen(
     }
 
     val connectedKey = normalConfigs
-        .filter { val c = repo.connections[it.id]; c != null && (c.ok || c.offlineIndex) }
+        .filter { sourceUsable(repo.connections[it.id]) }
         .map { it.id }
         .sorted()
         .joinToString(",")
@@ -414,9 +414,6 @@ fun SourceListScreen(
         }
     }
 
-    // 删源后旧卡不再组合、矩形没人覆写；残留矩形被拖动指针压住时会调
-    // move(id, 已删id)——moveSource 静默 no-op，形成死区。可见源列表一变就把
-    // 已不存在的 id 剪掉。prune 只写 bounds（组合期无人读它），不引发重组。
     LaunchedEffect(normalConfigs) {
         reorder.prune(normalConfigs.mapTo(mutableSetOf()) { it.id })
     }
@@ -425,8 +422,7 @@ fun SourceListScreen(
         LibraryHeader(
             total = normalConfigs.size,
             connected = normalConfigs.count {
-                val c = repo.connections[it.id]
-                c != null && (c.ok || c.offlineIndex)
+                sourceUsable(repo.connections[it.id])
             },
             trouble = trouble,
             connecting = repo.connecting,

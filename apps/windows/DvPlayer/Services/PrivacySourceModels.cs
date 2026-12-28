@@ -50,7 +50,7 @@ public static class PrivacyPasswordHasher
             throw new ArgumentOutOfRangeException(nameof(iterations));
 
         var salt = RandomNumberGenerator.GetBytes(SaltByteLength);
-        var saltHex = ToHex(salt);
+        var saltHex = System.Convert.ToHexString(salt).ToLowerInvariant();
         return new PrivacySourceRecord
         {
             V = 1,
@@ -68,7 +68,7 @@ public static class PrivacyPasswordHasher
         var derived = Rfc2898DeriveBytes.Pbkdf2(
             Encoding.UTF8.GetBytes(password), Convert.FromHexString(saltHex),
             iterations, HashAlgorithmName.SHA256, HashByteLength);
-        return ToHex(derived);
+        return System.Convert.ToHexString(derived).ToLowerInvariant();
     }
 
     public static bool IsPasswordless(PrivacySourceRecord? record) =>
@@ -115,18 +115,6 @@ public static class PrivacyPasswordHasher
         {
             return false;
         }
-    }
-
-    private static string ToHex(byte[] bytes)
-    {
-        var chars = new char[bytes.Length * 2];
-        const string digits = "0123456789abcdef";
-        for (var i = 0; i < bytes.Length; i++)
-        {
-            chars[i * 2] = digits[bytes[i] >> 4];
-            chars[i * 2 + 1] = digits[bytes[i] & 0xF];
-        }
-        return new string(chars);
     }
 
     private static bool IsHexOfLength(string? value, int length) =>

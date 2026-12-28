@@ -2000,7 +2000,6 @@ public partial class SourcesPage : Page
     /// <summary>编辑：把现有源填回表单；密码脱敏回显，不改就保持原样。</summary>
     private void StartEdit(string id, bool scrollIntoView)
     {
-        // 普通编辑入口不打开已隐藏源，收到隐私源 id 直接拒绝。
         if (AppServices.Instance.IsPrivateSource(id))
         {
             return;
@@ -2633,7 +2632,6 @@ public partial class SourcesPage : Page
                 return;
             }
 
-            // 隐私保存跳过自动重连与自动打开库页；普通保存维持原行为。
             if (localPlan!.SkipReconnect || !localPlan.OpenAfterSave)
             {
                 CloseAddPanel();
@@ -2873,7 +2871,6 @@ public partial class SourcesPage : Page
         return true;
     }
 
-    // —— 标题区鼠标长按：按住 500 ms 后松手才打开隐藏服务器列表 ——
 
     private readonly DispatcherTimer _titleLongPressTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private Point _titlePressOrigin;

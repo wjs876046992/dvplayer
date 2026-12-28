@@ -65,7 +65,6 @@ public sealed class AppServices
         }
     }
 
-    // —— 设备本地隐私源与内存态解锁挂载集合 ——
 
     private readonly object _unlockedPrivateGate = new();
     private readonly HashSet<string> _unlockedPrivateIds = new(StringComparer.Ordinal);
@@ -104,15 +103,7 @@ public sealed class AppServices
     }
 
     /// <summary>隐私可见性变化后通知常规页面与侧栏立即重读非隐私列表。</summary>
-    public void NotifyPrivacyVisibilityChanged()
-    {
-        void Raise() => ConnectionChanged?.Invoke(this, EventArgs.Empty);
-        var dispatcher = System.Windows.Application.Current?.Dispatcher;
-        if (dispatcher is not null && !dispatcher.CheckAccess())
-            dispatcher.BeginInvoke(Raise);
-        else
-            Raise();
-    }
+    public void NotifyPrivacyVisibilityChanged() => RaiseConnectionChanged();
 
     private void RaiseConnectionChanged()
     {
@@ -124,6 +115,18 @@ public sealed class AppServices
         else
             handler.Invoke(this, EventArgs.Empty);
     }
+
+    private static SourceConnection ToSourceConnection(SourceConnectDto dto) =>
+        new(
+            dto.Id,
+            dto.Name,
+            dto.Kind,
+            dto.Ok,
+            dto.OfflineIndex ? "网盘离线，仅可浏览本机索引" : dto.Ok ? null : dto.Error ?? "连接失败",
+            dto.LatencyMs,
+            dto.Ok ? DateTime.Now : null,
+            Ms: dto.Ms,
+            OfflineIndex: dto.OfflineIndex);
 
     private void UpsertConnection(SourceConnection connection)
     {
@@ -355,16 +358,7 @@ public sealed class AppServices
                 ? ApiResult<List<SourceConnectDto>>.Success(new List<SourceConnectDto>())
                 : await Task.Run(() => core.AddManyStream(toConnect, dto =>
                 {
-                    Update(new SourceConnection(
-                        dto.Id,
-                        dto.Name,
-                        dto.Kind,
-                        dto.Ok,
-                        dto.OfflineIndex ? "网盘离线，仅可浏览本机索引" : dto.Ok ? null : dto.Error ?? "连接失败",
-                        dto.LatencyMs,
-                        dto.Ok ? DateTime.Now : null,
-                        Ms: dto.Ms,
-                        OfflineIndex: dto.OfflineIndex));
+                    Update(ToSourceConnection(dto));
                 })).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -557,10 +551,7 @@ public sealed class AppServices
 
             var dto = added.Data?.FirstOrDefault(d => d.Id == sourceId) ?? added.Data?.FirstOrDefault();
             SourceConnection connection = dto is not null
-                ? new SourceConnection(
-                    dto.Id, dto.Name, dto.Kind, dto.Ok,
-                    dto.OfflineIndex ? "网盘离线，仅可浏览本机索引" : dto.Ok ? null : dto.Error ?? "连接失败",
-                    dto.LatencyMs, dto.Ok ? DateTime.Now : null, Ms: dto.Ms, OfflineIndex: dto.OfflineIndex)
+                ? ToSourceConnection(dto)
                 : new SourceConnection(sourceId, config.Name, config.Kind, false, added.Error ?? "连接失败");
             UpsertConnection(connection);
 

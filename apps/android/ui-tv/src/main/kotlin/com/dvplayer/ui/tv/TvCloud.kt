@@ -94,6 +94,13 @@ private fun tvCapacityLabel(used: Long?, total: Long?): String {
 internal fun tvCloudCatalogFor(repo: DvRepository, sourceId: String?): CloudCatalogRepository =
     if (sourceId == null) repo.catalog else repo.catalog.scopedForSource(sourceId)
 
+internal fun tvCloudAllowedConfigs(repo: DvRepository, scopedCatalogSourceId: String?): List<com.dvplayer.core.SourceConfig> =
+    if (scopedCatalogSourceId != null) {
+        repo.configs.filter { it.id == scopedCatalogSourceId }
+    } else {
+        repo.normalConfigs.filter { it.kind == "p115" || it.kind == "quark" }
+    }
+
 @Composable
 fun TvCloudHost(
     repo: DvRepository,
@@ -136,11 +143,7 @@ fun TvCloudHost(
             is TvCloudRoute.Create -> TvCloudCreateScreen(
                 repo = repo,
                 initialRoots = route.roots,
-                configs = if (scopedCatalogSourceId != null) {
-                    repo.configs.filter { it.id == scopedCatalogSourceId }
-                } else {
-                    repo.normalConfigs.filter { it.kind == "p115" || it.kind == "quark" }
-                },
+                configs = tvCloudAllowedConfigs(repo, scopedCatalogSourceId),
                 onBack = pop,
                 onCreated = { id ->
                     // 创建完成：替换为媒体库页，便于立即看扫描状态。
@@ -838,11 +841,7 @@ internal fun TvCloudLibrary(
         }
     }
 
-    val dirs = if (scopedCatalogSourceId != null) {
-        repo.configs.filter { it.id == scopedCatalogSourceId }
-    } else {
-        repo.normalConfigs.filter { it.kind == "p115" || it.kind == "quark" }
-    }
+    val dirs = tvCloudAllowedConfigs(repo, scopedCatalogSourceId)
     val kindOptions = listOf(
         "all" to "全部类型", "movie" to "电影", "tv" to "剧集", "home" to "家庭视频", "unknown" to "未识别",
     )

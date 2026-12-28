@@ -242,7 +242,6 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
         reconnectResult?.let { connections[sourceId] = it }
     }
 
-    // ------------------------------------------------------------ 隐私服务器注入点
 
     /** 非空时 [addSource] 抛它（测事务回滚：隐私记录写入成功但源保存抛错）。 */
     var addSourceError: Throwable? = null

@@ -230,7 +230,6 @@ open class DvRepository(
     var sourcesRevision by mutableIntStateOf(0)
         private set
 
-    // ---------------------------------------------------------------- 隐私状态与规则
 
     /**
      * 可观察的不可变隐私记录快照（key = 源 id）。只有持久化写入成功后才替换；
@@ -302,12 +301,10 @@ open class DvRepository(
     /** 常规面是否把某源视为隐私隐藏：存储不健康期间对所有源返回 true。 */
     open fun isPrivateSource(id: String): Boolean {
         if (!privacyStoreHealthy) return true
-        if (configs.firstOrNull { it.id == id }?.kind == "custom") return false
+        val kind = configs.firstOrNull { it.id == id }?.kind
+        if (kind != null && !PrivacyRules.supportsPrivacyKind(kind)) return false
         return id in privacyRecords
     }
-
-    /** [isPrivateSource] 的简写别名。 */
-    fun isPrivate(id: String): Boolean = isPrivateSource(id)
 
     /** 每次选择/提交时读取存储中的最新单条记录，不依赖打开弹窗时的内存快照。 */
     open fun latestPrivacyRecord(sourceId: String): PrivacySourceRecord? = privacyStore.get(sourceId)
@@ -347,7 +344,7 @@ open class DvRepository(
             }
             try {
                 addSource(config)
-                val mounted = connections[config.id]?.let { it.ok || it.offlineIndex } == true
+                val mounted = sourceUsable(connections[config.id])
                 if (mounted) unlockedPrivateIds = unlockedPrivateIds + config.id
                 reloadPrivacyRecords()
                 Result.success(Unit)
@@ -423,7 +420,7 @@ open class DvRepository(
         libraries.forEach { merged[it.id] = it }
         newLibs.forEach { merged[it.id] = it }
         libraries = merged.values.toList()
-        if (trackUnlocked && (conn.ok || conn.offlineIndex)) {
+        if (trackUnlocked && sourceUsable(conn)) {
             unlockedPrivateIds = unlockedPrivateIds + config.id
         } else if (!trackUnlocked) {
             unlockedPrivateIds = unlockedPrivateIds - config.id
@@ -447,7 +444,6 @@ open class DvRepository(
 
     /**
      * 把单个源通过 `h.addMany` 增量加入当前主 hub（返回该源连接结果与属于该源的库列表）。
-     * 拆成 `internal open` 数据接口供 JVM 测试子类替换，避免加载 JNI；返回 null 表示 hub 不可用。
      */
     internal open suspend fun addPreparedToHub(config: SourceConfig): Pair<SourceConnection, List<MediaLibrary>>? =
         withContext(Dispatchers.IO) {
@@ -475,7 +471,7 @@ open class DvRepository(
 
     /** 常规 `discover` 参数收敛便捷入口；UI 在 `plan.localEmpty` 为 true 时本地返回空页。 */
     open fun buildNormalDiscoverPlan(scope: SearchScopePlan): NormalDiscoverPlan {
-        val mountedIds = connections.filterValues { it.ok || it.offlineIndex }.keys
+        val mountedIds = connections.filterValues { sourceUsable(it) }.keys
         return PrivacyRules.buildNormalDiscoverPlan(
             scope = scope,
             privateIds = effectivePrivateIds(),
@@ -1207,7 +1203,6 @@ open class DvRepository(
     /**
      * 详情页版本列表（常规面）：`currentOnly` 走 current_versions，否则走 item_sources
      * 并补上离线 / 未连接源的已知不可用行（不预取任何播放直链）。隐私源版本一律剔除。
-     * 保留两参签名供既有测试子类覆写；隐私会话内查询请调三参重载。
      */
     open suspend fun detailVersions(itemId: String, currentOnly: Boolean): List<ItemSource> =
         detailVersions(itemId, currentOnly, null)
@@ -1264,7 +1259,6 @@ open class DvRepository(
         PrivacyRules.filterItemSources(rows, effectivePrivateIds(), itemId, privateSessionSourceId)
     }
 
-    /** 以下 hub 取数小钩子保持非 JNI 数据返回，便于 JVM 单测覆写验证过滤与状态协调。 */
     internal open suspend fun queryHubCurrentVersions(itemId: String): List<ItemSource> {
         val h = ensureHub() ?: return emptyList()
         return h.currentVersions(itemId)

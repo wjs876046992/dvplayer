@@ -250,11 +250,7 @@ fun TvDetailScreen(
     LaunchedEffect(versionTargetId, currentOnly, detail?.kind, detail?.tmdbId, versionTick, connectionsReady) {
         if (!connectionsReady || versionTargetId.isBlank()) return@LaunchedEffect
         val rows = runCatchingNoCancellation {
-            if (privateSessionSourceId != null) {
-                repo.detailVersions(versionTargetId, currentOnly, privateSessionSourceId)
-            } else {
-                repo.detailVersions(versionTargetId, currentOnly)
-            }
+            repo.detailVersions(versionTargetId, currentOnly, privateSessionSourceId)
         }.getOrDefault(emptyList())
         sources = if (rows.isNotEmpty()) {
             rows
@@ -262,11 +258,7 @@ fun TvDetailScreen(
             emptyList()
         } else {
             runCatching {
-                if (privateSessionSourceId != null) {
-                    repo.itemSources(itemId, privateSessionSourceId)
-                } else {
-                    repo.itemSources(itemId)
-                }
+                repo.itemSources(itemId, privateSessionSourceId)
             }.getOrDefault(emptyList())
         }
         if (rows.isNotEmpty()) {
@@ -333,11 +325,7 @@ fun TvDetailScreen(
             val rows = if (ep.id == versionTargetId) sources else emptyList()
             val loaded = if (rows.isNotEmpty()) rows else {
                 runCatchingNoCancellation {
-                    if (privateSessionSourceId != null) {
-                        repo.detailVersions(ep.id, currentOnly, privateSessionSourceId)
-                    } else {
-                        repo.detailVersions(ep.id, currentOnly)
-                    }
+                    repo.detailVersions(ep.id, currentOnly, privateSessionSourceId)
                 }
                     .getOrDefault(emptyList())
             }
@@ -466,11 +454,7 @@ fun TvDetailScreen(
                                                 // sources 是进页时的快照，不重取源卡会停在旧
                                                 // 进度，和动作行按钮打架。失败就留旧列表。
                                                 sources = runCatching {
-                                                    if (privateSessionSourceId != null) {
-                                                        repo.itemSources(itemId, privateSessionSourceId)
-                                                    } else {
-                                                        repo.itemSources(itemId)
-                                                    }
+                                                    repo.itemSources(itemId, privateSessionSourceId)
                                                 }.getOrDefault(sources)
                                             }
                                             .onFailure { err ->

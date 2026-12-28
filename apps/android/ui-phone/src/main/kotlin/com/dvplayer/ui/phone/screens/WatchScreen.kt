@@ -99,10 +99,6 @@ fun WatchScreen(
             .filterNot { repo.isPrivateSource(it.sourceId) }
         loaded = true
     }
-    // 内存里已挂载解锁的隐私源也会出现在 records()/favorites() 原始返回里，渲染前再按当前隐私快照过滤一次。
-    val shownRecords = records.filterNot { repo.isPrivateSource(it.sourceId) }
-    val shownFavorites = favorites.filterNot { repo.isPrivateSource(it.sourceId) }
-
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.padding(horizontal = DvSpace.Gutter)) {
             Text(
@@ -124,13 +120,13 @@ fun WatchScreen(
                 DvPill(
                     text = "继续观看",
                     selected = !showFavorites,
-                    badge = shownRecords.size,
+                    badge = records.size,
                     onClick = { showFavorites = false },
                 )
                 DvPill(
                     text = "收藏",
                     selected = showFavorites,
-                    badge = shownFavorites.size,
+                    badge = favorites.size,
                     onClick = { showFavorites = true },
                 )
             }
@@ -142,7 +138,7 @@ fun WatchScreen(
             // 播放记录在本地，正常很快；数据没回来时先铺骨架，别让页面空着。
             WatchSkeleton(wide = !showFavorites)
         } else if (showFavorites) {
-            if (shownFavorites.isEmpty()) {
+            if (favorites.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     EmptyHint(
                         glyph = DvGlyph.Heart,
@@ -163,7 +159,7 @@ fun WatchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(shownFavorites, key = { it.id }) { item ->
+                    items(favorites, key = { it.id }) { item ->
                         PosterCard(
                             item = item,
                             onClick = { onOpenDetail(item.id) },
@@ -176,7 +172,7 @@ fun WatchScreen(
                 }
             }
         } else {
-            if (shownRecords.isEmpty()) {
+            if (records.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     EmptyHint(
                         glyph = DvGlyph.Watch,
@@ -198,7 +194,7 @@ fun WatchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(shownRecords, key = { it.itemId }) { record ->
+                    items(records, key = { it.itemId }) { record ->
                         WideCard(
                             record = record,
                             onClick = { onPlay(record.itemId, record.parentId, record.title) },

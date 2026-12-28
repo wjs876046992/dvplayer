@@ -610,18 +610,12 @@ fun PhoneApp(
                             switchingSource = false
                             if (!repo.isPrivateSource(config.id)) {
                                 if (!connected) {
-                                    // 没连上的源先重连（和媒体库列表「点一下重试」一样），
-                                    // 连上后用户再点一次切过去。
                                     scope.launch { repo.reconnect(config.id) }
                                 } else if (privateSessionSourceId != null) {
-                                    // 从隐私会话切到普通源：收口为 `[Sources, SourceHome(N)]`，
-                                    // 返回直达媒体库列表，不回隐藏库。
                                     libraryPrefs.markOpened(config.id)
                                     privateSessionSourceId = null
                                     stack.switchToSourceHome(config.id)
                                 } else if (config.id != currentId) {
-                                    // 换源 = 把栈顶这一页换成目标源的首页，深度不变：
-                                    // 再按返回仍然回媒体库列表，不会因为换了源就多出一层。
                                     libraryPrefs.markOpened(config.id)
                                     stack.replaceTop(PhoneRoute.SourceHome(config.id))
                                 }
@@ -657,7 +651,6 @@ fun PhoneApp(
                         onConfirm = { config, collage, isPrivate, privacyPassword ->
                             val wasEditing = initial != null
                             if (isPrivate && config.kind != "custom") {
-                                // 事务写入隐私记录与源配置；不写持久当前源指针、不自动跳进该源。
                                 val result = repo.savePrivateSource(config, privacyPassword)
                                 val failure = result.exceptionOrNull()
                                 if (failure != null) {
@@ -672,8 +665,6 @@ fun PhoneApp(
                                     null
                                 }
                             } else {
-                                // 先落盘再收弹框：Keystore 写失败时弹框留在原处、
-                                // 提示原因，用户填的内容不丢。
                                 val failure = runCatching { repo.addSource(config, collage) }
                                     .exceptionOrNull()
                                 if (failure != null) {
@@ -685,8 +676,6 @@ fun PhoneApp(
                                     addingKind = null
                                     editingSource = null
                                     syncLocalChange()
-                                    // 编辑就只重连这一条（顺带把新密码 / 新地址用上），
-                                    // 新增才整体重连——都是一次登录，差别只是别把别的源也重来一遍。
                                     scope.launch {
                                         if (wasEditing) repo.reconnect(config.id) else repo.connect()
                                     }
@@ -877,10 +866,13 @@ private fun MediaHost(
                 val hasLive = cfg != null && SourceKindCatalog.isCustom(cfg.kind) &&
                     repo.libraryOf(current.sourceId).any { it.category == "live" }
                 if (cfg?.kind == "p115" || cfg?.kind == "quark") {
+                    val scopedCatalog = remember(repo, current.sourceId, isPrivateSession) {
+                        if (isPrivateSession) repo.catalog.scopedForSource(current.sourceId) else repo.catalog
+                    }
                     CloudAccountHomeScreen(
                         repo = repo,
                         sourceId = current.sourceId,
-                        catalog = if (isPrivateSession) repo.catalog.scopedForSource(current.sourceId) else repo.catalog,
+                        catalog = scopedCatalog,
                         privateSourceId = if (isPrivateSession) current.sourceId else null,
                         onOpenSwitcher = onOpenSwitcher,
                         onOpenFiles = { node ->
@@ -936,10 +928,13 @@ private fun MediaHost(
                 val isPrivateSession = repo.isPrivateSource(current.sourceId) &&
                     privateSessionSourceId == current.sourceId
                 if (cfg?.kind == "p115" || cfg?.kind == "quark") {
+                    val scopedCatalog = remember(repo, current.sourceId, isPrivateSession) {
+                        if (isPrivateSession) repo.catalog.scopedForSource(current.sourceId) else repo.catalog
+                    }
                     CloudAccountHomeScreen(
                         repo = repo,
                         sourceId = current.sourceId,
-                        catalog = if (isPrivateSession) repo.catalog.scopedForSource(current.sourceId) else repo.catalog,
+                        catalog = scopedCatalog,
                         privateSourceId = if (isPrivateSession) current.sourceId else null,
                         onOpenSwitcher = onOpenSwitcher,
                         onOpenFiles = { node ->
@@ -1022,7 +1017,7 @@ private fun MediaHost(
                     onOpenDetail = { stack.push(PhoneRoute.Detail(it)) },
                     sourceId = current.sourceId,
                     startNode = current.node,
-                    catalog = scopedSource?.let { repo.catalog.scopedForSource(it) } ?: repo.catalog,
+                    catalog = remember(repo, scopedSource) { scopedSource?.let { repo.catalog.scopedForSource(it) } ?: repo.catalog },
                     privateSourceId = scopedSource,
                     onOpenLibrary = { id, title, manager ->
                         stack.push(PhoneRoute.CloudLibrary(id, title, manager, privateSourceId = scopedSource))
@@ -1042,7 +1037,7 @@ private fun MediaHost(
                     onOpenFolder = { node ->
                         stack.push(PhoneRoute.CloudFolder(node.source, node, privateSourceId = scopedSource))
                     },
-                    catalog = scopedSource?.let { repo.catalog.scopedForSource(it) } ?: repo.catalog,
+                    catalog = remember(repo, scopedSource) { scopedSource?.let { repo.catalog.scopedForSource(it) } ?: repo.catalog },
                     privateSourceId = scopedSource,
                 )
             }

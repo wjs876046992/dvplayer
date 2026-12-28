@@ -274,7 +274,6 @@ internal fun TvRoot(
     // 下一次 BACK 重新从第一下起算（那些操作说明用户另有意图，不应累积成退出）。
     val exitGate = remember { TvBackExitGate() }
     val privateFlowVisible = privateSourceId != null || privateFlow != TvPrivateFlow.None
-    // 切到普通 tab 或打开抽屉（切到普通导航）即结束隐私会话与隐私弹窗。
     androidx.compose.runtime.LaunchedEffect(tab, drawerOpen) {
         if (tab != TvTabSettings || drawerOpen) {
             privateSourceId = null

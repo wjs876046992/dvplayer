@@ -602,7 +602,6 @@
           </Grid>
         </StackPanel>
 
-        <!-- 隐私服务器：通用选项，三种标准源保存分支共用；自定义脚本源不开放。 -->
         <StackPanel x:Name="PrivacyOptionsPanel" Margin="0,16,0,0">
           <Grid>
             <Grid.ColumnDefinitions>

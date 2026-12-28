@@ -386,8 +386,6 @@ fun TvSourceFormDialog(
             credential = if (savedCloud) cloudCredential else initial?.credential.orEmpty(),
             account = if (savedCloud) cloudAccount else initial?.account.orEmpty(),
         )
-        // 隐私分支：不自行 addSource / reconnect，只把构造好的配置与隐私密码交给事务回调。
-        // 不在关表单前写持久当前源指针；若持久指针原本就指向它，重置为「全部源」。
         if (privateEnabled) {
             formError = null
             testing = true
