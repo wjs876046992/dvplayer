@@ -42,7 +42,7 @@ class CustomSourceImportTest {
                     CustomSourceImportSheet(
                         dataDir = RuntimeEnvironment.getApplication().filesDir.absolutePath,
                         onDismiss = {},
-                        onImported = { null },
+                        onImported = { _, _, _ -> null },
                     )
                 }
             }

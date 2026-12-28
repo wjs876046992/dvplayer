@@ -136,18 +136,18 @@ class DvRepositoryPrivacyTest {
     }
 
     @Test
-    fun customSourcesAreNeverTreatedAsPrivateEvenWithStrayRecord() = runBlocking {
+    fun customSourcesCanBePrivateWithValidRecord() = runBlocking {
         val store = PrivacySourceStore(context)
         store.save("custom-1", PrivacySourceRecord.passwordless())
         val repo = DvRepository(context, store)
         repo.replaceSources(listOf(cfg("custom-1", kind = "custom"), cfg("normal-1")))
-        assertFalse(repo.isPrivateSource("custom-1"))
-        assertEquals(listOf("custom-1", "normal-1"), repo.normalConfigs.map { it.id })
-        assertTrue(repo.liveHiddenConfigs.isEmpty())
+        assertTrue(repo.isPrivateSource("custom-1"))
+        assertEquals(listOf("normal-1"), repo.normalConfigs.map { it.id })
+        assertEquals(listOf("custom-1"), repo.liveHiddenConfigs.map { it.id })
 
         val result = repo.savePrivateSource(cfg("custom-2", kind = "custom"), "pw")
-        assertTrue(result.isFailure)
-        assertNull(repo.privacyStore.get("custom-2"))
+        assertTrue(result.isSuccess)
+        assertNotNull(repo.privacyStore.get("custom-2"))
     }
 
     @Test

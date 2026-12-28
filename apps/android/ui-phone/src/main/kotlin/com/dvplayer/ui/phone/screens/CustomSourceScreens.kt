@@ -438,7 +438,7 @@ fun CustomSourceImportSheet(
     dataDir: String,
     onDismiss: () -> Unit,
     /** 返回 null = 已保存并关闭；返回字符串 = 落盘失败原因，留在面板里显示。 */
-    onImported: (SourceConfig) -> String?,
+    onImported: suspend (SourceConfig, privacyOn: Boolean, privacyPassword: String) -> String?,
 ) {
     val p = DvTheme.palette
     val context = LocalContext.current
@@ -464,6 +464,8 @@ fun CustomSourceImportSheet(
     var pendingSaveConfig by remember { mutableStateOf<SourceConfig?>(null) }
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var previewVersion by remember { mutableIntStateOf(0) }
+    var privacyOn by remember { mutableStateOf(false) }
+    var privacyPassword by remember { mutableStateOf("") }
 
     fun clearPreviewUi() {
         preview = null
@@ -640,7 +642,7 @@ fun CustomSourceImportSheet(
                 if (config == null) {
                     liveResult = confirmed
                 } else {
-                    val failure = onImported(config)
+                    val failure = onImported(config, privacyOn, privacyPassword)
                     if (failure != null) {
                         // 核心已完成确认（暂存被消费），保留已确认的配置让用户重试保存，
                         // 不能再次点确认去撞已删除的暂存。
@@ -704,12 +706,14 @@ fun CustomSourceImportSheet(
                     CustomButton(
                         "重试保存",
                         {
-                            val failure = onImported(config)
-                            if (failure != null) {
-                                error = "保存源失败：$failure"
-                            } else {
-                                pendingSaveConfig = null
-                                onDismiss()
+                            scope.launch {
+                                val failure = onImported(config, privacyOn, privacyPassword)
+                                if (failure != null) {
+                                    error = "保存源失败：$failure"
+                                } else {
+                                    pendingSaveConfig = null
+                                    onDismiss()
+                                }
                             }
                         },
                         Modifier.weight(1f),
@@ -825,6 +829,21 @@ fun CustomSourceImportSheet(
                     )
                 }
                 CustomErrorText(error)
+                CustomSection("隐私服务器")
+                CustomToggleRow(
+                    title = "隐私服务器",
+                    hint = "开启后从常规列表隐藏，需长按标题进入",
+                    on = privacyOn,
+                    onChange = { privacyOn = it; if (!it) privacyPassword = "" },
+                )
+                if (privacyOn) {
+                    SettingsField(
+                        label = "隐私访问密码（留空免密）",
+                        value = privacyPassword,
+                        isSecret = true,
+                        onChange = { if (it.length <= 256) privacyPassword = it },
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CustomButton("取消", onDismiss, Modifier.weight(1f), enabled = !busy)
@@ -907,6 +926,8 @@ fun CustomSourceManageSheet(
     var confirmHosts by remember { mutableStateOf<String?>(null) }
     var refreshConfirm by remember { mutableStateOf<CustomRefreshResult?>(null) }
     var replaceConfirm by remember { mutableStateOf<PendingReplace?>(null) }
+    var privacyOn by remember(config.id) { mutableStateOf(repo.isPrivateSource(config.id)) }
+    var privacyPassword by remember { mutableStateOf("") }
 
     val connError = repo.connections[config.id]?.error
 
@@ -1148,6 +1169,71 @@ fun CustomSourceManageSheet(
                         CustomButton("取消", { confirmHosts = null }, enabled = !busy)
                         CustomButton("确认授权并保存", { saveSettings(confirm = true) }, accent = true, enabled = !busy)
                     }
+                }
+            }
+
+            CustomSection("隐私服务器")
+            if (privacyOn) {
+                CustomInfoRow("状态", "已设为隐私服务器")
+            }
+            CustomToggleRow(
+                title = "隐私服务器",
+                hint = if (privacyOn) "关闭后取消隐藏" else "开启后从常规列表隐藏",
+                on = privacyOn,
+                onChange = {
+                    if (it) {
+                        privacyOn = true
+                    } else {
+                        scope.launch {
+                            busy = true
+                            val ok = repo.unhidePrivateSource(config.id)
+                            busy = false
+                            if (ok) { privacyOn = false; privacyPassword = ""; message = "已取消隐藏" }
+                            else { error = "取消隐藏失败" }
+                        }
+                    }
+                },
+            )
+            if (privacyOn) {
+                SettingsField(
+                    label = "隐私访问密码（留空免密）",
+                    value = privacyPassword,
+                    isSecret = true,
+                    onChange = { if (it.length <= 256) privacyPassword = it },
+                )
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CustomButton(
+                        "设置隐私密码",
+                        {
+                            scope.launch {
+                                busy = true
+                                val ok = if (privacyPassword.isNotEmpty()) {
+                                    repo.updatePrivatePassword(config.id, privacyPassword)
+                                } else {
+                                    repo.clearPrivatePassword(config.id)
+                                }
+                                busy = false
+                                if (ok) { message = if (privacyPassword.isNotEmpty()) "隐私密码已设置" else "隐私密码已清除" }
+                                else { error = "操作失败" }
+                            }
+                        },
+                        Modifier.weight(1f),
+                        enabled = !busy && privacyPassword.isNotEmpty(),
+                    )
+                    CustomButton(
+                        "清除隐私密码",
+                        {
+                            scope.launch {
+                                busy = true
+                                val ok = repo.clearPrivatePassword(config.id)
+                                busy = false
+                                if (ok) { privacyPassword = ""; message = "隐私密码已清除，下次免密进入" }
+                                else { error = "清除失败" }
+                            }
+                        },
+                        Modifier.weight(1f),
+                        enabled = !busy,
+                    )
                 }
             }
 

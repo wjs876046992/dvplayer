@@ -701,7 +701,7 @@ fun PhoneApp(
                         },
                         onConfirm = { config, collage, isPrivate, privacyPassword ->
                             val wasEditing = initial != null
-                            if (isPrivate && config.kind != "custom") {
+                            if (isPrivate) {
                                 val result = repo.savePrivateSource(config, privacyPassword)
                                 val failure = result.exceptionOrNull()
                                 if (failure != null) {
@@ -741,15 +741,26 @@ fun PhoneApp(
                     CustomSourceImportSheet(
                         dataDir = context.filesDir.absolutePath,
                         onDismiss = { customImportOpen = false },
-                        onImported = { config ->
+                        onImported = { config, privacyOn, privacyPassword ->
                             val failure = runCatching { repo.addSource(config) }.exceptionOrNull()
                             if (failure != null) {
                                 failure.message ?: "保存源失败"
                             } else {
-                                customImportOpen = false
-                                syncLocalChange()
-                                scope.launch { repo.reconnect(config.id) }
-                                null
+                                if (privacyOn) {
+                                    val prResult = repo.savePrivateSource(config, privacyPassword)
+                                    if (prResult.exceptionOrNull() != null) {
+                                        prResult.exceptionOrNull()?.message ?: "保存隐私服务器失败"
+                                    } else {
+                                        customImportOpen = false
+                                        syncLocalChange()
+                                        null
+                                    }
+                                } else {
+                                    customImportOpen = false
+                                    syncLocalChange()
+                                    scope.launch { repo.reconnect(config.id) }
+                                    null
+                                }
                             }
                         },
                     )

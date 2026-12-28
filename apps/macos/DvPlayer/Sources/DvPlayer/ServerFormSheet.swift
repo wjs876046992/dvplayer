@@ -744,7 +744,7 @@ struct ServerFormSheet: View {
         }
         saving = true
         let savedCollage = collage
-        let privacyOn = kind != "custom" && isPrivate
+        let privacyOn = isPrivate
         let privacyDraft = isPrivate ? privacyPassword : ""
         Task {
             let ok = await state.saveSourceWithPrivacy(

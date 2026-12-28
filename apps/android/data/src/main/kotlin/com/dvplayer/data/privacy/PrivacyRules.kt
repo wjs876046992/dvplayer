@@ -18,12 +18,11 @@ data class NormalDiscoverPlan(
 
 /**
  * 隐私过滤与参数收敛纯函数集（不含 Android / Compose / JNI 依赖）。
- * [privateIds] 均指“当前对常规面不可见的源 id 集合”（自定义脚本源不在其中）。
+ * [privateIds] 均指“当前对常规面不可见的源 id 集合”。
  */
 object PrivacyRules {
 
-    fun supportsPrivacyKind(kind: String): Boolean =
-        kind.trim().lowercase() != "custom"
+    fun supportsPrivacyKind(kind: String): Boolean = true
 
     fun normalConfigs(configs: List<SourceConfig>, privateIds: Set<String>): List<SourceConfig> =
         configs.filter { it.id !in privateIds }

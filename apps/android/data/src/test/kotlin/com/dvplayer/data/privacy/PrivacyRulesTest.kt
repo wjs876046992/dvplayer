@@ -30,8 +30,8 @@ class PrivacyRulesTest {
         val configs = listOf(cfg("A"), cfg("B"), cfg("C"), cfg("D"), cfg("S", kind = "custom"))
         val privateIds = setOf("A", "C", "D", "orphan", "S")
         assertEquals(listOf("B"), PrivacyRules.normalConfigs(configs, privateIds).map { it.id })
-        assertEquals(listOf("A", "C", "D"), PrivacyRules.liveHiddenConfigs(configs, privateIds).map { it.id })
-        assertFalse(PrivacyRules.supportsPrivacyKind("custom"))
+        assertEquals(listOf("A", "C", "D", "S"), PrivacyRules.liveHiddenConfigs(configs, privateIds).map { it.id })
+        assertTrue(PrivacyRules.supportsPrivacyKind("custom"))
         assertTrue(PrivacyRules.supportsPrivacyKind("emby"))
     }
 

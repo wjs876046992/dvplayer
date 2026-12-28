@@ -1552,7 +1552,7 @@ extension AppState {
                                collage: LibraryCollageOptions? = nil,
                                makePrivate: Bool,
                                privacyPassword: String) async -> Bool {
-        guard makePrivate, incoming.kind != "custom" else {
+        guard makePrivate else {
             return await saveSource(incoming, collage: collage)
         }
         guard privacyPassword.count <= PrivacyPassword.maxPasswordLength else {

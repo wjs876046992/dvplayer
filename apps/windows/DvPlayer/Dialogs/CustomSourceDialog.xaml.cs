@@ -44,6 +44,7 @@ public partial class CustomSourceDialog : Window
     private HashSet<string> _manageEnabledSites = new(StringComparer.Ordinal);
     private readonly DispatcherTimer _previewTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private int _previewVersion;
+    private const int PrivacyIterations = 100_000;
 
     /// <summary>导入成功后新建的来源 id（实时直播导入时为空）。</summary>
     public string? ImportedSourceId { get; private set; }
@@ -1411,10 +1412,25 @@ public partial class CustomSourceDialog : Window
         var oldLast = settings.LastSourceId;
         settings.Sources.RemoveAll(source => source.Id == config.Id);
         settings.Sources.Add(config);
-        settings.LastSourceId = config.Id;
+
+        var privacyOn = PrivacyCheck.IsChecked == true;
+        if (privacyOn)
+        {
+            var record = BuildPrivacyRecord(PrivacyPasswordBox.Password);
+            settings.PrivacySources[config.Id] = record;
+            if (settings.LastSourceId == config.Id)
+                settings.LastSourceId = "all";
+        }
+        else
+        {
+            settings.PrivacySources.Remove(config.Id);
+            settings.LastSourceId = config.Id;
+        }
+
         if (!settings.Save())
         {
             settings.Sources.RemoveAll(source => source.Id == config.Id);
+            settings.PrivacySources.Remove(config.Id);
             settings.LastSourceId = oldLast;
             SetStatus("保存本机设置失败：" + (settings.LastSaveError ?? "无法写入"), true);
             return;
@@ -1508,6 +1524,9 @@ public partial class CustomSourceDialog : Window
         {
             return;
         }
+
+        ManagePrivacyCheck.IsChecked = AppServices.Instance.Settings.PrivacySources.ContainsKey(_editing.Id);
+        OnManagePrivacyCheckChanged(this, new RoutedEventArgs());
 
         SetBusy(true);
         SetStatus("正在读取自定义源信息…");
@@ -1855,6 +1874,20 @@ public partial class CustomSourceDialog : Window
 
             RenderManage(manifest);
         }
+
+        var privacyOn = ManagePrivacyCheck.IsChecked == true;
+        if (privacyOn)
+        {
+            var record = BuildPrivacyRecord(ManagePrivacyPasswordBox.Password);
+            AppServices.Instance.Settings.PrivacySources[_editing!.Id] = record;
+            if (AppServices.Instance.Settings.LastSourceId == _editing.Id)
+                AppServices.Instance.Settings.LastSourceId = "all";
+        }
+        else
+        {
+            AppServices.Instance.Settings.PrivacySources.Remove(_editing!.Id);
+        }
+        AppServices.Instance.Settings.Save();
 
         SetStatus("设置已保存，正在重新连接…");
         var (ok, error) = await ReconnectFromDialogAsync();
@@ -2210,5 +2243,29 @@ public partial class CustomSourceDialog : Window
         }
 
         return result;
+    }
+
+    private PrivacySourceRecord BuildPrivacyRecord(string password)
+    {
+        if (string.IsNullOrEmpty(password))
+        {
+            return PrivacyPasswordHasher.Passwordless();
+        }
+
+        return PrivacyPasswordHasher.Create(password, PrivacyIterations);
+    }
+
+    private void OnPrivacyCheckChanged(object sender, RoutedEventArgs e)
+    {
+        PrivacyPasswordLabel.Visibility = PrivacyCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        PrivacyPasswordBox.Visibility = PrivacyCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if (PrivacyCheck.IsChecked != true) PrivacyPasswordBox.Password = "";
+    }
+
+    private void OnManagePrivacyCheckChanged(object sender, RoutedEventArgs e)
+    {
+        ManagePrivacyPasswordLabel.Visibility = ManagePrivacyCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        ManagePrivacyPasswordBox.Visibility = ManagePrivacyCheck.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        if (ManagePrivacyCheck.IsChecked != true) ManagePrivacyPasswordBox.Password = "";
     }
 }
