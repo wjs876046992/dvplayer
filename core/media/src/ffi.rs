@@ -20,7 +20,7 @@ use crate::models::{
     Person,
     MediaInfo,
     Envelope, Genre, ImageSource, ItemSource, ListQuery, MediaBundle, MediaDetail, MediaItem,
-    MediaLibrary, Paged, PlayRecord, PlaySource,
+    MediaLibrary, Paged, PlayRecord, PlaySource, SourceFailure,
 };
 use crate::sources::{self, MediaSource, SourceConfig};
 use crate::stats;
@@ -1102,6 +1102,30 @@ pub extern "C" fn dv_hub_libraries(handle: *const HubHandle) -> *mut c_char {
         };
         let _gate = h.queries.enter();
         reply(h.read().libraries())
+    })
+}
+
+/// 媒体库列表 + 各源读取失败原因（[`dv_hub_libraries`] 会跳过失败源，
+/// 这里把失败源 id 与原因一并带回，供界面解释「已连接但没内容」）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibrariesDetailed {
+    libraries: Vec<MediaLibrary>,
+    errors: Vec<SourceFailure>,
+}
+
+#[no_mangle]
+pub extern "C" fn dv_hub_libraries_detailed(handle: *const HubHandle) -> *mut c_char {
+    guard("dv_hub_libraries_detailed", || {
+        let Some(h) = (unsafe { handle.as_ref() }) else {
+            return reply::<LibrariesDetailed>(Err(MediaError::Other("null handle".into())));
+        };
+        let _gate = h.queries.enter();
+        reply(
+            h.read()
+                .libraries_with_errors()
+                .map(|(libraries, errors)| LibrariesDetailed { libraries, errors }),
+        )
     })
 }
 

@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,6 +125,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -158,6 +160,7 @@ fun SourceHomeScreen(
     // Hero 和桌面一样是一组（跨库挑带图的条目），底部圆点切换 + 定时轮播。
     // 状态按源缓存在页面外面：进详情再返回时不用重新拉一遍。
     val state = rememberSourceHomeState(sourceId)
+    val scope = rememberCoroutineScope()
     // 滚动状态两个画面各用各的：首页与库清单是两段不同画面，过渡期间若共用
     // 一个 LazyListState 会互相污染排版账目，见 SourceHomeState.wallList。
     val listState = if (myMediaMode) state.wallList else state.list
@@ -188,6 +191,26 @@ fun SourceHomeScreen(
         .coerceIn(120f, 300f).dp
 
     val config = repo.configs.firstOrNull { it.id == sourceId }
+    // 源已连上但媒体库列表读取失败（如 Emby /Views 返回 403）：整表 libraries
+    // 会跳过失败源，这里拿到失败原因给错误态（原因 + 重试），不再误报「这个源
+    // 还没有媒体库 / 还没有内容」。
+    val libraryError = repo.libraryErrors[sourceId]
+    // 媒体库读取失败后重试：重取库列表与失败原因。库列表本身是组合阶段读的
+    // 状态，新库进屏后下面的首屏 effect（键含 libIds）自己会重跑，不用额外
+    // tick。`scope` 挂在组合作用域的 Main.immediate 上：库已在槽里则重取期间
+    // 组合切换不会跑，所以重取和随后的刷新视觉上是一段。
+    val retryLibraries: () -> Unit = {
+        if (!state.refreshing) {
+            state.refreshing = true
+            scope.launch {
+                try {
+                    repo.refreshLibraries()
+                } finally {
+                    state.refreshing = false
+                }
+            }
+        }
+    }
     // 服务器返回的全量库；过滤核心的 hidden 分类，顺序 / 别名来自 homePrefs。
     val allLibs = remember(repo.libraries, sourceId) {
         repo.libraryOf(sourceId).filterNot { it.category == "hidden" }
@@ -199,6 +222,9 @@ fun SourceHomeScreen(
     val libTitles = remember(resolved) { resolved.associate { it.library.id to it.title } }
     val hiddenCount = remember(resolved) { resolved.count { it.hidden } }
     val libIds = remember(libs) { libs.map { it.id } }
+    // 首页与「我的媒体」共用的库清单：源已连上但库列表读取失败时不出「还没有
+    // 媒体库 / 还没有内容」的空态（会把「没读出来」说成「本来就没有」）。
+    val contentLibs: List<MediaLibrary> = if (libraryError != null) emptyList() else libs
     val contentRevision = repo.sourceContentRevision(sourceId)
 
     // 别名已经是用户起好的名字，不再过一次文件名清洗；只有没别名时才回退到 cleanTitle。
@@ -230,6 +256,9 @@ fun SourceHomeScreen(
             )
         ) return@LaunchedEffect
         val ids = libIds.toHashSet()
+        // 库列表读取失败那轮首屏 effect 提前退出（没有库可拉，loaded 一直是
+        // false）；库恢复后 loadedLibIds 仍是空集、与首次进入同形，loaded=false
+        // 已足以判「要重拉」，不用额外键。
         if (!state.loaded || state.contentRevision != contentRevision || state.loadedLibIds != ids) {
             // 第一次进入、源内容变了，或用户刚改了显示 / 隐藏：按新列表重拉首屏。
             // 只改顺序 / 别名时 id 集合不变，不白跑一遍网络。
@@ -912,7 +941,18 @@ fun SourceHomeScreen(
                     if (libs.isEmpty() && hiddenCount > 0) {
                         item { AllLibrariesHidden(hiddenCount, onManageMedia) }
                     }
-                    if (libs.isEmpty() && hiddenCount == 0) {
+                    if (contentLibs.isEmpty() && hiddenCount == 0 && libraryError != null) {
+                        // 源已连上但库列表读取失败：错误态（原因 + 重试），不误报
+                        // 「这个源还没有媒体库」。
+                        item {
+                            CustomHomeErrorState(
+                                sourceName = config?.name.orEmpty(),
+                                reason = libraryError,
+                                onRetry = retryLibraries,
+                                title = "媒体库加载失败",
+                            )
+                        }
+                    } else if (contentLibs.isEmpty() && hiddenCount == 0) {
                         item {
                             Box(Modifier.fillMaxWidth().padding(32.dp),
                                 contentAlignment = Alignment.Center) {
@@ -1042,7 +1082,18 @@ fun SourceHomeScreen(
                 // （customHome 成功 / 回退按库拉到了）时不报错。
                 val homeNoContent = state.heroes.isEmpty() &&
                     libRows.values.all { it.isEmpty() } && watches.isEmpty()
-                if (!myMediaMode && state.customHomeError != null && homeNoContent) {
+                if (!myMediaMode && libraryError != null && contentLibs.isEmpty() && homeNoContent) {
+                    // 源已连上但媒体库列表读取失败：错误态（源名 + 原因 + 重试），
+                    // 不误报「这个源里还没有内容」。
+                    item {
+                        CustomHomeErrorState(
+                            sourceName = config?.name.orEmpty(),
+                            reason = libraryError,
+                            onRetry = retryLibraries,
+                            title = "媒体库加载失败",
+                        )
+                    }
+                } else if (!myMediaMode && state.customHomeError != null && homeNoContent) {
                     item {
                         CustomHomeErrorState(
                             sourceName = config?.name.orEmpty(),
@@ -1058,7 +1109,9 @@ fun SourceHomeScreen(
                             },
                         )
                     }
-                } else if (!myMediaMode && watches.isEmpty() && homeRowSourceEmpty) {
+                } else if (!myMediaMode && watches.isEmpty() && homeRowSourceEmpty &&
+                    !(libraryError != null && contentLibs.isEmpty())
+                ) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                             Text("这个源里还没有内容", style = DvType.Caption, color = p.faint)
@@ -1085,6 +1138,7 @@ private fun CustomHomeErrorState(
     sourceName: String,
     reason: String,
     onRetry: () -> Unit,
+    title: String = "首页加载失败",
 ) {
     val p = DvTheme.palette
     Column(
@@ -1096,7 +1150,7 @@ private fun CustomHomeErrorState(
         DvGlyph(DvGlyph.Refresh, tint = p.faint, sizeDp = 30)
         Spacer(Modifier.height(12.dp))
         Text(
-            "首页加载失败",
+            title,
             style = DvType.SectionTitle,
             color = p.text,
             fontWeight = FontWeight.SemiBold,

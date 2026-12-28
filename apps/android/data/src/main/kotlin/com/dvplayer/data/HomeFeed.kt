@@ -115,6 +115,14 @@ class HomeFeed(
         private set
 
     /**
+     * 最近一轮空手而归的原因（如当前源的媒体库列表读取失败：源已连接但库
+     * 列表请求被服务端拒绝）；有内容 / 合法空态 / 未连上时为 null。UI 错误态
+     * 据此展示原因，让「已连接却没内容」有解释和重试出口。
+     */
+    var loadError by mutableStateOf<String?>(null)
+        private set
+
+    /**
      * 重试计数：错误态的「重试」每按一次 +1。首页 feed 的重拉接线
      * （ui-tv 的 TvHomeFeedEffect）把它收进重拉 keys：重试与首拉走同一条
      * load 路径——effect 的单飞语义（重拉取消在跑的一轮）与 [heroGeneration]
@@ -154,10 +162,17 @@ class HomeFeed(
 
     suspend fun load() {
         loading = true
-        // 轮首清空手而归标记：重试在途时先收错误态（出加载胶囊），
+        // 轮首清空空手而归标记：重试在途时先收错误态（出加载胶囊），
         // 新一轮跑完再按本轮结果重写，旧一轮的失败不短暂复现。
         loadAllFailed = false
+        loadError = null
         try {
+            // 上一轮有源库列表读取失败（源已连上但库列表被服务端拒绝）：重拉前
+            // 先重取一次库列表与失败原因——错误态「重试」也走这条路径，服务端
+            // 恢复后不用重启应用。正常路径无失败记录，不额外发请求。
+            if (repo.libraryErrors.isNotEmpty()) {
+                runCatchingNoCancellation { repo.refreshLibraries() }
+            }
             val resume = loadResume()
             // 源顺序跟着 connections 的顺序，交错合并也按这个顺序。
             // 当前源（TV 手动切源）非空时只留它；id 不在配置里（被删）退回全部。
@@ -178,20 +193,41 @@ class HomeFeed(
             // 逐源取数结果：items 取数失败的源 id 记进来，轮末据此判
             // [loadAllFailed]。并发语义同 bySource：写在 launch 里，synchronized 兜底。
             val failedSources = mutableSetOf<String>()
+            // 失败原因（源 id → 错误文本）：库列表读取失败 / items 取数失败都记，
+            // 轮末给 [loadError] 取用（当前源优先）。
+            val failureReasons = mutableMapOf<String, String>()
             coroutineScope {
                 sources.forEach { sid ->
                     launch {
-                        val lib = repo.libraryOf(sid).firstOrNull { it.category != "hidden" } ?: return@launch
-                        val page = runCatchingNoCancellation {
+                        val lib = repo.libraryOf(sid).firstOrNull { it.category != "hidden" }
+                        if (lib == null) {
+                            // 连上了但库列表读取失败（如 Emby /Views 403）：算失败并
+                            // 带上原因，界面出错误态而不是「暂无内容」空态；连上且
+                            // 确实没有库（合法空态）不计失败。
+                            val reason = repo.libraryErrors[sid]
+                            if (reason != null) {
+                                synchronized(failedSources) {
+                                    failedSources += sid
+                                    failureReasons[sid] = reason
+                                }
+                            }
+                            return@launch
+                        }
+                        val pageResult = runCatchingNoCancellation {
                             repo.items(
                                 lib.id,
                                 page = 1,
                                 pageSize = HERO_CANDIDATE_PAGE_SIZE,
                                 query = ListQuery(sort = "added", descending = true),
                             )
-                        }.getOrNull()
+                        }
+                        val page = pageResult.getOrNull()
                         if (page == null) {
-                            synchronized(failedSources) { failedSources += sid }
+                            synchronized(failedSources) {
+                                failedSources += sid
+                                pageResult.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                                    ?.let { failureReasons[sid] = it }
+                            }
                             return@launch
                         }
                         synchronized(bySource) {
@@ -204,10 +240,17 @@ class HomeFeed(
             }
             publish(resume, bySource)
             // 空手而归判定：没有任何可聚合的源（全部源没连上 / 当前源未连上），
-            // 或所有可聚合的源 items 取数都失败。源连上了但没有可见库不算失败
-            // （合法空态，行区照走「暂无内容」占位）。
+            // 或所有可聚合的源 items 取数都失败（含库列表读取失败）。源连上了
+            // 但没有可见库且没有错误不算失败（合法空态，行区照走「暂无内容」占位）。
             loadAllFailed = sources.isEmpty() ||
                 synchronized(failedSources) { failedSources.size == sources.size }
+            loadError = if (loadAllFailed) {
+                synchronized(failureReasons) {
+                    (active?.let { failureReasons[it] } ?: failureReasons.values.firstOrNull())
+                }
+            } else {
+                null
+            }
             // 行不等 hero：hero 取数更重（含分批详情），放后面单独跑。
             loadHeroes(sources, heroPages)
         } finally {

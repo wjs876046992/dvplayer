@@ -298,6 +298,10 @@ class MediaHub private constructor(private var handle: Long) : Closeable {
 
     fun libraries(): List<MediaLibrary> = decodeEnvelope(Native.hubLibraries(raw()))
 
+    /** 媒体库列表 + 各源读取失败原因（见 [LibrariesDetailed]）。 */
+    fun librariesDetailed(): LibrariesDetailed =
+        decodeEnvelope(Native.hubLibrariesDetailed(raw()))
+
     /** 自定义源 v2 首页；只查询指定源，返回的条目 ID 已带源前缀。 */
     fun customHome(sourceId: String): HomeFeed =
         decodeEnvelope(Native.hubCustomHome(raw(), sourceId))

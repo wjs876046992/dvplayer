@@ -127,6 +127,27 @@ class FakeDvRepo(context: Context) : DvRepository(context) {
     override fun libraryOf(sourceId: String): List<MediaLibrary> =
         libraryResult.filter { it.sourceId == sourceId }
 
+    /**
+     * 注入「源已连上但媒体库列表读取失败」的原因（如服务端对库列表请求回
+     * 403）：写进 [DvRepository.libraryErrors]，与真实路径同口径。恢复时再调
+     * 一次传空表。
+     */
+    fun failLibraries(errors: Map<String, String>) {
+        libraryErrors = errors
+    }
+
+    /**
+     * [refreshLibraries] 的替身：只记调用、跑 [onRefreshLibraries]（测试在此
+     * 注入恢复时序），不绑核心 hub（JVM 上不可用）。
+     */
+    var onRefreshLibraries: (() -> Unit)? = null
+    val refreshLibrariesCalls = AtomicInteger(0)
+
+    override suspend fun refreshLibraries() {
+        refreshLibrariesCalls.incrementAndGet()
+        onRefreshLibraries?.invoke()
+    }
+
     override suspend fun items(
         libraryId: String,
         page: Int,

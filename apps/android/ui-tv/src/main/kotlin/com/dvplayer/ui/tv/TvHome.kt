@@ -237,7 +237,7 @@ fun HomeScreen(
     // ready 翻 true 的那一帧 effect 还没跑，封面行此时不组合。
     val catalogStarted = catalogLoading || catalogLibraries != null || catalogError != null
     val coverRowVisible =
-        repo.ready && catalogStarted &&
+        repo.ready && catalogStarted && !homeError &&
             !(catalogLoading && libraryCards.isEmpty() && catalogError == null)
     var manageLibraries by remember { mutableStateOf(false) }
     // 初始焦点：数据就绪后落播放按钮。TvRoot 的窗口焦点监听太早——那时 Hero
@@ -400,6 +400,7 @@ fun HomeScreen(
                             ) {
                                 TvHomeErrorState(
                                     Modifier.testTag("tvHomeErrorState"),
+                                    reason = feed.loadError,
                                     onRetry = { feed.retry() },
                                 )
                             }
@@ -583,6 +584,7 @@ private fun TvHomeLoadingPill(modifier: Modifier = Modifier) {
 @Composable
 private fun TvHomeErrorState(
     modifier: Modifier = Modifier,
+    reason: String? = null,
     onRetry: () -> Unit,
 ) {
     val palette = DvTheme.palette
@@ -613,7 +615,9 @@ private fun TvHomeErrorState(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            "媒体源暂时无法访问，请检查网络或媒体源设置后重试。",
+            // 有具体原因（如源的媒体库读取失败）就展示原因，否则给通用提示。
+            reason?.takeIf { it.isNotBlank() }
+                ?: "媒体源暂时无法访问，请检查网络或媒体源设置后重试。",
             color = palette.muted,
             fontSize = 13.sp,
         )

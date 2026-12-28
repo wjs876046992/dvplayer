@@ -149,6 +149,17 @@ pub struct SourceConnect {
     pub base: Option<String>,
 }
 
+/// 跨源收集里单个源的失败原因直接复用 [crate::models::SourceFailure]
+/// （`source_id` / `source_name` / `error`，与聚合搜索的失败清单同口径）。
+///
+/// [`MediaHub::collect_with_failures`] 的结果：成功项 + 各源失败清单 +
+/// 最后一个失败源的原始错误（全失败时给 [`MediaHub::collect_with`] 上抛）。
+struct Collected<U> {
+    items: Vec<U>,
+    failures: Vec<SourceFailure>,
+    last_error: Option<MediaError>,
+}
+
 /// 一个源建连的结果：适配器（成功时）+ 给界面的状态。失败时带错误文本。
 type LoginOutcome = (
     SourceConfig,
@@ -607,6 +618,30 @@ impl MediaHub {
         )?;
 
         Ok(list.into_iter().map(QualifiedLibrary::into_library).collect())
+    }
+
+    /// 媒体库列表 + 各源读取失败原因：与 [libraries] 同一轮并发取数，但不吞掉
+    /// 失败源的错误——登录成功（源显示已连接）而库列表请求被服务端拒绝的源
+    /// （如 403 TELEGRAM_NOT_BOUND）在这里留下原因，界面据此解释「已连接却
+    /// 没内容」，不再静默落成空态。成功项口径与 [libraries] 一致（含源前缀）。
+    pub fn libraries_with_errors(&self) -> Result<(Vec<MediaLibrary>, Vec<SourceFailure>)> {
+        let gate = crate::ffi::Gate::new(COLLECT_CONCURRENCY);
+        let collected = self.collect_with_failures(
+            &gate,
+            |entry| entry.source.libraries(),
+            |entry, library| QualifiedLibrary {
+                entry_id: entry.id.clone(),
+                library,
+            },
+        );
+        Ok((
+            collected
+                .items
+                .into_iter()
+                .map(QualifiedLibrary::into_library)
+                .collect(),
+            collected.failures,
+        ))
     }
 
     /// 切换单个源时不等待其他媒体库，也不吞掉目标源的错误。
@@ -1257,6 +1292,30 @@ impl MediaHub {
         F: Fn(&Entry) -> Result<Vec<T>> + Sync,
         M: Fn(&Entry, T) -> U,
     {
+        let collected = self.collect_with_failures(gate, fetch, map);
+        if collected.items.is_empty() {
+            if let Some(err) = collected.last_error {
+                return Err(err);
+            }
+        }
+        Ok(collected.items)
+    }
+
+    /// [`collect_with`] 的本体：除成功项外同时带回各源失败清单（entries 顺序）
+    /// 与最后一个失败源的原始错误。成功项为空时 [collect_with] 按原口径上抛
+    /// 该错误；有成功项时失败源仍跳过（不拖垮整表），但原因不再消失——
+    /// 带失败清单的口径（如 [`MediaHub::libraries_with_errors`]）可展示给界面。
+    fn collect_with_failures<T, U, F, M>(
+        &self,
+        gate: &crate::ffi::Gate,
+        fetch: F,
+        map: M,
+    ) -> Collected<U>
+    where
+        T: Send,
+        F: Fn(&Entry) -> Result<Vec<T>> + Sync,
+        M: Fn(&Entry, T) -> U,
+    {
         // 按源下标回填槽位：无论哪个源先返回，输出顺序都与串行版一致。
         let mut slots: Vec<Option<Result<Vec<T>>>> =
             (0..self.entries.len()).map(|_| None).collect();
@@ -1302,22 +1361,36 @@ impl MediaHub {
         });
 
         let mut out = Vec::new();
+        let mut failures = Vec::new();
         let mut last_error = None;
         for (index, entry) in self.entries.iter().enumerate() {
             match slots[index].take() {
                 Some(Ok(list)) => out.extend(list.into_iter().map(|item| map(entry, item))),
-                Some(Err(err)) => last_error = Some(err),
-                None => last_error = Some(MediaError::Other("源内部错误".into())),
+                Some(Err(err)) => {
+                    failures.push(SourceFailure {
+                        source_id: entry.id.clone(),
+                        source_name: entry.source.name().to_string(),
+                        error: err.to_string(),
+                    });
+                    last_error = Some(err);
+                }
+                None => {
+                    let err = MediaError::Other("源内部错误".into());
+                    failures.push(SourceFailure {
+                        source_id: entry.id.clone(),
+                        source_name: entry.source.name().to_string(),
+                        error: err.to_string(),
+                    });
+                    last_error = Some(err);
+                }
             }
         }
 
-        if out.is_empty() {
-            if let Some(err) = last_error {
-                return Err(err);
-            }
+        Collected {
+            items: out,
+            failures,
+            last_error,
         }
-
-        Ok(out)
     }
 }
 
@@ -3777,6 +3850,58 @@ mod tests {
             .unwrap();
         let err = all_bad.libraries().unwrap_err().to_string();
         assert!(err.contains("boom-y"), "{err}");
+    }
+
+    #[test]
+    fn libraries_with_errors_keeps_failed_source_reason() {
+        // 有源成功时 libraries() 会跳过失败源（不让坏源拖垮整体）；带失败清单的
+        // 口径要把失败源 id 与原因一并带回，界面据此解释「已连接但没内容」。
+        let mut hub = MediaHub::new();
+        hub.add_source("a", Box::new(CollectStub::new("a")))
+            .unwrap();
+        hub.add_source(
+            "bad",
+            Box::new(CollectStub::new("bad").failing("api error 403: TELEGRAM_NOT_BOUND")),
+        )
+        .unwrap();
+        hub.add_source("c", Box::new(CollectStub::new("c")))
+            .unwrap();
+
+        let (libs, errors) = hub.libraries_with_errors().unwrap();
+        assert_eq!(libs.len(), 2);
+        assert_eq!(libs[0].id, "a:lib-a-0");
+        assert_eq!(libs[1].id, "c:lib-c-0");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].source_id, "bad");
+        assert!(errors[0].error.contains("TELEGRAM_NOT_BOUND"), "{}", errors[0].error);
+
+        // 全部成功：失败清单为空。
+        let mut ok_hub = MediaHub::new();
+        ok_hub
+            .add_source("a", Box::new(CollectStub::new("a")))
+            .unwrap();
+        let (libs, errors) = ok_hub.libraries_with_errors().unwrap();
+        assert_eq!(libs.len(), 1);
+        assert!(errors.is_empty());
+
+        // 全部失败：libraries() 仍按原口径报错；带失败清单的口径把每个源的原因
+        // 都带回（不只剩最后一个），调用方照样能展示。
+        let mut all_bad = MediaHub::new();
+        all_bad
+            .add_source("x", Box::new(CollectStub::new("x").failing("boom-x")))
+            .unwrap();
+        all_bad
+            .add_source("y", Box::new(CollectStub::new("y").failing("boom-y")))
+            .unwrap();
+        assert!(all_bad.libraries().is_err());
+        let (libs, errors) = all_bad.libraries_with_errors().unwrap();
+        assert!(libs.is_empty());
+        assert_eq!(
+            errors.iter().map(|e| e.source_id.as_str()).collect::<Vec<_>>(),
+            vec!["x", "y"]
+        );
+        assert!(errors[0].error.contains("boom-x"), "{}", errors[0].error);
+        assert!(errors[1].error.contains("boom-y"), "{}", errors[1].error);
     }
 
     /// 前后对比：串行基线（按源顺序逐个问，等价旧 collect 的取数路径）vs

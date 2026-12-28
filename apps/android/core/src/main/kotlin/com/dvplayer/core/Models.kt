@@ -216,6 +216,17 @@ data class MediaLibrary(
     val itemCount: Int? = null,
 )
 
+/**
+ * 媒体库列表 + 各源读取失败原因。[libraries] 是成功源返回的库（整表口径会跳过
+ * 失败源）；[errors] 是失败源 id 与原因——登录成功（显示已连接）但库列表请求
+ * 被服务端拒绝的源靠它解释「已连接却没内容」，不再静默落成空态。
+ */
+@Serializable
+data class LibrariesDetailed(
+    val libraries: List<MediaLibrary> = emptyList(),
+    val errors: List<SourceFailure> = emptyList(),
+)
+
 /** 自定义源 v2 首页；栏目和条目 ID 都由核心编码。 */
 @Serializable
 data class HomeFeed(

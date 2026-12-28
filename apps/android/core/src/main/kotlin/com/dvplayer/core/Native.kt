@@ -142,6 +142,7 @@ object Native {
 
     external fun hubSources(handle: Long): String
     external fun hubLibraries(handle: Long): String
+    external fun hubLibrariesDetailed(handle: Long): String
     external fun hubCustomHome(handle: Long, sourceId: String): String
     external fun hubCustomFilters(handle: Long, sourceId: String): String
     /**
