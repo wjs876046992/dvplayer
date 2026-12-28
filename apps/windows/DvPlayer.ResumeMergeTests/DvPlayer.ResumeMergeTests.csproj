@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 被测的是纯函数，直接链源文件（和 DvPlayer.ContinueDetailTests 同一套路），
+         不引 WPF 外壳工程。ResumeMerge 无其它依赖，链这一个文件就够。 -->
+    <Compile Include="../DvPlayer/Services/ResumeMerge.cs" Link="ResumeMerge.cs" />
+  </ItemGroup>
+
+</Project>

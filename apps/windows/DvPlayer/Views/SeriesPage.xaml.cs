@@ -182,6 +182,15 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     /// <summary>起播位置覆盖：null = 用这份资源自己的续播点，0 = 重头播。</summary>
     private long? _mergedStart;
 
+    /// <summary>Trakt 整片进度（0–1，仅电影）：别的设备看得更多时补续播点。</summary>
+    private double? _traktProgress;
+
+    /// <summary>其它源里同一集的最大进度（0–1）：剧集跨源合并用。</summary>
+    private double? _crossEpisodeProgress;
+
+    /// <summary>跨源同集进度查询代次：切季 / 重载后在飞的旧查询直接作废。</summary>
+    private int _crossEpisodeSeq;
+
     private MediaInfoDto? _tracks;
     private long _resumeSeconds;
     private bool _watched;
@@ -551,6 +560,14 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     /// </summary>
     private async Task LoadDetailPageAsync(string? preferredSeasonId = null)
     {
+        // 重开 / 播放回来刷新：跨源与 Trakt 进度清掉等新数据到了再合并，
+        // 还在飞的跨源同集查询也一并作废；资源行也清掉，免得拿旧条目的
+        // 行去探测 / 合并。
+        _traktProgress = null;
+        _crossEpisodeProgress = null;
+        _crossEpisodeSeq++;
+        _sourceRows = new();
+
         var core = AppServices.Instance.Core;
         if (core is null)
         {
@@ -584,6 +601,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
                 Trace.Write($"detail cache hit id={_itemId}");
                 await ApplySnapshotAsync(cached, preferredSeasonId).ConfigureAwait(true);
                 _ = LoadSourcesAsync();
+                _ = LoadTraktProgressAsync();
                 return;
             }
         }
@@ -611,6 +629,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         RenderHeader();
         _ = LoadPeopleAsync();
         _ = LoadSourcesAsync();
+        _ = LoadTraktProgressAsync();
 
         clock.Restart();
         // 电影 / 单集 / 视频没有「子项」。Emby 对 Movie 的 ParentId 查询回 404
@@ -1257,6 +1276,9 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         await Task.WhenAll(fresh.Select(t => t.ApplyPosterAsync(t.PosterPath)));
         _ = LoadMediaInfoAsync();
 
+        // 集列表到了（含切季 / 播放回来重铺）：跨源同集进度按新的选中集重算。
+        _ = LoadCrossEpisodeProgressAsync();
+
         // 集列表这次没读出来就别写缓存：缓存里只有空列表、没有错误标记，
         // 下次命中会把「加载失败」当成「没有子项」，播放按钮又会指向容器 id。
         if (_episodesError is null)
@@ -1444,6 +1466,8 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             // 保持即时）；滚动定位延到补页收尾（OnEpisodesLoadComplete）只滚一次，
             // 加载期间视口不被续播集拽走。
             UpdatePlayButton();
+            // 续播集晚到（在后面分页里）：跨源同集进度按它重算。
+            _ = LoadCrossEpisodeProgressAsync();
 
             // 续修：加载完后有时不滚到待播集——完成事件
             // 已经跑过、续播集才晚到（补页循环提前退出 / 完成后补充取数）——旧代码
@@ -2300,9 +2324,14 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     }
 
     /// <summary>
-    /// 续播点只认「当前这份精确资源」自己的进度。
-    /// 同作品的不同剪辑 / 版本、Trakt 的整片百分比都不拿来换秒数：
-    /// 时间轴没有证据时，宁可从头播，也不让用户跳到错误的位置。
+    /// 续播点取「当前这份精确资源自己的进度」与跨源 / Trakt 进度里较长的那条
+    /// （与 macOS DetailPage.applyMergedResume 同语义）：
+    /// - 电影 / 单视频：其它资源卡的进度、Trakt 整片进度里取最大；
+    /// - 剧集：只比「同一集」——别的源里同季同集号的进度（整剧进度是最近
+    ///   一集的比例，直接比会跳错），且只在选中的就是续播集时套用
+    ///   （<see cref="_resumeTargetId"/>，与 macOS 同语义）。
+    /// 只在另一条明显更大（&gt;1%）时覆盖；≥99.5% 视为看完，从头播。
+    /// 换到别的源播放时片长可能略有出入，用当前源的时长换算秒数。
     /// </summary>
     private void ApplyMergedResume()
     {
@@ -2312,6 +2341,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             ? cachedDuration
             : 0;
         var kind = _detail?.Kind?.ToLowerInvariant() ?? "";
+        var isMovie = kind is "movie" or "video";
         var isSeries = kind is "series" or "tv" or "season" or "folder";
 
         // 飞牛的播放源不给片长（duration=0）：电影退到详情，剧集退到选中集自己的片长。
@@ -2333,8 +2363,247 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             return;
         }
 
-        _mergedStart = null;
-        _resumeSeconds = ownSeconds;
+        var best = 0d;
+        if (isMovie)
+        {
+            // 同一部片在其它源 / Trakt 上看得更多。
+            best = Math.Max(_sourceRows.Count > 0 ? _sourceRows.Max(row => row.Progress) : 0,
+                _traktProgress ?? 0);
+        }
+        else if (isSeries && _playTargetId == _resumeTargetId)
+        {
+            // 剧集只比「同一集」，且选中的就是续播集才套用跨源位置。
+            best = _crossEpisodeProgress ?? 0;
+        }
+
+        var (mergedStart, resumeSeconds) = ResumeMerge.Resolve(ownSeconds, duration, best);
+        _mergedStart = mergedStart;
+        _resumeSeconds = resumeSeconds;
+
+        // 有跨源 / Trakt 进度参与时才记日志：核对合并结果用。
+        if (duration > 0 && best > 0)
+        {
+            var own = (double)ownSeconds / duration;
+            Trace.Write(mergedStart is { } seconds && seconds > 0
+                ? $"resume merge best={best:P0} -> {seconds}s（本源 {own:P0}）"
+                : best >= ResumeMerge.FinishedProgress
+                    ? $"resume merge best={best:P0} 已看完，从头播"
+                    : $"resume merge 用本源 {ownSeconds}s（本源 {own:P0}，其它 {best:P0}，差不足 1%）");
+        }
+    }
+
+    /// <summary>
+    /// Trakt 的 playback 进度：电影在别的设备 / 别的源看过更多时，用它补续播点。
+    /// 匹配走 TMDB / IMDb id，没有才按片名 + 年份；拿不到就当作没有。
+    /// 只有电影（与 macOS 一致）：剧集没有整片百分比，跨设备续播走跨源同集合并。
+    /// </summary>
+    private async Task LoadTraktProgressAsync()
+    {
+        if (_detail?.Kind?.ToLowerInvariant() != "movie")
+        {
+            return;
+        }
+
+        var client = TraktClient.Shared;
+        if (!client.IsConfigured || !client.IsLoggedIn)
+        {
+            return;
+        }
+
+        var detail = _detail;
+        try
+        {
+            var match = await client.MatchAsync(MediaText.Clean(detail.Title), DetailYear(),
+                series: false, tmdbId: detail.TmdbId, imdbId: detail.ImdbId)
+                .ConfigureAwait(true);
+            if (match is null)
+            {
+                Trace.Write($"trakt resume 跳过：没匹配到《{detail.Title}》");
+                return;
+            }
+
+            // 请求期间详情可能已换成另一部片：旧匹配结果不写进新页面。
+            if (!ReferenceEquals(_detail, detail))
+            {
+                return;
+            }
+
+            var progress = await client.PlaybackProgressAsync(match, null, null)
+                .ConfigureAwait(true);
+            if (!ReferenceEquals(_detail, detail))
+            {
+                return;
+            }
+
+            _traktProgress = progress;
+            if (progress is { } value)
+            {
+                Trace.Write($"trakt resume {match.Title} {value:P0}");
+                ApplyMergedResume();
+                UpdatePlayButton();
+            }
+            else
+            {
+                Trace.Write($"trakt resume {match.Title} 没有记录");
+            }
+        }
+        catch (Exception ex)
+        {
+            Trace.Write($"trakt resume 失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 「资源」一到就按最新资源行重算续播点：电影 / 单视频直接拿资源进度
+    /// （与 Trakt）取最大；剧集还要去别的源找同一集（跨源同集合并）。
+    /// </summary>
+    private async Task ApplySourceProgressAsync()
+    {
+        var kind = _detail?.Kind?.ToLowerInvariant() ?? "";
+        if (kind is "movie" or "video")
+        {
+            ApplyMergedResume();
+            UpdatePlayButton();
+            return;
+        }
+
+        await LoadCrossEpisodeProgressAsync().ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// 剧集按「同一集」跨源合并：在别的源里找同季同集号的集，读它的位置，
+    /// 取最大。只对续播集合并（与 macOS 同语义）：选中集不是续播集就不套用。
+    /// 只认 1%–99.5%：另一源已看完的集不拿来覆盖，免得把这一集从 0 重播。
+    /// </summary>
+    private async Task LoadCrossEpisodeProgressAsync()
+    {
+        // 代次先加：切季 / 重载后还在飞的旧查询回来直接作废。
+        var seq = ++_crossEpisodeSeq;
+        var tile = _episodeTiles.FirstOrDefault(t => t.Id == _playTargetId);
+        if (tile is null || _playTargetId != _resumeTargetId || _sourceRows.Count <= 1)
+        {
+            _crossEpisodeProgress = null;
+            return;
+        }
+
+        var season = tile.SeasonNumber;
+        var number = tile.EpisodeNumber;
+        var current = PlayItemId;
+        double? best = null;
+
+        try
+        {
+            foreach (var row in _sourceRows)
+            {
+                if (row.ItemId == _itemId || row.ItemId == current)
+                {
+                    continue;
+                }
+
+                var probe = await EpisodeProgressAsync(row.ItemId, season, number)
+                    .ConfigureAwait(true);
+                if (seq != _crossEpisodeSeq)
+                {
+                    return;
+                }
+
+                if (probe is { } progress)
+                {
+                    best = Math.Max(best ?? 0, progress);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Trace.Write($"cross source episode progress failed: {ex.Message}");
+            return;
+        }
+
+        if (seq != _crossEpisodeSeq)
+        {
+            return;
+        }
+
+        _crossEpisodeProgress = best;
+        Trace.Write(best is { } value
+            ? $"跨源同集 E{number} 最大进度 {value:P0}"
+            : $"跨源同集 E{number} 没找到");
+        ApplyMergedResume();
+        UpdatePlayButton();
+    }
+
+    /// <summary>
+    /// 另一个源的同一部剧里找同季同集号的那一集，返回它的播放进度（0–1）。
+    /// 只认 1%–99.5%：另一源已看完的集不拿来覆盖，免得把这一集从 0 重播。
+    /// </summary>
+    private static async Task<double?> EpisodeProgressAsync(string sourceItemId, int season,
+        int number)
+    {
+        if (AppServices.Instance.Core is not { } core)
+        {
+            return null;
+        }
+
+        var first = await Task.Run(() => core.Children(sourceItemId, 1, 300))
+            .ConfigureAwait(true);
+        var kids = first.Ok ? first.Data?.Items ?? new List<MediaItemDto>()
+                            : new List<MediaItemDto>();
+
+        MediaItemDto? episode = null;
+        if (kids.Any(SeasonPageCollector.IsSeason))
+        {
+            var seasonItem = kids.FirstOrDefault(k => (k.SeasonNumber ?? 0) == season);
+            if (seasonItem is not null)
+            {
+                var paged = await Task.Run(() => core.Children(seasonItem.Id, 1, 600))
+                    .ConfigureAwait(true);
+                var items = paged.Ok ? paged.Data?.Items ?? new List<MediaItemDto>()
+                                     : new List<MediaItemDto>();
+                // 集号优先；未刮削目录里常没有集号，按顺序补第 N 集。
+                episode = items.FirstOrDefault(i => (i.EpisodeNumber ?? 0) == number);
+                if (episode is null && number >= 1 && number <= items.Count)
+                {
+                    episode = items[number - 1];
+                }
+            }
+        }
+        else
+        {
+            episode = kids.FirstOrDefault(i => (i.EpisodeNumber ?? 0) == number);
+            if (episode is null && number >= 1 && number <= kids.Count)
+            {
+                episode = kids[number - 1];
+            }
+        }
+
+        if (episode is null)
+        {
+            return null;
+        }
+
+        // 网盘条目的直链只在用户明确点播放时解析；跨源进度用索引里的进度字段。
+        if (VersionPrefs.IsCloudItem(episode.Id))
+        {
+            return episode.Progress is > 0.01 and < 0.995 ? episode.Progress : null;
+        }
+
+        var play = await Task.Run(() => core.PlaySource(episode.Id)).ConfigureAwait(true);
+        if (!play.Ok || play.Data is not { } source)
+        {
+            return null;
+        }
+
+        // 飞牛等源播放源不给片长，退到条目的片长。
+        var duration = source.DurationSeconds > 0
+            ? source.DurationSeconds
+            : episode.RuntimeSeconds ?? 0;
+        if (duration <= 0)
+        {
+            return null;
+        }
+
+        var progress = (double)source.PositionSeconds / duration;
+        return progress is > 0.01 and < 0.995 ? progress : null;
     }
 
     /// <summary>当前要播的精确条目：用户选过别的版本时用它，否则就是选中集 / 条目本身。</summary>
@@ -3703,6 +3972,9 @@ public partial class SeriesPage : Page, ITopBarScrollAware
 
         RenderSources(rows);
         Trace.Write($"sources id={_itemId} count={rows.Count}");
+
+        // 「资源」一到就能判断别的源有没有看得更多；剧集要再找同一集。
+        _ = ApplySourceProgressAsync();
     }
 
     /// <summary>「资源」行：当前 / 不可用标签、分辨率 chip（缺省退版本标签）、这一份资源的精确进度。</summary>
