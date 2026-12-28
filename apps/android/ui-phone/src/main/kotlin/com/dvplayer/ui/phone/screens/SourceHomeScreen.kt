@@ -1613,6 +1613,10 @@ internal suspend fun loadSourceHome(
     /** 下拉刷新用：某个库这次没拉到（断网 / 超时）时保留上一次的内容。 */
     preserveOnFailure: Boolean = false,
 ): Boolean {
+    // 头部无条件清：错误态只描述「这一轮加载」。源类型改掉（不再是自定义）后，
+    // 上一轮 customHome 的失败原因不再适用，不在这里清，旧错误窗会一直残留
+    // 在屏上；下面仅自定义源这一轮失败时再写回。
+    state.customHomeError = null
     val isCustom = repo.configs.firstOrNull { it.id == sourceId }?.kind == "custom"
     val customResult = if (isCustom) {
         runCatchingNoCancellation { repo.customHome(sourceId) }
@@ -1620,9 +1624,9 @@ internal suspend fun loadSourceHome(
         null
     }
     val customFeed = customResult?.getOrNull()
-    // 自定义源首页加载失败记录原因、成功清空。失败时 UI 在屏上无内容处出错误态
-    // （源名 + 原因 + 重试），不再静默落空首页；刷新失败也更新到最新原因——
-    // 手里还有上次成功的结构化首页时 UI 优先显示内容，不弹错误。
+    // 只有自定义源才有这个错误态：失败写回原因、成功保持清空。失败时 UI 在屏上
+    // 无内容处出错误态（源名 + 原因 + 重试），不再静默落空首页；刷新失败也更新
+    // 到最新原因——手里还有上次成功的结构化首页时 UI 优先显示内容，不弹错误。
     if (isCustom) {
         state.customHomeError = customResult?.exceptionOrNull()?.message
     }
@@ -2065,7 +2069,8 @@ internal class SourceHomeState {
     var customHomeLoaded by mutableStateOf(false)
     var customSections by mutableStateOf<List<HomeSection>>(emptyList())
     /**
-     * 自定义源首页（customHome）最近一次加载失败的原因；成功取回后清空。
+     * 自定义源首页（customHome）最近一次加载失败的原因；每轮加载头部无条件清空，
+     * 仅自定义源这一轮失败时写回——源类型改掉后旧错误不残留。
      * 屏上无内容时 UI 据此出错误态（源名 + 原因 + 重试），不再静默落空首页
      * ——旧行为是 customHome 失败静默回退按库拉，站点类源没有库时首页整片
      * 空白、没有任何出口。有内容时不显示（有内容不报错）。
