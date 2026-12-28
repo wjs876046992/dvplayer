@@ -141,7 +141,7 @@
 | --- | --- | --- | --- |
 | **macOS** | macOS 13.0+（Apple Silicon / Intel） | `.dmg` 安装镜像 / 便携 `.zip` | 拖进「应用程序」即可，支持应用内更新 |
 | **Windows** | Windows 10 / 11（x64） | 安装包 `.exe` / 绿色 `.zip` | 内置 mpv 与运行依赖，绿色版解压即用，支持应用内更新 |
-| **Android 手机** | Android 8.0+ | `.apk`（arm64-v8a） | 侧载安装，支持应用内检查更新 |
+| **Android 手机** | Android 8.0+ | `.apk`（arm64-v8a / armeabi-v7a） | 侧载安装，支持应用内检查更新 |
 | **Android TV** | Android 6.0+ | TV 专用 `.apk` | 适配电视遥控器焦点操作（真机盒子持续验证中） |
 
 首次打开后，在「服务器」页添加你的媒体源即可使用。各端均支持应用内检查更新，更新包下载可配置 GitHub 加速代理。

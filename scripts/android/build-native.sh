@@ -3,7 +3,7 @@
 #
 # A0 阶段只有一个 JNI 自检桩（core/media-jni）；A3 起换成真正的 core/media 绑定。
 #
-#   scripts/android/build-native.sh                  # arm64-v8a，release
+#   scripts/android/build-native.sh                  # arm64-v8a + armeabi-v7a，release
 #   ABIS="arm64-v8a x86_64" scripts/android/build-native.sh  # 模拟器调试用
 #   PROFILE=debug scripts/android/build-native.sh
 set -euo pipefail

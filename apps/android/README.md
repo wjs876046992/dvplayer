@@ -91,7 +91,7 @@ JDK 11 不适用于 Android。
 
 ```bash
 source scripts/android/env.sh        # JAVA_HOME 17 / SDK / NDK / PATH
-scripts/android/build-native.sh      # cargo ndk（默认 arm64-v8a，release）
+scripts/android/build-native.sh      # cargo ndk（默认 arm64-v8a + armeabi-v7a，release）
 scripts/android/build-mpv.sh --stage # libmpv.so，顺带放进 core/src/main/jniLibs
 
 cd apps/android
@@ -187,7 +187,7 @@ scripts/android/update-cacert.sh     # 需要刷新 Mozilla CA 包时
 | --- | --- | --- |
 | minSdk | 26 | |
 | compileSdk / targetSdk | 36 | |
-| ABI | `arm64-v8a` | 只发 64 位 ARM；32 位与 x86_64 都不打包 |
+| ABI | `arm64-v8a` + `armeabi-v7a` | 手机 / TV 都发 64 位 + 32 位 ARM 两种包；x86_64 只在模拟器调试时额外出 |
 | NDK | r28（28.2.13676358） | 产物按 16KB 页对齐 |
 | JDK | 17 | AGP 8 要求 |
 | AGP / Gradle | 8.13.2 / 8.13 | |

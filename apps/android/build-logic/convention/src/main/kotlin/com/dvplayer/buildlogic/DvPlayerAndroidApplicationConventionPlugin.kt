@@ -53,15 +53,15 @@ class DvPlayerAndroidApplicationConventionPlugin : Plugin<Project> {
                 }
 
                 // 按 ABI 拆包：每个架构一个 APK，谁也不白带别人的 .so。
-                // 发版只编 arm64；x86_64 只在 -Pdvplayer.debugAbi=x86_64 时
-                // （16KB 页模拟器）额外出一份。不生成 universal APK。
+                // 手机 / TV 发版都出 arm64-v8a + armeabi-v7a 两份（32 位 ARM
+                // 老手机 / 老盒子也能装）；x86_64 只在 -Pdvplayer.debugAbi=x86_64
+                // 时（16KB 页模拟器）额外出一份。不生成 universal APK。
                 splits {
                     abi {
                         isEnable = true
                         reset()
                         include("arm64-v8a")
-                        // TV 发版多出一份 32 位 ARM 包（老盒子）；手机端暂不加。
-                        if (target.name == "app-tv") include("armeabi-v7a")
+                        include("armeabi-v7a")
                         if (target.providers.gradleProperty("dvplayer.debugAbi").orNull == "x86_64") {
                             include("x86_64")
                         }
@@ -106,9 +106,6 @@ class DvPlayerAndroidApplicationConventionPlugin : Plugin<Project> {
      * -Pdvplayer.skipNativeCheck=true 跳过。
      */
     private fun Project.registerNativeLibsFreshnessCheck() {
-        // 接收者还是 Project 时把模块名抓出来：doLast 里的 name 是 Task.name
-        // （恒为 checkNativeLibs），直接用会永远匹配不上 app-tv。
-        val appName = name
         val check = tasks.register("checkNativeLibs") {
             doLast {
                 if (providers.gradleProperty("dvplayer.skipNativeCheck").orNull == "true") {
@@ -132,11 +129,11 @@ class DvPlayerAndroidApplicationConventionPlugin : Plugin<Project> {
                 ).filter { it.isFile }
                 val newestSource = sourceFiles.maxOfOrNull { it.lastModified() } ?: 0L
 
-                // ABI 跟 splits 一致：手机只装 arm64-v8a；TV 多一份
-                // armeabi-v7a；模拟器调试多 x86_64。
+                // ABI 跟 splits 一致：arm64-v8a + armeabi-v7a；
+                // 模拟器调试多 x86_64。
                 val abis = buildList {
                     add("arm64-v8a")
-                    if (appName == "app-tv") add("armeabi-v7a")
+                    add("armeabi-v7a")
                     if (providers.gradleProperty("dvplayer.debugAbi").orNull == "x86_64") add("x86_64")
                 }
 

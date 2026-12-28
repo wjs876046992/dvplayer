@@ -422,7 +422,7 @@ HDR10 / HLG 在开关关闭或显示端不支持时标 `HDR10 → SDR` / `HLG �
 ### 7.1 构建链（A0）
 
 - `scripts/android/{env,build-native,check-apk}.sh`：JDK 17 / SDK 36 / NDK r28；
-  `cargo ndk` 出 `arm64-v8a`（x86_64 只给模拟器，默认不编不打包）；
+  `cargo ndk` 出 `arm64-v8a` + `armeabi-v7a`（x86_64 只给模拟器，默认不编）；
   `zipalign -c -P 16` + ELF `LOAD` 对齐校验。
 - AGP 8.13.2 / Gradle 8.13 / Kotlin 2.2.21，约定插件在 `build-logic`。
 - Compose BOM 钉 **2026.06.01**（ui 1.11.x，minCompileSdk 35）。2026.11.01 的
@@ -1788,7 +1788,7 @@ libmpv 缓存同时盖两个架构的 prefix：`build/android-mpv/arm64/prefix` 
 | 标签 | `android-phone-v0.1.1` / `android-tv-v0.1.0` 各发各的；标签上只跑 `release`，不出 debug 包 |
 | 覆盖 | 标签里的版本用 `-Pdvplayer.<app>.versionName` / `.versionCode` 覆盖进对应模块的 APK，打完用 `aapt2 dump badging` 核对 |
 | 签名 | 两端共用一套密钥；Secrets：`DVPLAYER_ANDROID_KEYSTORE_BASE64` / `_STORE_PASSWORD` / `_KEY_ALIAS` / `_KEY_PASSWORD`，用 `scripts/android/make-keystore.sh` 生成。缺密钥时 job 直接失败——debug 签名每次不同，用户没法覆盖安装 |
-| 产物 | 按 ABI 拆成 `DVPlayer-Phone-<版本>-<abi>.apk` / `DVPlayer-TV-<版本>-<abi>.apk`（CI 的 `splits.abi`：手机只出 arm64，TV 出 arm64 + armeabi-v7a；真拆不出 ABI 时标 `universal`），各自附到同名 Release（手机端正式版、TV 在界面做完前 prerelease，都不抢 latest），正文在 `.github/release-notes-android-{phone,tv}.md` |
+| 产物 | 按 ABI 拆成 `DVPlayer-Phone-<版本>-<abi>.apk` / `DVPlayer-TV-<版本>-<abi>.apk`（CI 的 `splits.abi`：手机 / TV 都出 arm64 + armeabi-v7a；真拆不出 ABI 时标 `universal`），各自附到同名 Release（手机端正式版、TV 在界面做完前 prerelease，都不抢 latest），正文在 `.github/release-notes-android-{phone,tv}.md` |
 
 本机出签名包：设好那四个 `DVPLAYER_ANDROID_*` 变量后
 `./gradlew :app-phone:assembleRelease`（TV 换成 `:app-tv`）；不设就退回 debug
@@ -2471,8 +2471,8 @@ TV 包 0.1.0。片源「决斗：复仇」（星球大战：幻境 S03E01，hevc
     DiscouragedApi 2、UseKtx 1、NotificationPermission 1（共享 `:player` 进 TV 包
     但运行时不调 MediaSessionController）、GestureBackNavigation 1（B2 键位的
     back 处理）。修它们要动键位路由设计，超出本轮范围；记在这里防遗忘。
-- **ABI 矩阵**：发版 = arm64 + **armeabi-v7a**（32 位 ARM 老盒子；splits 只给
-  app-tv 加 v7a，手机端暂不加）；x86_64 只作模拟器调试（`-Pdvplayer.debugAbi=x86_64`）。
+- **ABI 矩阵**：发版 = arm64 + **armeabi-v7a**（32 位 ARM 老盒子 / 老手机，
+  手机与 TV 的 splits 都带这两个）；x86_64 只作模拟器调试（`-Pdvplayer.debugAbi=x86_64`）。
   v7a 的 FFmpeg cpu 钉 cortex-a9（armeabi-v7a 基线带 NEON）；32 位 ARM 只有
   4KB 页，`check-apk.sh` 对 v7a 只要求 `LOAD` 下限 `0x1000`（64 位要 `0x4000`；
   16KB 页只出现在 64 位 API 35+）。
