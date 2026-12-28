@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
@@ -45,7 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
+
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -356,10 +356,6 @@ fun TvDetailScreen(
             .background(palette.background),
     ) {
         val d = detail
-        // 首屏 hero 区下限：视口高减上下 padding（30dp ×2）。写法同 TvHome
-        // （constraints 像素值经 density 转 dp），首屏观感与旧版整屏居中一致。
-        val density = LocalDensity.current
-        val heroMinHeight = with(density) { constraints.maxHeight.toDp() - 60.dp }
         when {
             d == null && loading -> {
                 CenterHint("正在连接媒体源…", palette.muted)
@@ -390,18 +386,19 @@ fun TvDetailScreen(
                             ),
                         ),
                 )
-                // 内容可滚动：首屏 hero 占满一屏高（与旧版居中观感一致），
-                // 播放源 / 演职人员行插在 hero 之下，内容超高时随焦点滚入。
+                // 内容可滚动：hero 随内容定高（背景剧照整屏铺底），季 / 选集 /
+                // 版本行 / 播放源 / 演职人员依次往下，区块间距统一 16dp。
                 Column(
                     Modifier
                         .fillMaxSize()
                         .verticalScroll(scrollState)
                         .padding(horizontal = 44.dp, vertical = 30.dp),
                 ) {
+                    // hero 高度随内容走：以前强制「视口高 - 60dp」整屏居中，
+                    // 动作行下面吊一大块空档（实机审阅反馈）；背景剧照/压暗
+                    // 渐变在底层 fillMaxSize，不受影响，整屏沉浸感保留。
                     Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = heroMinHeight),
+                        Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
                         Row {
@@ -517,7 +514,7 @@ fun TvDetailScreen(
                             onPlayEpisode = ::playEpisode,
                         )
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(16.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TvPill(
                             text = if (currentOnly) "仅当前版本 · 开" else "仅当前版本",
@@ -651,9 +648,11 @@ private fun DetailInfo(
     // 数据一到焦点就落播放按钮：TV 上少按一次键，BACK 仍是唯一退路。
     LaunchedEffect(d.id) { playFocus.requestFocus() }
     Column(modifier) {
+        // 类型标走中性色：主色留给焦点环 / 选中 / 「当前」等交互态，
+        // 元信息不抢强调（手机 / 桌面同款标签也是中性，四端口径一致）。
         Text(
             kindLabel(d.kind),
-            color = palette.accent,
+            color = palette.muted,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -713,7 +712,7 @@ private fun DetailInfo(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(18.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             // 播放按钮走顶栏同款玻璃胶囊语言；焦点态 2dp 主色环 + 提亮填充。
             // 初始焦点仍落播放钮（上面 playFocus 的约定不变）。
@@ -891,12 +890,13 @@ private fun TvSourceStrip(
 
 /**
  * 源卡：长方形圆角（全圆胶囊改矩形，圆角收敛 10dp，照设置页行 / 玻璃胶囊的
- * 矩形语言），两行布局对齐手机侧 SourceCard——上行源名 + 当前 / 推荐标
- * （名左、标右），下行分辨率 chip + 进度（看过 x% / 未看）（分辨率左、进度右）；
- * 字段集不变、不自己发明字段（推荐 = 列表首位且非当前，同手机侧规则）。
- * 玻璃底见 [tvGlassOverImage]（剧照上提底色），焦点环 2dp 主色，当前源即使
- * 未聚焦也带「当前」标与略亮底。焦点放大用 [tvFocusScale]；FlowRow 换行与
- * 焦点序在外层 [TvSourceStrip]，这里不动。
+ * 矩形语言），严格两行左右布局（四端统一口径）——上行源名 + 当前 / 推荐标
+ * （名左、标右，标单行不折行），下行分辨率 chip + 进度（看过 x% / 未看）
+ * （分辨率左、进度右）；分辨率缺省退版本标签 chip（网盘文件名等），不再
+ * 单独占一行。字段集不变、不自己发明字段（推荐 = 列表首位且非当前，同手机
+ * 侧规则）。玻璃底见 [tvGlassOverImage]（剧照上提底色），焦点环 2dp 主色，
+ * 当前源即使未聚焦也带「当前」标与略亮底。焦点放大用 [tvFocusScale]；
+ * FlowRow 换行与焦点序在外层 [TvSourceStrip]，这里不动。
  */
 @Composable
 private fun TvSourceCard(
@@ -924,8 +924,9 @@ private fun TvSourceCard(
             .tvGlassOverImage(palette, shape, if (active) palette.glassPill else palette.glass)
             .tvFocusRing(focused, shape)
             // 定宽：行内两端摆放（名左 / 标右、分辨率左 / 进度右）要有确定
-            // 宽度才拉得开，窄内容不随字缩。
-            .width(208.dp)
+            // 宽度才拉得开，窄内容不随字缩。260dp 比旧 208dp 加宽：源名与
+            // 标记、分辨率与进度两端摆放都不挤，四端视觉口径对齐桌面 250。
+            .width(260.dp)
             .padding(horizontal = 18.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -941,10 +942,13 @@ private fun TvSourceCard(
             if (current || best) {
                 Spacer(Modifier.width(10.dp))
                 // 当前 / 推荐标：同手机 SourceTag 形态（小圆角填充 + 文字），名右。
+                // maxLines 钉死单行：源名再长也先截名、不截标，杜绝「当 / 前」竖排。
                 Text(
                     if (current) "当前" else "推荐",
                     color = if (current) palette.accentInk else palette.muted,
                     fontSize = 11.sp,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
                         .background(
@@ -954,36 +958,36 @@ private fun TvSourceCard(
                 )
             }
         }
-        val label = source.label?.takeIf { it.isNotBlank() }
-        if (label != null) {
-            Text(
-                label,
-                color = if (available) palette.subtle else palette.faint,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
         Row(
             Modifier.padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val res = readableResolution(source.resolution)
-            if (res != null) {
-                // 分辨率 chip：同手机 SourceCard 形态（小圆角 + 淡白底），靠左。
-                Text(
-                    res,
-                    color = if (available) palette.subtle else palette.faint,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                )
+            // 分辨率 chip：同手机 SourceCard 形态（小圆角 + 淡白底），靠左；
+            // 源没给分辨率退版本标签（网盘文件名 / 离线提示），长文截断。
+            val chip = readableResolution(source.resolution)
+                ?: source.label?.takeIf { it.isNotBlank() }
+            if (chip != null) {
+                // 外层 Box 吃下进度左侧的全部剩余宽度（fill 默认 true，兄弟节点
+                // 按占位宽摆放，进度才钉右）；chip 文字在槽内自然宽、左摆，
+                // 超长（标签兜底）截断。weight 直接挂在文字上 + fill=false 只
+                // 约束自身，不占位，进度会贴着 chip 走（实机审阅反馈）。
+                Box(Modifier.weight(1f)) {
+                    Text(
+                        chip,
+                        color = if (available) palette.subtle else palette.faint,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            } else {
+                // 无 chip 也要占位，进度才钉右。
+                Spacer(Modifier.weight(1f))
             }
-            Spacer(Modifier.weight(1f))
             Text(
                 if (!available) "离线 / 不可用" else sourceProgressLabel(source.progress),
                 color = palette.faint,

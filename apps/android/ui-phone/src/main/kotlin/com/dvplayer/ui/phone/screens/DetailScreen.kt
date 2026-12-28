@@ -1111,11 +1111,16 @@ private fun DetailBody(
                                         onClick = { showVersionPrefs = true },
                                     )
                                 }
-                                Column(
+                                // 资源卡一行摆放、左右滑动：全宽堆叠在手机上
+                                // 一张卡摊满屏太宽，多张竖排又冗长（审阅反馈）。
+                                // 卡宽定宽与其他端对齐（桌面 250 / TV 260），
+                                // 滑动定位寄存 DetailState，返回不丢。
+                                Row(
                                     modifier = Modifier
                                         .padding(top = 10.dp)
-                                        .fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        .fillMaxWidth()
+                                        .horizontalScroll(state.sourceRowScroll),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     sources.forEachIndexed { index, src ->
                                         SourceCard(
@@ -1859,9 +1864,12 @@ internal fun glassCardStroke(p: DvPalette): Color =
     if (p.isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.22f)
 
 /**
- * 详情页「资源」卡：与桌面 DetailPage `SourceCard` 同形态——源名 + 当前 /
- * 推荐标 + 分辨率 chip + 进度（看过 x% / 未看）；半透玻璃底 + 细描边。当前源
- * 不可点（免得白刷一次详情），其它源点一下切过去。
+ * 详情页「资源」卡：与桌面 DetailPage `SourceCard`、TV `TvSourceCard` 同一
+ * 两行左右口径——上行源名 + 当前 / 推荐 / 不可用标（名左、标右，标单行不
+ * 折行），下行分辨率 chip + 进度（看过 x% / 未看）（分辨率左、进度右）；
+ * 分辨率缺省退版本标签 chip。半透玻璃底 + 细描边。手机上是定宽 250 的
+ * 横滑卡（全宽堆叠太宽、多张竖排冗长），定宽与桌面 250 对齐。当前源不可点
+ * （免得白刷一次详情），其它源点一下切过去。
  */
 @Composable
 private fun SourceCard(
@@ -1874,7 +1882,9 @@ private fun SourceCard(
     val available = source.available
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            // 定宽与其他端对齐（桌面 250 / TV 260）：详情页资源区是一行
+            // 横滑，不再随屏宽摊满。
+            .width(250.dp)
             .clip(RoundedCornerShape(DvRadius.Poster))
             .background(glassCardFill(p))
             .border(1.dp, glassCardStroke(p), RoundedCornerShape(DvRadius.Poster))
@@ -1889,6 +1899,8 @@ private fun SourceCard(
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                // 名占满标左侧的剩余宽度：名再长先截名、标保持单行完整。
+                modifier = Modifier.weight(1f),
             )
             if (current || best) {
                 SourceTag(
@@ -1909,21 +1921,30 @@ private fun SourceCard(
             modifier = Modifier.padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val label = source.label?.takeIf { it.isNotBlank() }
-                ?: readableResolution(source.resolution)
-            if (label != null) {
-                Text(
-                    label,
-                    fontSize = DvType.Micro.fontSize,
-                    color = DvOnImage.Secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(DvRadius.Badge))
-                        .background(Color.White.copy(alpha = 0.10f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                )
-                Spacer(Modifier.width(10.dp))
+            // 分辨率 chip 靠左、进度靠右：分辨率缺省退版本标签（网盘文件名
+            // 等），长文截断。
+            val chip = readableResolution(source.resolution)
+                ?: source.label?.takeIf { it.isNotBlank() }
+            if (chip != null) {
+                // 外层 Box 吃下进度左侧剩余宽度（兄弟节点按占位宽摆放，进度才
+                // 钉右）；chip 文字槽内自然宽、左摆、超长截断。weight 挂文字上
+                // + fill=false 不占位，进度会贴着 chip 走。
+                Box(Modifier.weight(1f)) {
+                    Text(
+                        chip,
+                        fontSize = DvType.Micro.fontSize,
+                        color = DvOnImage.Secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(DvRadius.Badge))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            } else {
+                // 无 chip 也要占位，进度才钉右。
+                Spacer(Modifier.weight(1f))
             }
             Text(
                 if (!available) "离线 / 不可用" else sourceProgressLabel(source.progress),
@@ -1931,6 +1952,7 @@ private fun SourceCard(
                 color = DvOnImage.Tertiary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 10.dp),
             )
         }
     }
@@ -1946,6 +1968,9 @@ private fun SourceTag(text: String, fill: Color, ink: Color) {
         text,
         fontSize = DvType.Micro.fontSize,
         color = ink,
+        // 标记单行不折行：空间不够时截源名，不把「当前」拆成竖排两行。
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .padding(start = 8.dp)
             .clip(RoundedCornerShape(DvRadius.Badge))
@@ -2397,6 +2422,9 @@ internal class DetailState {
 
     /** 媒体信息轨道卡行横向滚动（轨道卡 / 兜底信息卡两个分支共用一份）。 */
     val trackRowScroll = ScrollState(0)
+
+    /** 资源卡行横向滚动：跟数据一起寄存，返回不丢定位。 */
+    val sourceRowScroll = ScrollState(0)
 
     val sources = mutableStateOf<List<ItemSource>>(emptyList())
     val currentOnly = mutableStateOf(false)

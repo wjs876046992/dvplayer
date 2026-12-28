@@ -3705,7 +3705,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         Trace.Write($"sources id={_itemId} count={rows.Count}");
     }
 
-    /// <summary>「资源」行：当前 / 不可用标签、版本标签、这一份资源的精确进度。</summary>
+    /// <summary>「资源」行：当前 / 不可用标签、分辨率 chip（缺省退版本标签）、这一份资源的精确进度。</summary>
     private void RenderSources(List<ItemSourceDto> rows)
     {
         var current = PlayItemId;
@@ -3718,19 +3718,19 @@ public partial class SeriesPage : Page, ITopBarScrollAware
                 : active
                     ? "当前"
                     : row.ItemId == bestId ? "推荐" : "";
-            var label = row.Label ?? "";
-            var resolution = DisplayResolution.Readable(row.Resolution) ?? "";
+            // 下行左侧 chip：分辨率优先，缺省退版本标签（网盘文件名等）。
+            var chip = DisplayResolution.Readable(row.Resolution);
+            if (string.IsNullOrWhiteSpace(chip))
+            {
+                chip = string.IsNullOrWhiteSpace(row.Label) ? null : row.Label;
+            }
 
             return new SourceCardView
             {
                 Id = row.ItemId,
                 Name = row.SourceName,
-                Label = label,
-                LabelVisibility = string.IsNullOrWhiteSpace(label)
-                    ? Visibility.Collapsed
-                    : Visibility.Visible,
-                Resolution = resolution,
-                ResolutionVisibility = string.IsNullOrWhiteSpace(resolution)
+                Chip = chip ?? "",
+                ChipVisibility = string.IsNullOrWhiteSpace(chip)
                     ? Visibility.Collapsed
                     : Visibility.Visible,
                 Progress = row.Progress is > 0.01 and < 0.995
@@ -3745,7 +3745,7 @@ public partial class SeriesPage : Page, ITopBarScrollAware
                 BorderBrush = (System.Windows.Media.Brush)FindResource(
                     active ? "AccentInkBrush" : "LineBrush"),
                 BorderThickness = new Thickness(active ? 1.5 : 1),
-                ToolTip = row.Available ? null : label,
+                ToolTip = row.Available ? null : row.Label,
             };
         }).ToList();
 
@@ -3793,16 +3793,14 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     private void OnSourcesScrollRight(object sender, RoutedEventArgs e) =>
         SmoothScroll.ScrollBy(SourcesScroller, 520);
 
-    /// <summary>资源卡片：源名 + 分辨率 + 进度，当前源描边。</summary>
+    /// <summary>资源卡片：源名 + 标记（上行），分辨率 chip（缺省退版本标签）+ 进度（下行），当前源描边。</summary>
     private sealed record SourceCardView
     {
     public required string Id { get; init; }
     public required string Name { get; init; }
-    public required string Label { get; init; }
-    public required Visibility LabelVisibility { get; init; }
-    public required string? ToolTip { get; init; }
-    public required string Resolution { get; init; }
-        public required Visibility ResolutionVisibility { get; init; }
+    public required string Chip { get; init; }
+        public required Visibility ChipVisibility { get; init; }
+        public required string? ToolTip { get; init; }
         public required string Progress { get; init; }
         public required string Badge { get; init; }
         public required Visibility BadgeVisibility { get; init; }

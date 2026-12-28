@@ -4,6 +4,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <!-- 本地源在共享存储里直接扫目录（视频、.strm、.nfo 等任意文件，与手机
+         端同口径）。Android 11+ 的媒体读取权限只覆盖媒体文件，任意目录要靠
+         「所有文件访问」；TV 侧暂无应用内申请入口，当前经系统「特殊应用权限
+         → 所有文件访问」授予（调试环境可用 appops 直授）。 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- :player 的 MediaSessionController 发媒体通知（与手机端同一份）：
          Android 13+ 发通知必须持有 POST_NOTIFICATIONS（lint NotificationPermission）。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

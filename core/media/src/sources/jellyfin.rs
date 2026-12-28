@@ -1409,7 +1409,11 @@ impl JellyfinSource {
             is_favorite: user.map(|u| u.is_favorite).unwrap_or(false),
             is_watched: user.map(|u| u.played),
             overview: d.overview.clone().filter(|s| !s.is_empty()),
-            resolution: None,
+            // 服务器 Items 响应自带 MediaStreams：取视频流高度给分辨率。
+            // 以前这里恒 None，详情页「资源」卡 own 行拿不到分辨率、chip 空着。
+            resolution: d.media_streams.as_deref()
+                .and_then(|streams| streams.iter().find(|s| s.kind == "Video"))
+                .and_then(resolution_label),
             last_played: user
                 .and_then(|u| u.last_played_date.as_deref())
                 .and_then(iso8601_to_unix),
