@@ -19,7 +19,7 @@ fun buildScopeLibraries(
     sourceNames: Map<String, String>,
 ): List<ScopeLibraryItem> {
     val server = repo.libraries
-        .filter { it.category != "cloud" && it.category != "hidden" && it.sourceId in sourceIds }
+        .filter { it.category != "cloud" && it.category != "hidden" && it.sourceId in sourceIds && !repo.isPrivateSource(it.sourceId) }
         .map { lib ->
             ScopeLibraryItem(
                 sourceId = lib.sourceId,
@@ -31,7 +31,7 @@ fun buildScopeLibraries(
         }
     val cloud = cloudHome?.libraries.orEmpty().flatMap { lib ->
         lib.roots.map { it.source }.distinct().mapNotNull { owner ->
-            if (owner !in sourceIds) {
+            if (owner !in sourceIds || repo.isPrivateSource(owner)) {
                 null
             } else {
                 ScopeLibraryItem(

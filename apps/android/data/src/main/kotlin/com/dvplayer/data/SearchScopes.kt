@@ -74,14 +74,16 @@ object SearchScopes {
         sourceNames: Map<String, String>,
         disableCrossSource: Boolean,
         lastSourceId: String?,
+        privateSourceIds: Set<String> = emptySet(),
     ): SearchScopePlan {
+        val allowedIds = configuredSourceIds - privateSourceIds
         fun sourceName(id: String?): String =
             sourceNames[id]?.takeIf { it.isNotBlank() } ?: "媒体源"
 
         when (selection.kind) {
             SearchScopeKinds.Source -> {
                 val sid = selection.sourceId
-                if (!sid.isNullOrEmpty() && sid in configuredSourceIds) {
+                if (!sid.isNullOrEmpty() && sid in allowedIds) {
                     return SearchScopePlan(
                         sources = listOf(sid),
                         title = sourceName(sid),
@@ -92,7 +94,7 @@ object SearchScopes {
             SearchScopeKinds.Library -> {
                 val lid = selection.libraryId
                 val owner = selection.sourceId
-                if (!lid.isNullOrEmpty() && !owner.isNullOrEmpty() && owner in configuredSourceIds) {
+                if (!lid.isNullOrEmpty() && !owner.isNullOrEmpty() && owner in allowedIds) {
                     return SearchScopePlan(
                         libraries = listOf(lid),
                         title = selection.title?.takeIf { it.isNotBlank() } ?: lid,
@@ -104,11 +106,11 @@ object SearchScopes {
                 val aggregate = find(aggregates, selection.aggregateId)
                 if (aggregate != null) {
                     val sources = aggregate.members
-                        .filter { it.libraryId.isNullOrEmpty() && it.sourceId in configuredSourceIds }
+                        .filter { it.libraryId.isNullOrEmpty() && it.sourceId in allowedIds }
                         .map { it.sourceId }
                         .distinct()
                     val libraries = aggregate.members
-                        .filter { !it.libraryId.isNullOrEmpty() && it.sourceId in configuredSourceIds }
+                        .filter { !it.libraryId.isNullOrEmpty() && it.sourceId in allowedIds }
                         .map { it.libraryId!! }
                         .distinct()
                     if (sources.isEmpty() && libraries.isEmpty()) {
@@ -129,8 +131,8 @@ object SearchScopes {
         }
 
         if (disableCrossSource) {
-            val single = lastSourceId?.takeIf { it.isNotEmpty() && it in configuredSourceIds }
-                ?: configuredSourceIds.firstOrNull()
+            val single = lastSourceId?.takeIf { it.isNotEmpty() && it in allowedIds }
+                ?: allowedIds.firstOrNull()
             return if (single == null) {
                 SearchScopePlan(title = "全部媒体库", crossSource = false, empty = true)
             } else {
@@ -238,8 +240,17 @@ class SearchScopePrefs(context: Context) {
         sourceIds: Set<String>,
         sourceNames: Map<String, String>,
         lastSourceId: String?,
+        privateSourceIds: Set<String> = emptySet(),
     ): SearchScopePlan =
-        SearchScopes.resolve(selection, aggregates, sourceIds, sourceNames, disableCrossSource, lastSourceId)
+        SearchScopes.resolve(
+            selection,
+            aggregates,
+            sourceIds,
+            sourceNames,
+            disableCrossSource,
+            lastSourceId,
+            privateSourceIds,
+        )
 
     private companion object {
         const val FILE = "dv_search_scope"
