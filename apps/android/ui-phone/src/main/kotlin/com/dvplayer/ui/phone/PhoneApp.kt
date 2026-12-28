@@ -185,9 +185,10 @@ private val PhoneTabs = listOf(
  * [onPlay] 第二个参数是「这部剧」的条目 id（剧集播放时用来取同季的其他集）；
  * 电影没有父级，传 null。第三个参数 = 从头播放（忽略续播点，详情页「从头播放」钮）。
  * 第四个参数 = 已知片名（打开阶段播放器壳顶栏直接显示，不先闪空白）。
+ * 第五个参数 = 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。
  */
 fun PhoneApp(
-    onPlay: (String, String?, Boolean, String?) -> Unit = { _, _, _, _ -> },
+    onPlay: (String, String?, Boolean, String?, Long?) -> Unit = { _, _, _, _, _ -> },
     onPlayLive: (url: String, title: String, headersJson: String, proxy: String) -> Unit = { _, _, _, _ -> },
 ) {
     val context = LocalContext.current
@@ -365,7 +366,7 @@ fun PhoneApp(
                             2 -> WatchScreen(
                                 repo = repo,
                                 revision = watchRevision,
-                                onPlay = { id, sid, title -> onPlay(id, sid, false, title) },
+                                onPlay = { id, sid, title -> onPlay(id, sid, false, title, null) },
                                 onOpenDetail = { stack.push(PhoneRoute.Detail(it)); tab = 0 },
                             )
                             3 -> DiscoverScreen(
@@ -647,7 +648,7 @@ private fun MediaHost(
     homePrefs: HomeLibraryPrefs,
     stack: MediaStack,
     onOpenWatch: () -> Unit,
-    onPlay: (String, String?, Boolean, String?) -> Unit,
+    onPlay: (String, String?, Boolean, String?, Long?) -> Unit,
     onPlayLive: (String, String, String, String) -> Unit,
     onAddSource: () -> Unit,
     onEditSource: (SourceConfig) -> Unit,
@@ -705,7 +706,7 @@ private fun MediaHost(
                         title = first?.title?.ifBlank { cfg?.name ?: "直播" } ?: (cfg?.name ?: "直播"),
                         onBack = { stack.pop() },
                         onPlayLive = onPlayLive,
-                        onPlayItem = { itemId, name -> onPlay(itemId, null, false, name) },
+                        onPlayItem = { itemId, name -> onPlay(itemId, null, false, name, null) },
                     )
                 } else SourceHomeScreen(
                     repo = repo,
@@ -765,7 +766,7 @@ private fun MediaHost(
                         title = current.title.ifBlank { liveLibrary.title },
                         onBack = { stack.pop() },
                         onPlayLive = onPlayLive,
-                        onPlayItem = { itemId, name -> onPlay(itemId, null, false, name) },
+                        onPlayItem = { itemId, name -> onPlay(itemId, null, false, name, null) },
                     )
                 } else {
                     CategoryScreen(

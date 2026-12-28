@@ -36,6 +36,34 @@ fun readDanmakuEnv(): Pair<String, String> {
 fun escapeBuildConfig(value: String): String =
     value.replace("\\", "\\\\").replace("\"", "\\\"")
 
+/**
+ * Trakt 应用凭据：打包时从本地密钥文件读取，写成 BuildConfig 常量。
+ * 与弹幕凭据同一套注入方式（见 docs/SECRETS.md），仓库里不出现。
+ * 取值顺序：环境变量 > DVPLAYER_TRAKT_ENV 指定的文件 > 默认路径。
+ * 都没有时为空串 → 运行时走设置页的自建应用输入框（开发构建行为）。
+ */
+fun readTraktEnv(): Pair<String, String> {
+    val env = System.getenv()
+    val directId = env["DVPLAYER_TRAKT_CLIENT_ID"]
+    val directSecret = env["DVPLAYER_TRAKT_CLIENT_SECRET"]
+    if (!directId.isNullOrBlank()) return directId to (directSecret ?: "")
+
+    val file = env["DVPLAYER_TRAKT_ENV"]?.takeIf { it.isNotBlank() }?.let { File(it) }
+        ?: File(System.getProperty("user.home"), ".config/dvplayer/trakt.env")
+    val values = HashMap<String, String>()
+    if (file.isFile) {
+        file.readLines().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+                val idx = trimmed.indexOf('=')
+                if (idx > 0) values[trimmed.substring(0, idx).trim()] = trimmed.substring(idx + 1).trim()
+            }
+        }
+    }
+    return (directId ?: values["TRAKT_CLIENT_ID"].orEmpty()) to
+        (directSecret ?: values["TRAKT_CLIENT_SECRET"].orEmpty())
+}
+
 android {
     namespace = "com.dvplayer.app"
 
@@ -57,6 +85,10 @@ android {
         val (danmakuId, danmakuSecret) = readDanmakuEnv()
         buildConfigField("String", "DANMAKU_APP_ID", "\"${escapeBuildConfig(danmakuId)}\"")
         buildConfigField("String", "DANMAKU_APP_SECRET", "\"${escapeBuildConfig(danmakuSecret)}\"")
+
+        val (traktId, traktSecret) = readTraktEnv()
+        buildConfigField("String", "TRAKT_CLIENT_ID", "\"${escapeBuildConfig(traktId)}\"")
+        buildConfigField("String", "TRAKT_CLIENT_SECRET", "\"${escapeBuildConfig(traktSecret)}\"")
     }
 
     // libmpv.so 可能同时来自 player-mpv（CMake 打包）与 core（jniLibs 拷贝），

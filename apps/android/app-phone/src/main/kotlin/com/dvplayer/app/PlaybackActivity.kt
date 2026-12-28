@@ -241,6 +241,13 @@ class PlaybackActivity : ComponentActivity() {
         val itemId = intent.getStringExtra("item")?.takeIf { it.isNotBlank() }
         // 从头播放（详情页「从头播放」钮）：忽略续播点，从 0 起播。
         val fromStart = intent.getBooleanExtra("from_start", false)
+        // 跨源 / Trakt 续播合并意见（秒）：没有 = null（按自然续播点起）；
+        // 0 = 别处已看完、从头播；>0 = 起播候选（与自然续播点取较晚，不回退）。
+        val mergedStartMs = if (intent.hasExtra("resume_ms")) {
+            intent.getLongExtra("resume_ms", -1L)
+        } else {
+            null
+        }
         // 详情页点击播放时带过来的片名：打开阶段的播放器壳顶栏就有标题，
         // 和真正播放页同一份标题，不会先出现一个空白的「正在连接」页。
         val playTitle = intent.getStringExtra("title")?.takeIf { it.isNotBlank() }
@@ -292,6 +299,7 @@ class PlaybackActivity : ComponentActivity() {
                             RealPlayback(
                                 itemId = itemId,
                                 fromStart = fromStart,
+                                mergedStartMs = mergedStartMs,
                                 initialTitle = playTitle,
                                 panel = panel,
                                 menuOpen = menuOpen,
@@ -661,6 +669,8 @@ class PlaybackActivity : ComponentActivity() {
     private fun RealPlayback(
         itemId: String,
         fromStart: Boolean = false,
+        /** 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。 */
+        mergedStartMs: Long? = null,
         initialTitle: String? = null,
         panel: PlayerPanel,
         menuOpen: Boolean,
@@ -733,6 +743,7 @@ class PlaybackActivity : ComponentActivity() {
             RealPlayerScreen(
                 model = ready.model,
                 fromStart = fromStart,
+                mergedStartMs = mergedStartMs,
                 play = ready.play,
                 engineId = ready.engine,
                 dvProfile = ready.dvProfile,
@@ -824,6 +835,8 @@ class PlaybackActivity : ComponentActivity() {
         model: PlayerUiModel,
         // 从头播放：忽略续播点从 0 起播（详情页「从头播放」钮经 intent 传入）。
         fromStart: Boolean = false,
+        // 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。
+        mergedStartMs: Long? = null,
         play: PlaySource,
         engineId: EngineId,
         dvProfile: Int?,
@@ -877,7 +890,7 @@ class PlaybackActivity : ComponentActivity() {
         // 换设备后本地 key 对不上），也不会因为服务端上报慢半拍而回退。
         // 不能走 PlaybackController.resume：local 源首播的 durationSeconds 是 0，
         // 会被它当成「时长未知」直接放弃续播。
-        val startMs = remember(play.url, play.positionSeconds, fromStart) {
+        val startMs = remember(play.url, play.positionSeconds, fromStart, mergedStartMs) {
             val local = PlaybackMemory(context).position(play.url)
             val server = play.positionSeconds.coerceAtLeast(0) * 1000
             val saved = maxOf(local, server)
@@ -890,12 +903,23 @@ class PlaybackActivity : ComponentActivity() {
             val knownDuration = model.durationMs
             val nearEnd = knownDuration > 0 && saved >= knownDuration - 5_000
             val result = saved.takeIf { it >= RESUME_MIN_MS && !nearEnd } ?: 0L
+            // 跨源 / Trakt 合并意见：0 = 别处已看完、从头播；>0 = 起播候选，
+            // 与自然续播点取较晚（别处看得更多才前进，不回退本地 / 服务端进度）。
+            val merged = if (fromStart) {
+                0L
+            } else if (mergedStartMs == null) {
+                result
+            } else if (mergedStartMs == 0L) {
+                0L
+            } else {
+                maxOf(result, mergedStartMs * 1000)
+            }
             android.util.Log.i(
                 TAG,
                 "续播位置 local=$local server=$server duration=$knownDuration " +
-                    "nearEnd=$nearEnd -> $result",
+                    "nearEnd=$nearEnd merged=$mergedStartMs -> $merged",
             )
-            if (fromStart) 0L else result
+            merged
         }
         // 片头片尾标记：先读出来，起播位置要按片头标记调整。会话本身已经在
         // 第一次拿到时长时处理 pendingSeek，这里把目标位置交给它，避免 UI

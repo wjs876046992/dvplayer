@@ -71,7 +71,8 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
             CompositionLocalProvider(LocalDvRepo provides repo) {
                 DvTheme(darkTheme = true) {
                     Box {
-                        TvDetailScreen(itemId, onPlay, onOpenDetail)
+                        // 测试只关心播哪一集：合并意见（第二参）忽略。
+                        TvDetailScreen(itemId, { id, _ -> onPlay(id) }, onOpenDetail)
                         // 应用内通知宿主：生产里在 TvRoot 根部，这里直组详情页，
                         // 宿主随组合补上（替代系统 Toast 的暗色通知在此落屏）。
                         DvToastHost(Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp))
@@ -686,7 +687,7 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
             CompositionLocalProvider(LocalDvRepo provides repo) {
                 DvTheme(darkTheme = true) {
                     Box {
-                        TvDetailScreen(itemId, {}, {})
+                        TvDetailScreen(itemId, { _, _ -> }, {})
                         DvToastHost(
                             Modifier.align(Alignment.BottomCenter)
                                 .padding(bottom = 56.dp),

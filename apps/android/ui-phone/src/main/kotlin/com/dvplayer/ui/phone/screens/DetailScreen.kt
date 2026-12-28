@@ -89,6 +89,8 @@ import com.dvplayer.design.pressScale
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.data.TrackLabels
+import com.dvplayer.data.trakt.ResumeMerge
+import com.dvplayer.data.trakt.TraktClient
 import com.dvplayer.data.TrackPrefs
 import com.dvplayer.data.childrenAll
 import com.dvplayer.ui.phone.ui.DvPill
@@ -135,7 +137,12 @@ fun DetailScreen(
     repo: DvRepository,
     itemId: String,
     onBack: () -> Unit,
-    onPlay: (String, String?, Boolean, String?) -> Unit,
+    /**
+     * 起播回调。第 5 参 = 跨源 / Trakt 续播合并意见（秒）：null = 没有意见
+     * （播放器按自己的续播点起），0 = 别处已看完、从头播，>0 = 从这一秒起播
+     * （不回退本地进度，见 PlaybackActivity 的 resume_ms）。
+     */
+    onPlay: (String, String?, Boolean, String?, Long?) -> Unit,
     /** 「资源」卡点其它源：切到那个源的详情（桌面 SourceCard 同行为）。 */
     onOpenDetail: (String) -> Unit,
 ) {
@@ -156,7 +163,7 @@ private fun DetailBody(
     repo: DvRepository,
     itemId: String,
     onBack: () -> Unit,
-    onPlay: (String, String?, Boolean, String?) -> Unit,
+    onPlay: (String, String?, Boolean, String?, Long?) -> Unit,
     onOpenDetail: (String) -> Unit,
 ) {
     val p = DvTheme.palette
@@ -234,6 +241,8 @@ private fun DetailBody(
     // 派生——单击换集后按钮文案要立刻跟，不能只在加载 effect 里
     // 算一次，否则按钮停在旧集号上。
     var playRecords by state.playRecords
+    // Trakt 整片进度（仅电影）：跟详情一起寄存，返回本页不重拉。
+    var traktProgress by state.traktProgress
     // 双击判定用：上一击的集与时刻（SystemClock.uptimeMillis）。
     var lastTapEpisodeId by state.lastTapEpisodeId
     var lastTapAt by state.lastTapAt
@@ -282,6 +291,49 @@ private fun DetailBody(
             detail?.playItemId?.takeIf { it == target }
         }
 
+    /** 这页详情是不是电影（单片）：续播合并只管电影；剧集跨源同集合并不做。 */
+    fun isMovieDetail(): Boolean {
+        val kind = detail?.kind?.lowercase() ?: return false
+        return kind == "movie" || kind == "video"
+    }
+
+    /** 电影自己的续播点（秒）：与播放按钮文案（playTargetSeconds）同口径。 */
+    fun movieOwnResumeSeconds(): Long {
+        val rec = playRecords.firstOrNull { it.itemId == resumeEpisodeId }
+            ?: playRecords.firstOrNull { it.itemId == effectiveId }
+            ?: detail?.playItemId?.let { pid -> playRecords.firstOrNull { it.itemId == pid } }
+        return rec?.positionSeconds ?: 0L
+    }
+
+    /**
+     * 电影续播合并意见（跨源 + Trakt，与桌面 ApplyMergedResume 同语义）：
+     * null = 没有意见（非电影 / 选中了具体集 / 没有任何跨源或 Trakt 进度），
+     * 播放器按自己的续播点起；0 = 别处已看完，从头播；>0 = 起播候选秒。
+     */
+    fun mergedMovieStartSeconds(): Long? {
+        if (selectedEpisodeId != null || !isMovieDetail()) return null
+        val d = detail ?: return null
+        val duration = d.runtimeSeconds ?: 0L
+        val own = movieOwnResumeSeconds()
+        // 记录停在片尾 = 已看完：这次从 0 起（与桌面同，先于合并判断）。
+        if (own >= 5 && duration > 0 &&
+            own.toDouble() / duration >= ResumeMerge.FINISHED_PROGRESS
+        ) {
+            return 0L
+        }
+        val best = ResumeMerge.bestProgress(sources.map { it.progress }, traktProgress)
+        if (best <= 0.0) return null
+        return ResumeMerge.resolve(
+            ownSeconds = own,
+            durationSeconds = duration,
+            best = best,
+        ).mergedStartSeconds
+    }
+
+    /** 起播时交给播放器的合并意见：从头播放优先（播放器会忽略续播点）。 */
+    fun resumeOpinion(fromStart: Boolean): Long? =
+        if (fromStart) null else mergedMovieStartSeconds()
+
     fun startPlay(
         target: String? = null,
         parentId: String? = selectedSeasonId ?: effectiveId,
@@ -304,7 +356,7 @@ private fun DetailBody(
                     .getOrDefault(emptyList())
             }
             if (loaded.isEmpty()) {
-                onPlay(playTargetId, parentId, fromStart, title)
+                onPlay(playTargetId, parentId, fromStart, title, resumeOpinion(fromStart))
                 return@launch
             }
             val picked = pickedVersionId?.let { id ->
@@ -328,6 +380,7 @@ private fun DetailBody(
                     parentId,
                     fromStart,
                     title,
+                    resumeOpinion(fromStart),
                 )
             }
         }
@@ -368,6 +421,41 @@ private fun DetailBody(
                     ?.itemId
             }
             state.versionsLoadedKey = versionsKey
+        }
+    }
+
+    // —— Trakt 续播进度（仅电影）——
+    val traktClient = remember(context) { TraktClient.shared(context) }
+    var traktLoggedIn by remember {
+        mutableStateOf(runCatching { traktClient.isLoggedIn() }.getOrDefault(false))
+    }
+    LaunchedEffect(
+        effectiveId, detail?.kind, detail?.title, detail?.tmdbId, detail?.imdbId,
+        playbackRevision, traktLoggedIn,
+    ) {
+        if (!traktLoggedIn || selectedEpisodeId != null || !isMovieDetail()) {
+            traktProgress = null
+            return@LaunchedEffect
+        }
+        val d = detail ?: return@LaunchedEffect
+        val year = d.releaseDate?.take(4)?.toIntOrNull()
+        // 匹配先走 TMDB / IMDb id（刮削记下的 id 不会和别的片子撞名），
+        // 没有才按片名 + 年份；拿不到就当作没有进度、不参与合并。
+        val match = runCatchingNoCancellation {
+            traktClient.match(
+                title = d.title,
+                year = year,
+                series = false,
+                tmdbId = d.tmdbId,
+                imdbId = d.imdbId,
+            )
+        }.getOrNull()
+        traktProgress = if (match == null) {
+            null
+        } else {
+            runCatchingNoCancellation {
+                traktClient.playbackProgress(match, null, null)
+            }.getOrNull()
         }
     }
 
@@ -563,7 +651,7 @@ private fun DetailBody(
             parentId = d.id,
             title = d.title,
             onBack = onBack,
-            onOpenDetail = { id -> onPlay(id, d.id, false, d.title) },
+            onOpenDetail = { id -> onPlay(id, d.id, false, d.title, null) },
         )
         return
     }
@@ -589,6 +677,10 @@ private fun DetailBody(
     } else {
         playRecords.firstOrNull { it.itemId == selectedEpisodeId }?.positionSeconds?.toInt() ?: 0
     }
+    // 电影续播合并（跨源 + Trakt，桌面 ApplyMergedResume 同语义）：有意见时
+    // 播放按钮的时间跟着合并结果走；0 = 别处已看完，不显示时间。
+    val mergedStartSeconds = mergedMovieStartSeconds()
+    val displayResumeSeconds = mergedStartSeconds?.toInt() ?: playTargetSeconds
     // 播放按钮指「要播的那一集」= 选中集（单击选中、双击才播）。
     // 选中集解析出来之前（首帧 / 详情失败）按原优先级兜底：切到 S02 后不能
     // 还去播入口记录那一集（d.playItemId）。
@@ -773,9 +865,9 @@ private fun DetailBody(
                                     val playMeta = buildString {
                                         val seasonNo = seasons.firstOrNull { it.id == selectedSeasonId }?.seasonNumber
                                         playEpisodeNumber?.let { append(if (seasonNo != null) "S$seasonNo E$it" else "E$it") }
-                                        if (playTargetSeconds >= 5) {
+                                        if (displayResumeSeconds >= 5) {
                                             if (isNotEmpty()) append(" · ")
-                                            append(formatDuration(playTargetSeconds))
+                                            append(formatDuration(displayResumeSeconds))
                                         }
                                     }.takeIf { it.isNotEmpty() }
                                     PlayPill(
@@ -1226,6 +1318,7 @@ private fun DetailBody(
                             episodes.firstOrNull { it.id == versionTargetId }?.title?.takeIf { it.isNotBlank() }
                                 ?: detail?.title
                                 ?: "",
+                            resumeOpinion(fromStart),
                         )
                     }
                 },
@@ -2414,6 +2507,8 @@ internal class DetailState {
     val lastPlaybackRevision = mutableIntStateOf(0)
     val selectedEpisodeId = mutableStateOf<String?>(null)
     val playRecords = mutableStateOf<List<PlayRecord>>(emptyList())
+    /** Trakt 整片进度（0–1，仅电影）：续播合并用；没登录 / 没匹配到保持 null。 */
+    val traktProgress = mutableStateOf<Double?>(null)
     val lastTapEpisodeId = mutableStateOf<String?>(null)
     val lastTapAt = mutableStateOf(0L)
 

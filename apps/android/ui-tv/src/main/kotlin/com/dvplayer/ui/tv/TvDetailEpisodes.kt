@@ -217,6 +217,15 @@ internal suspend fun loadDetailEpisodes(
     // 续播点：剧集看有进度的那一集，电影看自己的播放记录。
     val records = runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
     val resumeEp = pickResumeEpisode(episodes, records, entryId)
+    // 电影自己的续播点（秒）：跨源 / Trakt 续播合并裁决用（与手机详情页
+    // movieOwnResumeSeconds 同口径）；剧集 / 没有记录为 null。
+    val ownResumeSeconds = if (detail.kind == "movie" || detail.kind == "video") {
+        records.firstOrNull {
+            it.itemId == detail.playItemId || it.itemId == detail.id || it.itemId == entryId
+        }?.positionSeconds
+    } else {
+        null
+    }
     return EpisodeLists(
         seasons = outSeasons,
         selectedSeasonId = chosen,
@@ -228,16 +237,19 @@ internal suspend fun loadDetailEpisodes(
             fallbackId = detail.playItemId ?: detail.id,
             keptSelectionId = keptSelectionId,
         ),
+        ownResumeSeconds = ownResumeSeconds,
     )
 }
 
-/** [loadDetailEpisodes] 的一次产出：季 / 选中季 / 集 / 续播集 / 选中集。 */
+/** [loadDetailEpisodes] 的一次产出：季 / 选中季 / 集 / 续播集 / 选中集 / 电影自有续播点。 */
 internal data class EpisodeLists(
     val seasons: List<MediaItem>,
     val selectedSeasonId: String?,
     val episodes: List<MediaItem>,
     val resumeEpisodeId: String?,
     val selectedEpisodeId: String?,
+    /** 电影自己的续播点（秒）；剧集 / 无记录为 null。合并裁决的 own 值。 */
+    val ownResumeSeconds: Long? = null,
 )
 
 /**

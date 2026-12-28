@@ -112,3 +112,11 @@ Android 的 APK 用一套固定密钥签名，存在仓库 Secrets 里（不注�
 发版 APK 还会注入弹幕（弹弹play）凭据：workflow 读仓库 Secrets 里的
 `DVPLAYER_DANMAKU_APP_ID` / `DVPLAYER_DANMAKU_APP_SECRET`（和桌面端同一批），
 打包时写进 `BuildConfig`。没配就是空值，安装后播放页会显示「未内置弹幕凭据」。
+
+Trakt 凭据同一条路：`app-phone` / `app-tv` 的 `build.gradle.kts` 在求值阶段读
+`~/.config/dvplayer/trakt.env`（或 `DVPLAYER_TRAKT_CLIENT_ID` /
+`DVPLAYER_TRAKT_CLIENT_SECRET` 环境变量），写进 `BuildConfig.TRAKT_CLIENT_ID` /
+`TRAKT_CLIENT_SECRET`；运行时 `TraktAccess.initBuiltIn` 交给数据层。没配就是空值，
+安装后设置页的 Trakt 区块出 Client ID / Secret 输入框（行为同开发构建）。
+CI 打包要在仓库 Secrets 里配 `DVPLAYER_TRAKT_CLIENT_ID`（有 Secret 再配
+`DVPLAYER_TRAKT_CLIENT_SECRET`），并传成构建环境变量。

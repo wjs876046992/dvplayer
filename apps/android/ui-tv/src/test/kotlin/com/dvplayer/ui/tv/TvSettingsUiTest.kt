@@ -195,8 +195,8 @@ class TvSettingsUiTest : TvScreenTestBase() {
         renderSettings()
         compose.onNodeWithText("客厅").assertExists()
         compose.onNodeWithText("书房").assertExists()
-        // 两条源行都是未连接。
-        assertTextCount("未连接", 2)
+        // 两条源行都是未连接；Trakt 账号行没登录也显示「未连接」（第三处）。
+        assertTextCount("未连接", 3)
     }
 
     @Test

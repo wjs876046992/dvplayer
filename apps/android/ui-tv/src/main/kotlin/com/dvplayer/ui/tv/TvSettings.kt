@@ -43,6 +43,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +67,9 @@ import com.dvplayer.data.discover.DiscoverApi
 import com.dvplayer.data.notesLines
 import com.dvplayer.data.sourceState
 import com.dvplayer.data.sourceSubtitle
+import com.dvplayer.data.trakt.TraktClient
+import com.dvplayer.data.trakt.TraktDeviceCode
+import com.dvplayer.data.trakt.TraktError
 import com.dvplayer.design.DvAccentPreset
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvTheme
@@ -89,6 +93,8 @@ import kotlinx.coroutines.withContext
  * - 发现：豆瓣 / TMDB 发现页的外部服务配置（TMDB Key / 代理、
  *   MoviePilot 地址 / Token，同手机侧 DiscoverSettingsCard 的字段），
  *   输入走 [TvKeyboard] 弹层（[TvInputDialog]）；
+ * - Trakt：设备码登录 / 账号状态 / 断开 / 应用凭据（同手机侧 Trakt 设置页），
+ *   连接后详情页的续播进度会和 Trakt 上的进度合并；
  * - 播放：默认内核（只读）、缓存时长、播放缓冲、HDR10+ 切 Media3、HDR 直出、
  *   音频直通、播完自动下一集；
  * - 输入：键盘模式（屏幕键盘（默认，[TvKeyboard] 屏上拼音键盘）/ 系统键盘
@@ -227,6 +233,88 @@ fun TvSettingsScreen(
     val imeAvailable = remember(keyboard.mode) { tvHasUsableIme(context) }
     // 源管理弹层组（类型 / 表单 / 动作 / 删除确认），本体由 TvSourceManagerDialogs 渲染。
     val sourceManager = remember { TvSourceManager() }
+
+    // ------------------------------------------------------------ Trakt
+    // 设备码登录 / 账号状态 / 断开 / 应用凭据（与手机侧 Trakt 设置页、
+    // macOS TraktSettingsCard 同一流程）：点「连接」出 8 位码，用户在
+    // trakt.tv/activate 上确认（手机 / 电脑上输码即可），这边轮询到 token 完成。
+    val traktClient = remember { TraktClient.shared(context) }
+    var traktLoggedIn by remember {
+        mutableStateOf(runCatching { traktClient.isLoggedIn() }.getOrDefault(false))
+    }
+    var traktUsername by remember { mutableStateOf(runCatching { traktClient.currentUsername() }.getOrNull()) }
+    var traktDevice by remember { mutableStateOf<TraktDeviceCode?>(null) }
+    var traktStatus by remember { mutableStateOf<String?>(null) }
+    var traktBusy by remember { mutableStateOf(false) }
+    // 凭据输入弹层字段（构建没带内置凭据时才出这两行）。
+    var traktField by remember { mutableStateOf<TvTraktField?>(null) }
+
+    // 登录后补一次用户名（设备码响应里没有）；失败不算错，行值显示「已连接」即可。
+    androidx.compose.runtime.LaunchedEffect(traktLoggedIn) {
+        if (traktLoggedIn) {
+            traktClient.rememberUsername()
+            traktUsername = runCatching { traktClient.currentUsername() }.getOrNull()
+        }
+    }
+
+    // 轮询：有设备码期间每 interval 秒问一次；用户在网页上确认后 token 落盘、
+    // 切到已连接。过期 / 被拒 / 其它错误都收弹层、状态行给一句人话。
+    androidx.compose.runtime.LaunchedEffect(traktDevice) {
+        val code = traktDevice ?: return@LaunchedEffect
+        var waited = 0.0
+        while (waited < code.expiresIn) {
+            delay(code.interval * 1000)
+            waited += code.interval
+            try {
+                traktClient.pollDeviceToken(code)
+                traktClient.rememberUsername()
+                traktDevice = null
+                traktUsername = runCatching { traktClient.currentUsername() }.getOrNull()
+                traktLoggedIn = true
+                traktStatus = "已连接"
+                return@LaunchedEffect
+            } catch (e: TraktError.DevicePending) {
+                continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                traktDevice = null
+                traktStatus = e.message ?: "连接失败"
+                return@LaunchedEffect
+            }
+        }
+        traktDevice = null
+        traktStatus = "设备码过期了，重新连接一次"
+    }
+
+    fun traktStartLogin() {
+        if (traktBusy || traktLoggedIn) return
+        traktBusy = true
+        traktStatus = null
+        scope.launch {
+            try {
+                traktDevice = traktClient.startDeviceLogin()
+                traktStatus = "等待在网页上确认…"
+            } catch (e: Exception) {
+                traktStatus = e.message ?: "连接失败"
+            } finally {
+                traktBusy = false
+            }
+        }
+    }
+
+    fun traktLogOut() {
+        if (traktBusy) return
+        traktBusy = true
+        scope.launch {
+            traktClient.logOut()
+            traktLoggedIn = false
+            traktUsername = null
+            traktDevice = null
+            traktStatus = "已断开 Trakt"
+            traktBusy = false
+        }
+    }
 
     // ------------------------------------------------------------ 存储权限
     // 本地源要在共享存储里扫任意文件（视频 / .strm / .nfo）：Android 11+ 靠
@@ -408,6 +496,54 @@ fun TvSettingsScreen(
                         }
                     },
                 )
+            }
+
+            // ---------------------------------------------------------- Trakt
+            // 连接自己的 Trakt 账号：详情页的续播进度会和 Trakt 上的进度合并。
+            // 没连接时点行发起设备码登录；已连接点行断开。构建没带内置凭据、
+            // 设置里也没填时，出 Client ID / Secret 两行（与手机侧同语义）。
+            TvGroupLabel("Trakt")
+            TvCardBox {
+                TvSettingRow(
+                    DvGlyph.Trakt,
+                    "Trakt 账号",
+                    value = if (traktLoggedIn) {
+                        traktUsername?.let { "已连接：$it" } ?: "已连接"
+                    } else {
+                        "未连接"
+                    },
+                    hint = if (traktLoggedIn) {
+                        traktStatus ?: "连接后详情页的续播进度会和 Trakt 上的进度合并；点行断开"
+                    } else {
+                        "连接后详情页的续播进度会和 Trakt 上的进度合并；点行发起连接"
+                    },
+                    onClick = {
+                        if (traktLoggedIn) {
+                            traktLogOut()
+                        } else if (traktClient.credentials() != null) {
+                            traktStartLogin()
+                        } else {
+                            DvToasts.show("先填 Trakt 应用凭据（Client ID / Secret）")
+                        }
+                    },
+                )
+                if (traktClient.credentials() == null) {
+                    TvSettingRow(
+                        DvGlyph.Star,
+                        "Trakt Client ID",
+                        value = traktClient.prefs.clientIdOverride.ifBlank { "未填" },
+                        hint = "这个构建没有内置凭据：去 Trakt 网站建一个 API 应用" +
+                            "（Redirect URI 填 urn:ietf:wg:oauth:2.0:oob）后填在这里",
+                        onClick = { traktField = TvTraktField.ClientId },
+                    )
+                    TvSettingRow(
+                        DvGlyph.Check,
+                        "Trakt Client Secret",
+                        value = if (traktClient.prefs.clientSecretOverride.isBlank()) "未填" else "已填",
+                        hint = "与 Client ID 成对保存；留空 = 清除",
+                        onClick = { traktField = TvTraktField.ClientSecret },
+                    )
+                }
             }
 
             // ---------------------------------------------------------- 播放
@@ -675,6 +811,48 @@ fun TvSettingsScreen(
                 if (saved) discoverField = null
             },
             onDismiss = { discoverField = null },
+        )
+    }
+    // 「Trakt」凭据输入：与「发现」组同一套键盘弹层惯例；两项一起存
+    //（saveCredentials 一次写 ID + Secret，Secret 走安全存储）。
+    traktField?.let { field ->
+        TvInputDialog(
+            title = field.title,
+            initial = if (field == TvTraktField.ClientId) {
+                traktClient.prefs.clientIdOverride
+            } else {
+                ""
+            },
+            symbols = field.symbols,
+            secret = field.secret,
+            onConfirm = { draft ->
+                val saved = if (field == TvTraktField.ClientId) {
+                    traktClient.prefs.saveCredentials(
+                        draft,
+                        traktClient.prefs.clientSecretOverride,
+                    )
+                } else {
+                    traktClient.prefs.saveCredentials(
+                        traktClient.prefs.clientIdOverride,
+                        draft,
+                    )
+                }
+                DvToasts.show(if (saved) "已保存" else "保存失败，请检查系统安全存储")
+                if (saved) traktField = null
+            },
+            onDismiss = { traktField = null },
+        )
+    }
+    // 设备码弹层：8 位码 + 激活地址 + 轮询状态；取消 = 收弹层停止轮询
+    //（轮询 effect 以 traktDevice 为键，置 null 即停）。
+    traktDevice?.let { code ->
+        TvTraktDeviceDialog(
+            code = code,
+            status = traktStatus,
+            onCancel = {
+                traktDevice = null
+                traktStatus = null
+            },
         )
     }
     // 「下载加速」字段输入：键盘弹层（与「发现」组同一套惯例），编辑即存，
@@ -1169,4 +1347,65 @@ internal fun discoverInitial(field: TvDiscoverField, prefs: DiscoverPrefs): Stri
     TvDiscoverField.TmdbProxy -> prefs.tmdbProxy
     TvDiscoverField.PilotUrl -> prefs.moviePilotUrl
     TvDiscoverField.PilotToken -> prefs.moviePilotToken
+}
+
+// ------------------------------------------------------------------ Trakt 设置
+
+/** 「Trakt」组凭据字段：标题、是否要符号层、是否 secret。 */
+internal enum class TvTraktField(val title: String, val symbols: Boolean, val secret: Boolean) {
+    // Client ID 只是应用标识（普通文本）；Secret 按敏感字段对待：脱敏回显 + 眼睛切换。
+    ClientId("Trakt Client ID", symbols = true, secret = false),
+    ClientSecret("Trakt Client Secret", symbols = true, secret = true),
+}
+
+/**
+ * Trakt 设备码弹层：大字号 8 位码 + 激活地址 + 轮询状态。
+ *
+ * 码在电视上摆着，用户在手机 / 电脑的浏览器打开 trakt.tv/activate 输码确认；
+ * 轮询在设置页的 effect 里（以设备码为键），这里只负责显示与取消。
+ */
+@Composable
+internal fun TvTraktDeviceDialog(
+    code: TraktDeviceCode,
+    status: String?,
+    onCancel: () -> Unit,
+) {
+    val palette = DvTheme.palette
+    BackHandler(enabled = true) { onCancel() }
+    DialogShell {
+        Column(Modifier.widthIn(max = 520.dp)) {
+            Text(
+                "连接 Trakt",
+                color = palette.text,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "在任意设备的浏览器打开 ${code.verificationUrl}，输入下面的码：",
+                color = palette.muted,
+                fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                code.userCode,
+                color = palette.accent,
+                fontSize = 34.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+            )
+            status?.let {
+                Spacer(Modifier.height(10.dp))
+                Text(it, color = palette.faint, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvDialogButton(
+                    text = "取消",
+                    onClick = onCancel,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
 }

@@ -8,6 +8,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.dvplayer.core.DvClientInfo
+import com.dvplayer.data.trakt.TraktAccess
 import com.dvplayer.ui.tv.TvApp
 import com.dvplayer.ui.tv.TvDensityScale
 import com.dvplayer.ui.tv.TvKeyHook
@@ -45,6 +46,8 @@ class MainActivity : ComponentActivity() {
         }
         // Emby / Jellyfin 认证头要带设备名和应用版本：建源之前注入。
         DvClientInfo.init(this, "Android")
+        // Trakt 应用凭据（打包注入的内置值）：数据层解析凭据前先交给它。
+        TraktAccess.initBuiltIn(BuildConfig.TRAKT_CLIENT_ID, BuildConfig.TRAKT_CLIENT_SECRET)
         // TV 是全屏画布：隐藏系统栏并 edge-to-edge。真 TV 没有这两根条，
         // 手机模拟验证时不处理会让状态栏 / 导航栏挤掉一截画面。
         goFullscreen()

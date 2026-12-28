@@ -46,6 +46,7 @@ import com.dvplayer.data.AppearancePrefs
 import com.dvplayer.data.DiscoverPrefs
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.PlaybackPrefs
+import com.dvplayer.data.trakt.TraktClient
 import com.dvplayer.design.DvAccent
 import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvPageInset
@@ -106,6 +107,7 @@ internal enum class SettingsRoute {
     Discover,
     CloudScrape,
     Sync,
+    Trakt,
     About,
 }
 
@@ -203,6 +205,10 @@ fun SettingsScreen(
             onBack = { route = null },
         )
 
+        SettingsRoute.Trakt -> SettingsTraktPage(
+            onBack = { route = null },
+        )
+
         SettingsRoute.About -> SettingsAboutPage(
             version = version,
             onBack = { route = null },
@@ -244,6 +250,18 @@ private fun SettingsHome(
         discover.tmdbConfigured -> "TMDB 已配置"
         discover.pilotConfigured -> "MoviePilot 已配置"
         else -> "未配置，仅豆瓣"
+    }
+    // Trakt 摘要：进主页时读一次登录态。子页面里连接 / 断开后回主页会重新
+    // 组合，这里跟着重读，不会停在过期值上。
+    val traktSummary = remember {
+        runCatching {
+            val client = TraktClient.shared(context)
+            if (client.isLoggedIn()) {
+                client.currentUsername()?.let { "已连接：$it" } ?: "已连接 Trakt"
+            } else {
+                "未连接"
+            }
+        }.getOrDefault("未连接")
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -302,6 +320,14 @@ private fun SettingsHome(
                         label = "同步",
                         subtitle = syncSummary,
                         onClick = { onOpen(SettingsRoute.Sync) },
+                        trailing = { EntryChevron() },
+                    )
+                    SettingRow(
+                        glyph = DvGlyph.Trakt,
+                        tone = SettingTone.Green,
+                        label = "Trakt",
+                        subtitle = traktSummary,
+                        onClick = { onOpen(SettingsRoute.Trakt) },
                         trailing = { EntryChevron() },
                     )
                 }

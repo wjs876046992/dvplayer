@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -60,6 +61,8 @@ import com.dvplayer.design.DvPalette
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvToasts
 import com.dvplayer.data.runCatchingNoCancellation
+import com.dvplayer.data.trakt.ResumeMerge
+import com.dvplayer.data.trakt.TraktClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -108,7 +111,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Composable
 fun TvDetailScreen(
     itemId: String,
-    onPlay: (String) -> Unit,
+    /**
+     * 起播回调。第二个参数 = 跨源 / Trakt 续播合并意见（秒）：null = 没有意见
+     * （播放器按自己的续播点起），0 = 别处已看完、从头播，>0 = 起播候选秒。
+     */
+    onPlay: (String, Long?) -> Unit,
     /** 演职人员作品列表选中某部作品的落点：打开该作品的详情。 */
     onOpenDetail: (String) -> Unit,
 ) {
@@ -151,6 +158,10 @@ fun TvDetailScreen(
     var seasonTick by remember(itemId) { mutableStateOf(0) }
     // 续播集的 id：首屏选集行自动定位到看到一半的那一集用。
     var resumeEpisodeId by remember(itemId) { mutableStateOf<String?>(null) }
+    // 电影自己的续播点（秒）：跨源 / Trakt 续播合并裁决的 own 值（loadDetailEpisodes 带出）。
+    var ownResumeSeconds by remember(itemId) { mutableStateOf<Long?>(null) }
+    // Trakt 整片进度（0–1，仅电影）：续播合并用；没登录 / 没匹配到保持 null。
+    var traktProgress by remember(itemId) { mutableStateOf<Double?>(null) }
     // 选中集：高亮 / 播放按钮 / 播放源 / 版本解析都跟它走；初始 = 续播集。
     var selectedEpisodeId by remember(itemId) { mutableStateOf<String?>(null) }
     var didAutoJumpEpisode by remember(itemId) { mutableStateOf(false) }
@@ -193,6 +204,7 @@ fun TvDetailScreen(
             episodes = lists.episodes
             resumeEpisodeId = lists.resumeEpisodeId
             selectedEpisodeId = lists.selectedEpisodeId
+            ownResumeSeconds = lists.ownResumeSeconds
         }.onFailure {
             failed = true
             loading = false
@@ -279,6 +291,79 @@ fun TvDetailScreen(
             repo.people(detailId)
         }
     }
+
+    // —— 跨源 / Trakt 续播合并（仅电影，桌面 ApplyMergedResume 同语义）——
+
+    /** 这页详情是不是电影（单片）：合并只管电影；剧集跨源同集合并不做。 */
+    fun isMovieDetail(): Boolean {
+        val kind = detail?.kind?.lowercase() ?: return false
+        return kind == "movie" || kind == "video"
+    }
+
+    /**
+     * 电影续播合并意见：null = 没有意见（非电影 / 有选集 / 没有任何跨源或
+     * Trakt 进度），播放器按自己的续播点起；0 = 别处已看完，从头播；
+     * >0 = 起播候选秒（播放器与自然续播点取较晚，不回退）。
+     */
+    fun mergedMovieStartSeconds(): Long? {
+        // TV 的 selectedEpisodeId 对电影也会兜底成影片自身 id（resolveSelectedEpisode），
+        // 「有选集」才是剧集的判据。
+        if (episodes.isNotEmpty() || !isMovieDetail()) return null
+        val d = detail ?: return null
+        val duration = d.runtimeSeconds ?: 0L
+        val own = ownResumeSeconds ?: 0L
+        // 记录停在片尾 = 已看完：这次从 0 起（与桌面同，先于合并判断）。
+        if (own >= 5 && duration > 0 &&
+            own.toDouble() / duration >= ResumeMerge.FINISHED_PROGRESS
+        ) {
+            return 0L
+        }
+        val best = ResumeMerge.bestProgress(sources.map { it.progress }, traktProgress)
+        if (best <= 0.0) return null
+        return ResumeMerge.resolve(
+            ownSeconds = own,
+            durationSeconds = duration,
+            best = best,
+        ).mergedStartSeconds
+    }
+
+    val context = LocalContext.current
+    val traktClient = remember { TraktClient.shared(context) }
+    var traktLoggedIn by remember {
+        mutableStateOf(runCatching { traktClient.isLoggedIn() }.getOrDefault(false))
+    }
+    // Trakt 整片进度（仅电影）：登录后匹配条目、取 /sync/playback 进度参与合并。
+    // 没登录保持 null，跨源进度仍参与合并（无账号也可测）。
+    LaunchedEffect(
+        resolvedId, detail?.kind, detail?.title, detail?.tmdbId, detail?.imdbId,
+        traktLoggedIn,
+    ) {
+        if (!traktLoggedIn || !isMovieDetail()) {
+            traktProgress = null
+            return@LaunchedEffect
+        }
+        val d = detail ?: return@LaunchedEffect
+        val year = d.releaseDate?.take(4)?.toIntOrNull()
+        // 匹配先走 TMDB / IMDb id（刮削记下的 id 不会和别的片子撞名），
+        // 没有才按片名 + 年份；拿不到就当作没有进度、不参与合并。
+        val match = runCatchingNoCancellation {
+            traktClient.match(
+                title = d.title,
+                year = year,
+                series = false,
+                tmdbId = d.tmdbId,
+                imdbId = d.imdbId,
+            )
+        }.getOrNull()
+        traktProgress = if (match == null) {
+            null
+        } else {
+            runCatchingNoCancellation {
+                traktClient.playbackProgress(match, null, null)
+            }.getOrNull()
+        }
+    }
+
     // 作品弹层 / 版本弹层开着时 BACK 先收弹层（逐层退出），关着时不拦截、走默认退出。
     BackHandler(enabled = worksPerson != null || showVersionSheet || showVersionPrefs) {
         when {
@@ -322,7 +407,8 @@ fun TvDetailScreen(
             }
             val available = loaded.filter { it.available }
             if (available.isEmpty()) {
-                onPlay(ep.id)
+                // 选集起播：剧集跨源同集合并不做（遗留），不带合并意见。
+                onPlay(ep.id, null)
                 return@launch
             }
             val picked = pickedVersionId?.takeIf { ep.id == versionTargetId }
@@ -341,7 +427,7 @@ fun TvDetailScreen(
                 playAfterVersionPick = true
                 showVersionSheet = true
             } else {
-                onPlay(pick.row.itemId.ifBlank { ep.id })
+                onPlay(pick.row.itemId.ifBlank { ep.id }, null)
             }
         }
     }
@@ -453,7 +539,7 @@ fun TvDetailScreen(
                                 onPlay = { defaultId ->
                                     val available = sources.filter { it.available }
                                     if (available.isEmpty()) {
-                                        onPlay(defaultId)
+                                        onPlay(defaultId, mergedMovieStartSeconds())
                                     } else {
                                         val picked = pickedVersionId?.let { id ->
                                             available.firstOrNull { it.itemId == id }
@@ -469,7 +555,10 @@ fun TvDetailScreen(
                                             playAfterVersionPick = true
                                             showVersionSheet = true
                                         } else {
-                                            onPlay(pick.row.itemId.ifBlank { defaultId })
+                                            onPlay(
+                                                pick.row.itemId.ifBlank { defaultId },
+                                                mergedMovieStartSeconds(),
+                                            )
                                         }
                                     }
                                 },
@@ -550,7 +639,7 @@ fun TvDetailScreen(
                                     pickedVersionId = src.itemId
                                     repo.versionPrefs.remember(versionScopeFor(versionTargetId), src)
                                     versionTick++
-                                    onPlay(src.itemId)
+                                    onPlay(src.itemId, mergedMovieStartSeconds())
                                 }
                             },
                         )
@@ -579,7 +668,7 @@ fun TvDetailScreen(
                     versionTick++
                     if (playAfterVersionPick) {
                         playAfterVersionPick = false
-                        onPlay(row.itemId)
+                        onPlay(row.itemId, mergedMovieStartSeconds())
                     }
                 },
                 onDismiss = {

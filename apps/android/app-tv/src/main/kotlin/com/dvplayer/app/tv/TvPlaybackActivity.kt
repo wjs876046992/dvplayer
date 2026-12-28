@@ -203,6 +203,14 @@ class TvPlaybackActivity : ComponentActivity() {
         }
         ui.live = live != null
         val itemId = intent.getStringExtra("item").orEmpty()
+        // 跨源 / Trakt 续播合并意见（秒）：详情页算好的起播候选——null = 没有
+        // （按自然续播点起）；0 = 别处已看完、从头播；>0 = 起播候选（与自然
+        // 续播点取较晚，不回退）。
+        val mergedStartMs = if (intent.hasExtra("resume_ms")) {
+            intent.getLongExtra("resume_ms", -1L)
+        } else {
+            null
+        }
         // 播放页设置（HDR 直出 / 音频直通 / 自动连播）：Activity 持有一个 PlaybackPrefs
         // 实例，读与写都走它（新建实例的 mutableState 互不共享，界面不会刷新）。
         val playbackPrefs = PlaybackPrefs(applicationContext)
@@ -214,6 +222,7 @@ class TvPlaybackActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize()) {
                     TvPlaybackRoute(
                         itemId = itemId,
+                        mergedStartMs = mergedStartMs,
                         live = live,
                         ui = ui,
                         onSession = {
@@ -492,6 +501,8 @@ private sealed interface Load {
 @Composable
 private fun TvPlaybackRoute(
     itemId: String,
+    /** 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。 */
+    mergedStartMs: Long? = null,
     ui: TvPlaybackUi,
     onSession: (TvPlaybackSession) -> Unit,
     onSessionGone: (TvPlaybackSession) -> Unit,
@@ -572,7 +583,7 @@ private fun TvPlaybackRoute(
     // DisposableEffect 顺带 close 旧会话。
     val loaded by produceState<Load?>(null, currentItemId, loadAttempt) {
         value = null
-        value = withContext(Dispatchers.IO) { load(repo, context, currentItemId) }
+        value = withContext(Dispatchers.IO) { load(repo, context, currentItemId, mergedStartMs) }
     }
 
     // 打开 / 切集阶段界面就是播放屏本身（视频区空、界面内「正在加载…」加载
@@ -1685,7 +1696,13 @@ private fun dvProfileForRoute(play: PlaySource, allowSelfSigned: Boolean): Int? 
  * 链路」日志——「转半天」类反馈从这一条就能读出慢在哪段。引擎 / DV 的定案
  * 在返回前完成（会话在 [Load.Ready] 之后才打开，起播前定案不变）。
  */
-private suspend fun load(repo: DvRepository, context: Context, itemId: String): Load {
+private suspend fun load(
+    repo: DvRepository,
+    context: Context,
+    itemId: String,
+    /** 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。 */
+    mergedStartMs: Long? = null,
+): Load {
     val startedAt = SystemClock.elapsedRealtime()
     Log.i("DvTvPlayback", "load itemId=$itemId")
     return try {
@@ -1865,7 +1882,14 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             val durationMs = ((if (play.durationSeconds > 0) play.durationSeconds
                 else detail?.runtimeSeconds ?: 0) * 1000)
             val nearEnd = durationMs > 0 && saved >= durationMs - 5_000
-            val startMs = saved.takeIf { it >= 5_000L && !nearEnd } ?: 0L
+            val naturalStartMs = saved.takeIf { it >= 5_000L && !nearEnd } ?: 0L
+            // 跨源 / Trakt 合并意见：0 = 别处已看完、从头播；>0 = 起播候选，
+            // 与自然续播点取较晚（别处看得更多才前进，不回退本地 / 服务端进度）。
+            val startMs = when {
+                mergedStartMs == null -> naturalStartMs
+                mergedStartMs == 0L -> 0L
+                else -> maxOf(naturalStartMs, mergedStartMs * 1000)
+            }
 
             // 顶栏标题：剧集拼「剧名（第x季 第x集 集名）」（[episodeTopBarTitle]）；
             // 电影等保持原标题链——过一遍共享的 PlayerTitles：飞牛 / Emby 刮削
