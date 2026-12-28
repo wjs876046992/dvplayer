@@ -660,6 +660,11 @@ class PlaybackActivity : ComponentActivity() {
             /** 本会话使用的 hub；仓库长期 hub 只借用，自带 hub 由播放器关闭。 */
             val mediaHub: MediaHub? = null,
             val ownsMediaHub: Boolean = false,
+            /**
+             * Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件 /
+             * 核心不可用）。总开关与登录态在组装时判掉（会话创建读快照）。
+             */
+            val traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
         ) : Load
 
         data class Failed(val message: String) : Load
@@ -744,6 +749,7 @@ class PlaybackActivity : ComponentActivity() {
                 model = ready.model,
                 fromStart = fromStart,
                 mergedStartMs = mergedStartMs,
+                traktInfo = ready.traktInfo,
                 play = ready.play,
                 engineId = ready.engine,
                 dvProfile = ready.dvProfile,
@@ -837,6 +843,8 @@ class PlaybackActivity : ComponentActivity() {
         fromStart: Boolean = false,
         // 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。
         mergedStartMs: Long? = null,
+        /** Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件）。 */
+        traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
         play: PlaySource,
         engineId: EngineId,
         dvProfile: Int?,
@@ -964,6 +972,7 @@ class PlaybackActivity : ComponentActivity() {
                 notificationTitle = model.title,
                 playbackHub = mediaHub,
                 ownsPlaybackHub = ownsMediaHub,
+                traktInfo = traktInfo,
             )
         }
 
@@ -1612,6 +1621,35 @@ class PlaybackActivity : ComponentActivity() {
                 val dvT = dvDeferred.await()
                 val dvProfile = dvT.value
 
+                // Trakt 观看记录元数据：直播 / 本地文件没有真实条目，不上报；
+                // 其余按「剧名 + 季 / 集号」（剧集）或片名（电影）组装，与弹幕
+                // 匹配同一口径。总开关与登录态在会话创建时读快照（桌面端同语义：
+                // 播放中改动不热切换）。
+                val traktClient = com.dvplayer.data.trakt.TraktClient.shared(this@PlaybackActivity)
+                val traktInfo = if (detail != null &&
+                    !itemId.startsWith("file:", ignoreCase = true) &&
+                    !itemId.startsWith("live:")
+                ) {
+                    com.dvplayer.data.trakt.TraktScrobbleInfo(
+                        title = (
+                            episodeList.rootSeriesTitle
+                                ?: episodeList.seriesTitle
+                                ?: detail.title
+                                ?: play.title
+                            ).takeIf { it.isNotBlank() }.orEmpty(),
+                        year = detail.releaseDate?.take(4)?.toIntOrNull(),
+                        series = episodeList.currentEpisodeNumber != null,
+                        tmdbId = detail.tmdbId,
+                        imdbId = detail.imdbId,
+                        season = detail.seasonNumber,
+                        episode = episodeList.currentEpisodeNumber,
+                        enabled = traktClient.prefs.scrobbleEnabled &&
+                            runCatching { traktClient.isLoggedIn() }.getOrDefault(false),
+                    )
+                } else {
+                    null
+                }
+
                 // 起播链路汇总打点：各阶段耗时 + 总耗时。「转半天」类反馈从
                 // 这一条日志就能读出慢在哪段（服务器请求 / DV 探测 / 路由）。
                 android.util.Log.i(
@@ -1661,6 +1699,7 @@ class PlaybackActivity : ComponentActivity() {
                         .takeIf { it > 0 },
                     mediaHub = hub,
                     ownsMediaHub = !useRepo,
+                    traktInfo = traktInfo,
                 ).also {
                     if (!useRepo) handOff = true
                 }

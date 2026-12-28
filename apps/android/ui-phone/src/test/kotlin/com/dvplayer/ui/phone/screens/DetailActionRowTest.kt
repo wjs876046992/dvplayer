@@ -30,6 +30,16 @@ class DetailActionRowTest {
     }
 
     @Test
+    fun `六钮态在360dp小屏超出可用宽，走横向滚动兜底`() {
+        // 6×56 + 5×8 = 376dp > 320dp：Trakt 钮加入后，窄屏（360dp）放不下
+        // 六列，BoxWithConstraints 量出总宽超出可用宽时退横向滚动；
+        // 416dp 以上（测试机 443dp 这类）仍放得下、保持居中。
+        assertEquals(376.dp, actionRowWidth(columnCount = 6))
+        assertTrue(actionRowWidth(6) > 320.dp)
+        assertTrue(actionRowWidth(6) <= 443.dp - 40.dp)
+    }
+
+    @Test
     fun `三钮态总宽184dp`() {
         // 3×56 + 2×8 = 184dp。
         assertEquals(184.dp, actionRowWidth(columnCount = 3))

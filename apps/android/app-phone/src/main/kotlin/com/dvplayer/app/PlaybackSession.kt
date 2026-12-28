@@ -116,6 +116,11 @@ class PlaybackSession(
      * 403/过期，重试必须换新地址。
      */
     private val refreshSource: (suspend () -> PlaySource?)? = null,
+    /**
+     * Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件 /
+     * 演示入口）。总开关与登录态由协调器内部判断（见 [TraktScrobbler]）。
+     */
+    private val traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
 ) : AutoCloseable {
 
     private companion object {
@@ -134,6 +139,18 @@ class PlaybackSession(
 
     /** 进度上报的后台 scope；[close] 时取消。 */
     private val reportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Trakt 观看记录协调器（设置带元数据时才有）：状态事件驱动，
+     * 退出时 [close] 里报 stop。自带 scope，不随 [reportScope] 取消——
+     * stop 那次上报要发得出去（与 [stopReportJob] 同一考虑）。
+     */
+    private val scrobbler = traktInfo?.let {
+        com.dvplayer.data.trakt.TraktScrobbler(
+            com.dvplayer.data.trakt.TraktClient.shared(appContext),
+            it,
+        )
+    }
 
     /** 刷新播放地址用主线程 scope；[close] 时取消。 */
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -1013,6 +1030,9 @@ class PlaybackSession(
                     .onFailure { Log.w(TAG, "退出保存进度失败：${it.message}") }
             }
             reportStopped(position, duration)
+            // Trakt 收尾：playing / paused 才报 stop（与 reportStopped 同一
+            // 位置 / 时长口径）。协调器自带 scope，这里关掉 channel 即可。
+            scrobbler?.stop(position, duration)
             danmakuPrefsObserver()
         } finally {
             // 无论上面是否抛异常，都要取消 scope、释放音频焦点、关闭引擎。
@@ -1142,6 +1162,11 @@ class PlaybackSession(
 
                 // 每 10 秒回写一次服务端进度（暂停时位置不动，不重复报）。
                 reportProgress(position, duration)
+
+                // Trakt 观看记录：状态机驱动（起播 5 秒报 start、暂停 / 恢复 /
+                // 收尾各自裁决，见 TraktScrobbleGate）。状态事件是轮询来的，
+                // 裁决幂等，重复驱动安全。
+                scrobbler?.onFrame(position, duration, s.paused, s.ended)
 
                 // 解码指示跟随实际解码状态（规格行 HW/SW）：内核报出的解码器会
                 // 中途变——DV P5 补判可能把硬解切成软解并重建视频链，指示必须跟

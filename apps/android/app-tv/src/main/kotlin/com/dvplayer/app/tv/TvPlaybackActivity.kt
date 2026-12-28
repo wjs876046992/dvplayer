@@ -493,6 +493,11 @@ private sealed interface Load {
         val kernelNote: String?,
     /** 降级说明（如 `DV P5 → SDR（需代理）`）；没降级为 null。 */
     val kernelDegradation: String?,
+    /**
+     * Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件 /
+     * 核心不可用）。总开关与登录态在组装时判掉（会话创建读快照）。
+     */
+    val traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
     ) : Load
 
     data class Failed(val message: String) : Load
@@ -962,6 +967,7 @@ private fun ReadyPlayback(
             handoff = effectiveHandoff,
             forceSoftDecode = softDecode,
             mpvEmbed = embed,
+            traktInfo = load.traktInfo,
         )
     }
     localSessionRef[0] = session
@@ -1921,6 +1927,29 @@ private suspend fun load(
                 baseTitle
             }
 
+            // Trakt 观看记录元数据：本地文件没有真实条目，不上报；剧集传
+            // 剧名 + 季 / 集号，电影传片名（与顶栏标题同一口径）。总开关与
+            // 登录态在会话创建时读快照（桌面端同语义：播放中改动不热切换）。
+            val traktClient = com.dvplayer.data.trakt.TraktClient.shared(context)
+            val traktInfo = if (detail != null &&
+                !itemId.startsWith("file:", ignoreCase = true)
+            ) {
+                com.dvplayer.data.trakt.TraktScrobbleInfo(
+                    title = (resolvedSeriesTitle ?: detail.title ?: baseTitle)
+                        .takeIf { it.isNotBlank() }.orEmpty(),
+                    year = detail.releaseDate?.take(4)?.toIntOrNull(),
+                    series = detail.kind == "episode",
+                    tmdbId = detail.tmdbId,
+                    imdbId = detail.imdbId,
+                    season = resolvedSeasonNumber,
+                    episode = curRaw?.episodeNumber ?: detail.episodeNumber,
+                    enabled = traktClient.prefs.scrobbleEnabled &&
+                        runCatching { traktClient.isLoggedIn() }.getOrDefault(false),
+                )
+            } else {
+                null
+            }
+
             Load.Ready(
                 title = title,
                 seriesTitle = resolvedSeriesTitle,
@@ -1945,6 +1974,7 @@ private suspend fun load(
                 container = container,
                 kernelNote = kernelNote,
                 kernelDegradation = kernelDegradation,
+                traktInfo = traktInfo,
             )
         }
     } catch (err: Exception) {

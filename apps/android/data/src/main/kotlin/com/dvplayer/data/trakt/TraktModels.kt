@@ -43,7 +43,12 @@ data class TraktMatch(
     val slug: String? = null,
     val title: String,
     val year: Int? = null,
-)
+) {
+    /** Trakt 网页详情页（与 macOS `webURL` 同口径：movies / shows 路径段）。 */
+    val webUrl: String?
+        get() = slug?.takeIf { it.isNotBlank() }
+            ?.let { "https://trakt.tv/${if (kind == "movie") "movies" else "shows"}/$it" }
+}
 
 /** Trakt 接口错误。文案与桌面端逐条对齐。 */
 sealed class TraktError(message: String) : Exception(message) {

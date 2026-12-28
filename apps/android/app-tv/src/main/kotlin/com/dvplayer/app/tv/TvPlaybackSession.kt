@@ -84,6 +84,11 @@ class TvPlaybackSession(
     private val live: Boolean = false,
     /** 原型开关：mpv 用 vo=mediacodec_embed（MediaCodec 直出，绕开 EGL/GPU）。 */
     private val mpvEmbed: Boolean = false,
+    /**
+     * Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件 /
+     * 演示入口）。总开关与登录态由协调器内部判断（见 [TraktScrobbler]）。
+     */
+    private val traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
 ) : AutoCloseable, TvPlaybackControls {
 
     private companion object {
@@ -143,6 +148,18 @@ class TvPlaybackSession(
         discProgress.get(DiscProgressStore.mainKey(discName))?.get(0) ?: 0
     private val reportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var refreshJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Trakt 观看记录协调器（设置带元数据时才有）：状态事件驱动，
+     * 退出时在 [requestClose] 里报 stop。自带 scope，不随 [reportScope]
+     * 取消——stop 那次上报要发得出去（与手机侧 [PlaybackSession] 同考虑）。
+     */
+    private val scrobbler = traktInfo?.let {
+        com.dvplayer.data.trakt.TraktScrobbler(
+            com.dvplayer.data.trakt.TraktClient.shared(appContext),
+            it,
+        )
+    }
 
     /**
      * 引擎命令串行队列（2026-12 ANR 复盘加）。
@@ -1040,6 +1057,9 @@ class TvPlaybackSession(
                                 }
                             }
                         }
+                        // Trakt 收尾：与上面同一位置 / 时长口径；报不报由
+                        // 状态机裁决（没起播过 = idle，不报）。
+                        scrobbler?.stop(position, duration)
                     }
                 }
                 runCatching { engine.close() }
@@ -1182,6 +1202,10 @@ class TvPlaybackSession(
                     )
                 }
                 reportProgress(position, duration)
+                // Trakt 观看记录：状态机驱动（起播 5 秒报 start、暂停 / 恢复 /
+                // 收尾各自裁决，见 TraktScrobbleGate）。状态事件是轮询来的，
+                // 裁决幂等，重复驱动安全。
+                scrobbler?.onFrame(position, duration, s.paused, s.ended)
                 // 实际输出（HDR / DV 直出或降级、音频直通 / 解码）：起播后 gamma /
                 // 音轨参数就绪才会变，按 1s 节流补到界面状态。
                 refreshOutput(force = false)

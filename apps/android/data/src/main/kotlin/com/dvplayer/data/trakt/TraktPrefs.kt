@@ -20,6 +20,7 @@ class TraktPrefs(context: Context) {
     companion object {
         private const val FILE = "dv_trakt"
         private const val KEY_CLIENT_ID = "client_id"
+        private const val KEY_SCROBBLE = "scrobble_enabled"
         private const val SECRET_CLIENT = "trakt://client_secret"
         private const val MATCHES_FILE = "trakt-matches.json"
     }
@@ -41,6 +42,22 @@ class TraktPrefs(context: Context) {
         get() = TraktAccess.resolve(clientIdOverride, clientSecretOverride)
 
     val isConfigured: Boolean get() = credentialsOrNull != null
+
+    /**
+     * 播放中自动 scrobble 的总开关（默认开，与桌面端 `traktEnabled ?? true`
+     * 同口径）。关掉后播放会话不再向 Trakt 上报观看记录。
+     * 播放会话在创建时读一次（同桌面端：播放中改动不热切换）。
+     */
+    var scrobbleEnabled by mutableStateOf(sp.getBoolean(KEY_SCROBBLE, true))
+        private set
+
+    /** 设置页切换总开关；落盘并同步到本页实例（设置页与播放页共用单例 prefs）。
+     * 命名走 [PlaybackPrefs.chooseAutoNext] 一族的 choose* 惯例——属性
+     * `scrobbleEnabled` 的 setter 已占掉 `setScrobbleEnabled` 的 JVM 签名。 */
+    fun chooseScrobbleEnabled(on: Boolean) {
+        sp.edit().putBoolean(KEY_SCROBBLE, on).apply()
+        scrobbleEnabled = on
+    }
 
     /** 设置页保存凭据输入；空串 = 清除覆盖、回内置值。Secret 写安全存储。 */
     fun saveCredentials(clientId: String, clientSecret: String): Boolean {

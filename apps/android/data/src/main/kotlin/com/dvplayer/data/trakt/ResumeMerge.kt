@@ -1,5 +1,6 @@
 package com.dvplayer.data.trakt
 
+import com.dvplayer.core.MediaItem
 import kotlin.math.min
 import kotlin.math.roundToLong
 
@@ -68,4 +69,58 @@ object ResumeMerge {
         }
         return best.coerceIn(0.0, 1.0)
     }
+
+    // ------------------------------------------------------------------
+    // 剧集跨源同集合并（只比「同一集」：macOS loadCrossSourceEpisodeProgress /
+    // Windows EpisodeProgressAsync 同语义。整剧 progress 是最近一集的比例，
+    // 直接比会跳错；Trakt 不参与剧集合并）。
+    // ------------------------------------------------------------------
+
+    /** 这条是不是季容器（找同集时要不要再下钻一层的判据）。 */
+    fun isSeasonItem(item: MediaItem): Boolean = item.kind == "season"
+
+    /**
+     * 在源根的子条目里找 [season] 对应的季容器；season 为 null 按第 1 季
+     * （与桌面端 `season ?? 1` 同口径）。找不到返回 null。
+     */
+    fun pickSeasonItem(items: List<MediaItem>, season: Int?): MediaItem? =
+        items.firstOrNull { (it.seasonNumber ?: 0) == (season ?: 1) }
+
+    /**
+     * 在集列表里找同集号的那一集：集号优先（未刮削条目没集号就跳过）；
+     * 未刮削目录里常没有 episodeNumber，按顺序补第 N 集（number 在
+     * 1..size 内才按序兜底）。找不到返回 null。
+     */
+    fun pickSameEpisode(items: List<MediaItem>, number: Int): MediaItem? {
+        // 只认真正带该集号的条目：未刮削目录 episodeNumber 为 null，
+        // 不能拿 0 兜底冒充集号（number 本身越界时该走下面的按序兜底）。
+        val byNumber = items.firstOrNull { it.episodeNumber == number }
+        if (byNumber != null) return byNumber
+        return if (number >= 1 && number <= items.size) items[number - 1] else null
+    }
+
+    /**
+     * 跨源进度有效区间过滤：只认 (1%, 99.5%)。
+     * - ≤1%：另一源基本没看过，不值得覆盖；
+     * - ≥99.5%：另一源已看完——不拿来覆盖，免得把这一集从 0 重播
+     *   （与 [FINISHED_PROGRESS] 同一判据，这里直接滤掉而不是交给裁决）。
+     * 区间外返回 null。
+     */
+    fun validCrossEpisodeProgress(progress: Double): Double? =
+        if (progress.isFinite() &&
+            progress > OVERRIDE_THRESHOLD &&
+            progress < FINISHED_PROGRESS
+        ) {
+            progress
+        } else {
+            null
+        }
+
+    /**
+     * 是不是网盘源（p115 / quark，与核心 `SourceStore.isCloud` 同口径，
+     * 大小写不敏感）：网盘条目的直链只在用户明确点播放时解析，跨源进度
+     * 用索引里的 progress 字段（不走 playSource）。
+     */
+    fun isCloudSourceKind(kind: String?): Boolean =
+        kind.equals("p115", ignoreCase = true) || kind.equals("quark", ignoreCase = true)
 }

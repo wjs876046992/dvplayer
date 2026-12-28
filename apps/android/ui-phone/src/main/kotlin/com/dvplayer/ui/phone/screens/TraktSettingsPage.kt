@@ -149,9 +149,8 @@ internal fun SettingsTraktPage(onBack: () -> Unit) {
             CardBox {
                 Column(Modifier.padding(DvSpace.CardPad)) {
                     Text(
-                        "连接自己的 Trakt 账号：详情页的续播进度会和 Trakt 上的进度合并，"
-                            + "一台设备看到一半，另一台接着看。数据只写到你的 Trakt 里，"
-                            + "不经过我们的服务器。",
+                        "连接自己的 Trakt 账号：播放时自动上报进度，详情页可以评分、"
+                            + "加入收藏 / 待看。数据只写到你的 Trakt 里，不经过我们的服务器。",
                         style = DvType.Micro,
                         color = p.faint,
                     )
@@ -270,6 +269,28 @@ internal fun SettingsTraktPage(onBack: () -> Unit) {
                     status?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(it, style = DvType.Micro, color = p.faint)
+                    }
+                }
+            }
+        }
+
+        // 播放时自动同步开关（与 macOS TraktSettingsCard 同文案同语义）：
+        // 只有登录后才有意义，没连接时不出这行。改动落盘即生效——
+        // 播放会话在创建时读快照，播放中改动不热切换（同桌面端）。
+        if (loggedIn) {
+            item {
+                CardBox {
+                    SettingRow(
+                        DvGlyph.Trakt,
+                        "播放时自动同步观看进度",
+                        null,
+                        subtitle = "播放媒体库内容时向 Trakt 上报开始 / 暂停 / 结束；" +
+                            "直播与本地文件不上报",
+                        tone = SettingTone.Green,
+                    ) {
+                        DvToggle(client.prefs.scrobbleEnabled) {
+                            client.prefs.chooseScrobbleEnabled(it)
+                        }
                     }
                 }
             }

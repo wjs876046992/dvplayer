@@ -155,6 +155,11 @@ object PlaybackHolder {
         playbackHub: MediaHub? = null,
         /** 是否由播放会话持有并负责关闭（仓库长期 hub 为 false）。 */
         ownsPlaybackHub: Boolean = false,
+        /**
+         * Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件 /
+         * 演示入口）。总开关与登录态由协调器内部判断。
+         */
+        traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
     ): PlaybackSession {
         val appContext = context.applicationContext
         val proxyValue = proxy.trim()
@@ -254,6 +259,7 @@ object PlaybackHolder {
                     }
                 }
             },
+            traktInfo = traktInfo,
         )
         session = created
         closed = false

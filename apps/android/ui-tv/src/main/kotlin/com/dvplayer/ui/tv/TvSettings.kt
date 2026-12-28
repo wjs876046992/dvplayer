@@ -527,6 +527,22 @@ fun TvSettingsScreen(
                         }
                     },
                 )
+                // 播放时自动同步开关（与手机侧 Trakt 设置页、macOS 同文案同语义）：
+                // 登录后才有意义，没连接时不出这行。焦点落右侧 TvSwitch、OK 切换；
+                // 改动落盘即生效——播放会话创建时读快照，播放中改动不热切换。
+                if (traktLoggedIn) {
+                    TvSettingRow(
+                        DvGlyph.Trakt,
+                        "播放时自动同步观看进度",
+                        hint = "播放媒体库内容时向 Trakt 上报开始 / 暂停 / 结束；" +
+                            "直播与本地文件不上报",
+                        trailing = {
+                            TvSwitch(traktClient.prefs.scrobbleEnabled) { next ->
+                                traktClient.prefs.chooseScrobbleEnabled(next)
+                            }
+                        },
+                    )
+                }
                 if (traktClient.credentials() == null) {
                     TvSettingRow(
                         DvGlyph.Star,

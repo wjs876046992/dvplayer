@@ -1,7 +1,9 @@
 package com.dvplayer.data.trakt
 
+import com.dvplayer.core.MediaItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -83,5 +85,96 @@ class ResumeMergeTest {
         assertEquals(0.0, ResumeMerge.bestProgress(emptyList(), null), 1e-9)
         // 异常值（NaN / 负数）不进裁决。
         assertEquals(0.0, ResumeMerge.bestProgress(listOf(Double.NaN, -0.5), null), 1e-9)
+    }
+
+    // ---------------------------------------------------------- 剧集跨源同集
+
+    private fun item(
+        id: String,
+        kind: String = "episode",
+        season: Int? = null,
+        episode: Int? = null,
+        progress: Double = 0.0,
+    ) = MediaItem(
+        id = id,
+        title = id,
+        kind = kind,
+        sourceId = "src",
+        seasonNumber = season,
+        episodeNumber = episode,
+        progress = progress,
+    )
+
+    @Test
+    fun `season items are recognized by kind`() {
+        assertTrue(ResumeMerge.isSeasonItem(item("s1", kind = "season", season = 1)))
+        assertTrue(!ResumeMerge.isSeasonItem(item("e1", kind = "episode", episode = 1)))
+        assertTrue(!ResumeMerge.isSeasonItem(item("f1", kind = "folder")))
+    }
+
+    @Test
+    fun `pick season matches by season number`() {
+        val kids = listOf(
+            item("s1", kind = "season", season = 1),
+            item("s2", kind = "season", season = 2),
+        )
+        assertEquals("s2", ResumeMerge.pickSeasonItem(kids, 2)?.id)
+        // season 为 null 按第 1 季（与桌面端 `season ?? 1` 同口径）。
+        assertEquals("s1", ResumeMerge.pickSeasonItem(kids, null)?.id)
+        // 没有 seasonNumber 的容器按 0 算：找不到第 1 季就不下钻。
+        assertTrue(ResumeMerge.pickSeasonItem(kids, 3) == null)
+    }
+
+    @Test
+    fun `pick same episode prefers episode number`() {
+        val items = listOf(
+            item("e1", episode = 1),
+            item("e5", episode = 5),
+            item("e9", episode = 9),
+        )
+        assertEquals("e5", ResumeMerge.pickSameEpisode(items, 5)?.id)
+        // 没有这一集号：按序兜底第 5 条（这里只有 3 条，越界不兜）。
+        assertTrue(ResumeMerge.pickSameEpisode(items, 50) == null)
+    }
+
+    @Test
+    fun `pick same episode falls back to order when numbers missing`() {
+        // 未刮削目录常没有集号：按顺序补第 N 集。
+        val items = listOf(
+            item("a", episode = null),
+            item("b", episode = null),
+            item("c", episode = null),
+        )
+        assertEquals("b", ResumeMerge.pickSameEpisode(items, 2)?.id)
+        // 集号优先于顺序：有集号的条目先按集号认。
+        val mixed = listOf(item("x", episode = null), item("y", episode = 3))
+        assertEquals("y", ResumeMerge.pickSameEpisode(mixed, 3)?.id)
+        // 序号越界不兜底。
+        assertTrue(ResumeMerge.pickSameEpisode(items, 0) == null)
+        assertTrue(ResumeMerge.pickSameEpisode(items, 4) == null)
+    }
+
+    @Test
+    fun `cross episode progress only accepts the valid window`() {
+        // 只认 (1%, 99.5%)：太小 = 没看过，太大 = 已看完（不拿来覆盖）。
+        assertEquals(0.5, ResumeMerge.validCrossEpisodeProgress(0.5)!!, 1e-9)
+        assertEquals(0.02, ResumeMerge.validCrossEpisodeProgress(0.02)!!, 1e-9)
+        assertTrue(ResumeMerge.validCrossEpisodeProgress(0.01) == null)
+        assertTrue(ResumeMerge.validCrossEpisodeProgress(0.0) == null)
+        assertTrue(ResumeMerge.validCrossEpisodeProgress(0.995) == null)
+        assertTrue(ResumeMerge.validCrossEpisodeProgress(1.0) == null)
+        assertTrue(ResumeMerge.validCrossEpisodeProgress(Double.NaN) == null)
+    }
+
+    @Test
+    fun `cloud source kinds match the core criterion`() {
+        // 与核心 SourceStore.isCloud 同口径：p115 / quark，大小写不敏感。
+        assertTrue(ResumeMerge.isCloudSourceKind("p115"))
+        assertTrue(ResumeMerge.isCloudSourceKind("quark"))
+        assertTrue(ResumeMerge.isCloudSourceKind("P115"))
+        assertTrue(ResumeMerge.isCloudSourceKind("QUARK"))
+        assertTrue(!ResumeMerge.isCloudSourceKind("fnos"))
+        assertTrue(!ResumeMerge.isCloudSourceKind("emby"))
+        assertTrue(!ResumeMerge.isCloudSourceKind(null))
     }
 }
