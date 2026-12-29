@@ -252,12 +252,14 @@ final class PrivateScopeSessionTests: XCTestCase {
         XCTAssertEqual(state.privateOverlay, .manage(sourceId: "H1"))
 
         // 有密码验证先弹密码卡（保护性测试：错误密码进不了管理）。
-        XCTAssertTrue(await state.setPrivatePassword("abc", for: "H1"))
+        let setOk = await state.setPrivatePassword("abc", for: "H1")
+        XCTAssertTrue(setOk)
         XCTAssertEqual(state.privacySnapshot["H1"]?.hasPassword, true)
         XCTAssertTrue(state.isPrivateSource("H1"))
 
         // 清除密码后仍隐藏但免密。
-        XCTAssertTrue(await state.clearPrivatePassword(for: "H1"))
+        let clearOk = await state.clearPrivatePassword(for: "H1")
+        XCTAssertTrue(clearOk)
         XCTAssertEqual(state.privacySnapshot["H1"]?.hasPassword, false)
         XCTAssertTrue(state.isPrivateSource("H1"))
         XCTAssertTrue(state.privacySnapshot["H1"]?.canEnterWithoutPassword == true)
