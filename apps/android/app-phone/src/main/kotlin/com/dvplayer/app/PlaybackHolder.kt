@@ -9,6 +9,7 @@ import com.dvplayer.player.MediaSessionController
 import com.dvplayer.player.PlaybackForegroundService
 import com.dvplayer.data.DvRepoHolder
 import com.dvplayer.data.PlaybackEvents
+import com.dvplayer.data.download.DownloadIndex
 import com.dvplayer.ui.phone.player.PlayerPlaybackState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -255,7 +256,10 @@ object PlaybackHolder {
                 val itemId = source.itemId
                 {
                     withContext(Dispatchers.IO) {
-                        runCatchingNoCancellation { hub.playSource(itemId) }.getOrNull()
+                        // 重试重解析后也走本地副本优先：与起播同一口径。
+                        runCatchingNoCancellation { hub.playSource(itemId) }
+                            .getOrNull()
+                            ?.let { DownloadIndex.preferLocal(it) }
                     }
                 }
             },

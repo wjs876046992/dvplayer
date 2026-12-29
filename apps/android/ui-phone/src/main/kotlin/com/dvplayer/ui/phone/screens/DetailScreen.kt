@@ -91,6 +91,10 @@ import com.dvplayer.design.pressScale
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.data.TrackLabels
+import com.dvplayer.data.download.DownloadIndex
+import com.dvplayer.data.download.DownloadStatus
+import com.dvplayer.data.download.MediaDownloadManager
+import com.dvplayer.data.download.MediaDownloadPolicy
 import com.dvplayer.data.trakt.ResumeMerge
 import com.dvplayer.data.trakt.TraktClient
 import com.dvplayer.data.trakt.TraktPanelState
@@ -152,6 +156,8 @@ fun DetailScreen(
     onOpenDetail: (String) -> Unit,
     /** 当前内存隐私会话源 id：仅当条目属于该源时放行该源自己的版本行，其余情况为 null。 */
     privateSessionSourceId: String? = null,
+    /** 打开下载管理弹层（下载钮入队后 / 点进行中或已完成的任务时）。 */
+    onOpenDownloads: () -> Unit = {},
 ) {
     // 详情页整页压在大图（它的模糊版）上：浅色主题下背景压白雾、正文和卡片走浅色，
     // 深色主题照旧。深浅和强调色都跟随 App 设置（不能自己读系统主题——那样在
@@ -163,6 +169,7 @@ fun DetailScreen(
         onPlay = onPlay,
         onOpenDetail = onOpenDetail,
         privateSessionSourceId = privateSessionSourceId,
+        onOpenDownloads = onOpenDownloads,
     )
 }
 
@@ -174,6 +181,7 @@ private fun DetailBody(
     onPlay: (String, String?, Boolean, String?, Long?) -> Unit,
     onOpenDetail: (String) -> Unit,
     privateSessionSourceId: String?,
+    onOpenDownloads: () -> Unit = {},
 ) {
     val p = DvTheme.palette
     val window = LocalDvWindow.current
@@ -1008,6 +1016,29 @@ private fun DetailBody(
                                     val audioActive = audioChoice in audios.indices
                                     val subtitleActive = subtitleChoice in subtitles.indices
 
+                                    // 下载钮：只对「播放地址能直接取回文件」的源显示
+                                    // （emby / jellyfin / fnos / plex / custom；strm /
+                                    // 本地 / 网盘 / 直播不给）。目标与播放钮同一集 /
+                                    // 同一部片；最终裁决在管理器解析播放地址后做。
+                                    val downloadTargetId = currentPlayableTarget()
+                                    val downloadSourceKind = downloadTargetId
+                                        ?.substringBefore(':', "")
+                                        ?.let { sid -> repo.configs.firstOrNull { it.id == sid }?.kind }
+                                    val showDownload = MediaDownloadPolicy.canDownloadSourceKind(downloadSourceKind)
+                                    val downloadTask = downloadTargetId?.let { MediaDownloadManager.taskOf(it) }
+                                    val hasLocalCopy = downloadTargetId != null &&
+                                        DownloadIndex.localCopyFor(downloadTargetId)
+                                    // 钮的配色与文案都收进策略层纯函数：内存任务表优先，表空
+                                    // （进程重启）时回落持久索引的副本存在性，见
+                                    // [MediaDownloadPolicy.downloadButtonActive] / [downloadButtonLabel]。
+                                    val downloadActive =
+                                        MediaDownloadPolicy.downloadButtonActive(downloadTask?.status, hasLocalCopy)
+                                    val downloadLabel = MediaDownloadPolicy.downloadButtonLabel(
+                                        taskStatus = downloadTask?.status,
+                                        taskPercent = downloadTask?.percent,
+                                        hasLocalCopy = hasLocalCopy,
+                                    )
+
                                     // 轨道钮标签写死固定字：音轨钮（Audio 字形）取
                                     // 词「音轨」、字幕钮（Subtitle 字形）取词「字幕」，
                                     // 不再拼「字幕：中文 · 简体」这类动态轨名——长尾标签
@@ -1029,6 +1060,7 @@ private fun DetailBody(
                                             traktLoggedIn = traktLoggedIn,
                                             showAudio = showAudio,
                                             showSubtitle = showSubtitle,
+                                            showDownload = showDownload,
                                         )
                                         Row(
                                             modifier = Modifier
@@ -1117,6 +1149,42 @@ private fun DetailBody(
                                                     label = "字幕",
                                                     active = subtitleActive,
                                                     onClick = { pickingSubtitle = true },
+                                                    modifier = Modifier,
+                                                )
+                                            }
+                                            // 下载：把当前这一集 / 这部电影取回本地。
+                                            // 入队后按钮跟着任务状态走（排队 / 百分比 /
+                                            // 已下载 / 重试），点开管理弹层看全部任务。
+                                            if (showDownload) {
+                                                RoundAction(
+                                                    glyph = DvGlyph.Download,
+                                                    label = downloadLabel,
+                                                    active = downloadActive,
+                                                    onClick = {
+                                                        val target = currentPlayableTarget()
+                                                        if (target == null) {
+                                                            DvToasts.show("请先选择要下载的剧集")
+                                                        } else {
+                                                            when (MediaDownloadManager.taskOf(target)?.status) {
+                                                                DownloadStatus.FAILED,
+                                                                DownloadStatus.CANCELED,
+                                                                -> MediaDownloadManager.retry(target)
+                                                                null -> {
+                                                                    val title = selectedEpisode?.title
+                                                                        ?.takeIf { it.isNotBlank() }
+                                                                        ?: d.title
+                                                                    val result = MediaDownloadManager.enqueue(target, title)
+                                                                    if (result == MediaDownloadManager.EnqueueResult.ALREADY_DONE) {
+                                                                        DvToasts.show("已下载过这部")
+                                                                    } else if (result == MediaDownloadManager.EnqueueResult.STARTED) {
+                                                                        DvToasts.show("已加入下载队列")
+                                                                    }
+                                                                }
+                                                                else -> Unit
+                                                            }
+                                                            onOpenDownloads()
+                                                        }
+                                                    },
                                                     modifier = Modifier,
                                                 )
                                             }
@@ -1641,14 +1709,18 @@ internal fun actionRowWidth(
 
 /**
  * 动作行列数（纯逻辑，便于单测）：收藏 / 从头播放 / 标记已看恒在；
- * Trakt 只在登录时入列（账号没连接不显示该钮）；轨道钮只在有得选时摆。
+ * Trakt 只在登录时入列（账号没连接不显示该钮）；下载钮只在可直连源入列；
+ * 轨道钮只在有得选时摆。量宽纯函数与钮渲染同源：界面拿这一个结果既算
+ * 横向滚动又驱动列数，不再各自内联拼。
  */
 internal fun actionColumnCount(
     traktLoggedIn: Boolean,
     showAudio: Boolean,
     showSubtitle: Boolean,
+    showDownload: Boolean = false,
 ): Int = 3 +
     (if (traktLoggedIn) 1 else 0) +
+    (if (showDownload) 1 else 0) +
     (if (showAudio) 1 else 0) +
     (if (showSubtitle) 1 else 0)
 

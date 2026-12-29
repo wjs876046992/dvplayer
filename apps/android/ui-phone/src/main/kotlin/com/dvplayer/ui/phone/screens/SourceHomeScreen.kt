@@ -103,6 +103,7 @@ import com.dvplayer.design.DvOnImage
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.SourceHomeSnapshot
 import com.dvplayer.data.continueDetailId
+import com.dvplayer.data.download.DownloadIndex
 import com.dvplayer.data.homePosterFetchWidthPx
 import com.dvplayer.data.libraryFallbackArts
 import com.dvplayer.data.randomizeHeroOrder
@@ -239,6 +240,21 @@ fun SourceHomeScreen(
             is SectionMoreTarget.CategoryTitle -> onOpenCategory(target.id, target.title)
             is SectionMoreTarget.Detail -> onOpenDetail(target.id)
         }
+    }
+
+    // 「下载」源是自动管理的本地源：条目点开默认进本地条目详情（没有服务端
+    // 元数据）。索引按文件标题能匹配到原条目、且原源当前可连时直接跳原源
+    // 详情（完整元数据）；不可连（源已删 / 连不通）或无记录（孤儿文件 /
+    // 手改目录）留在本地详情。可连判定复用既有源连接状态，不新造探测，
+    // 见 [DownloadIndex.originalJumpTargetFor]。其它源的条目不受影响——
+    // 本页内容全部属于 [sourceId]，按它判即可。
+    fun openResolved(fileTitle: String, fallbackId: String) {
+        val jump = if (sourceId == DvRepository.DOWNLOADS_SOURCE_ID) {
+            DownloadIndex.originalJumpTargetFor(fileTitle, repo)
+        } else {
+            null
+        }
+        onOpenDetail(jump ?: fallbackId)
     }
 
     val sourceConnected = repo.connections[sourceId]?.ok == true
@@ -545,7 +561,7 @@ fun SourceHomeScreen(
                         )
                         .then(
                             if (hero != null) {
-                                Modifier.clickableNoRipple { onOpenDetail(hero.id) }
+                                Modifier.clickableNoRipple { openResolved(hero.title, hero.id) }
                             } else {
                                 Modifier
                             },
@@ -704,7 +720,7 @@ fun SourceHomeScreen(
                             // 可见。块高随简介行数微变、底对齐不溢出（clipToBounds）。
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .clickableNoRipple { onOpenDetail(hero.id) }
+                            .clickableNoRipple { openResolved(hero.title, hero.id) }
                             .padding(
                                 start = 24.dp,
                                 end = 24.dp,
@@ -883,7 +899,7 @@ fun SourceHomeScreen(
                                     // 和桌面一致：单集记录取它所在的季 / 剧进详情
                                     // （详情上溯整部剧后按播放记录选中当集）。直接带单集
                                     // id 会让只认剧 id 的自定义源报「剧集 ID 无效」。
-                                    onClick = { onOpenDetail(record.continueDetailId()) },
+                                    onClick = { openResolved(record.title, record.continueDetailId()) },
                                 )
                             }
                         }
@@ -1024,7 +1040,7 @@ fun SourceHomeScreen(
                                 itemsIndexed(row, key = { _, it -> it.id }) { index, item ->
                                     PosterCard(
                                         item = item,
-                                        onClick = { onOpenDetail(item.id) },
+                                        onClick = { openResolved(item.title, item.id) },
                                         modifier = Modifier.appearStagger(index),
                                         showsWatchedBadge = true,
                                     )
@@ -1056,7 +1072,7 @@ fun SourceHomeScreen(
                                 itemsIndexed(row, key = { _, it -> it.id }) { index, item ->
                                     PosterCard(
                                         item = item,
-                                        onClick = { onOpenDetail(item.id) },
+                                        onClick = { openResolved(item.title, item.id) },
                                         modifier = Modifier.appearStagger(index),
                                         // 首页每库行开「已看」角标（仅两处之一）。
                                         showsWatchedBadge = true,

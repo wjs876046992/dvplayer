@@ -64,6 +64,25 @@ class DetailActionRowTest {
     }
 
     @Test
+    fun `下载钮只在可直连源入列`() {
+        // 下载钮入列：基础三钮 + 下载 = 四列；登录 + 双轨道 + 下载七列
+        // （440dp，360dp 小屏走横向滚动兜底）。不传入参（默认不显示）
+        // 时列数与合并前口径一致。
+        assertEquals(
+            4,
+            actionColumnCount(traktLoggedIn = false, showAudio = false, showSubtitle = false, showDownload = true),
+        )
+        assertEquals(
+            7,
+            actionColumnCount(traktLoggedIn = true, showAudio = true, showSubtitle = true, showDownload = true),
+        )
+        assertEquals(
+            actionColumnCount(traktLoggedIn = false, showAudio = true, showSubtitle = true),
+            actionColumnCount(traktLoggedIn = false, showAudio = true, showSubtitle = true, showDownload = false),
+        )
+    }
+
+    @Test
     fun `等宽列不窄于圆钮直径`() {
         // 列宽窄于圆钮 44dp 时圆钮本身会被裁。
         assertTrue(ActionColumnWidth >= 44.dp)

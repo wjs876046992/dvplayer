@@ -68,6 +68,7 @@ import com.dvplayer.data.DvRepoHolder
 import com.dvplayer.data.NextEpisodePrefetch
 import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.childrenAll
+import com.dvplayer.data.download.DownloadIndex
 import com.dvplayer.ui.phone.data.SubtitleStylePrefs
 import com.dvplayer.ui.phone.cast.CastController
 import com.dvplayer.ui.phone.cast.CastSheet
@@ -1530,7 +1531,16 @@ class PlaybackActivity : ComponentActivity() {
                     // 下一集可能已经预取过：直接用缓存，省掉一次取地址的往返
                     // （同桌面端）。取走即删；没命中就照常解析。
                     val cached = NextEpisodePrefetch.take(itemId)
-                    if (cached != null) {
+                    // 下载副本优先（省流量 / 离线可播）：有副本时起播不依赖网络
+                    // 地址解析成功——在线拿 playSource 补续播点与元信息，断网解析
+                    // 失败就用索引直接构造；无副本行为与现态一致。
+                    val local = DownloadIndex.localEntryFor(itemId)
+                    if (local != null) {
+                        val base = cached ?: runCatching { media.playSource(itemId) }.getOrNull()
+                        android.util.Log.i(TAG, "[LocalCopy] 用本地副本 $itemId")
+                        DvToasts.show("播放本地下载副本")
+                        Timed(DownloadIndex.asLocalPlaySource(base, local, itemId), 0)
+                    } else if (cached != null) {
                         android.util.Log.i(TAG, "[Prefetch] 用缓存 $itemId")
                         Timed(cached, 0)
                     } else {
