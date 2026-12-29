@@ -304,7 +304,10 @@ private fun DetailBody(
             val loaded = if (rows.isNotEmpty()) {
                 rows
             } else {
-                runCatchingNoCancellation { repo.detailVersions(playTargetId, currentOnly, privateSessionSourceId) }
+                runCatchingNoCancellation {
+                    if (privateSessionSourceId == null) repo.detailVersions(playTargetId, currentOnly)
+                    else repo.detailVersions(playTargetId, currentOnly, privateSessionSourceId)
+                }
                     .getOrDefault(emptyList())
             }
             if (loaded.isEmpty()) {
@@ -353,7 +356,8 @@ private fun DetailBody(
         }
         if (state.versionsLoadedKey == versionsKey) return@LaunchedEffect
         runCatchingNoCancellation {
-            repo.detailVersions(versionTargetId, currentOnly, privateSessionSourceId)
+            if (privateSessionSourceId == null) repo.detailVersions(versionTargetId, currentOnly)
+            else repo.detailVersions(versionTargetId, currentOnly, privateSessionSourceId)
         }.onSuccess { rows ->
             sources = rows
             if (rows.isNotEmpty()) {

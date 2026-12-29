@@ -90,14 +90,18 @@ class CloudCatalogRepository(
         scopeSourceId = sourceId,
     ).also { it.gatewayBox = this.gatewayBox }
 
-    private fun request(query: JsonObject): CatalogRequest {
-        val discover = DiscoverPrefs(appContext)
+    private fun allowedCloudConfigs(): List<SourceConfig> {
         val cloudConfigs = configs().filter { it.kind == "p115" || it.kind == "quark" }
-        val selected = if (scopeSourceId != null) {
+        return if (scopeSourceId != null) {
             cloudConfigs.filter { it.id == scopeSourceId }
         } else {
             cloudConfigs.filter { it.id !in privateIds() }
         }
+    }
+
+    private fun request(query: JsonObject): CatalogRequest {
+        val discover = DiscoverPrefs(appContext)
+        val selected = allowedCloudConfigs()
         val sources = selected.map {
                 CatalogSource(
                     id = it.id,
@@ -173,8 +177,7 @@ class CloudCatalogRepository(
         refresh: Boolean = false,
         onResult: (sourceId: String, result: Result<CatalogProfile>) -> Unit,
     ): Unit = coroutineScope {
-        configs()
-            .filter { it.kind == "p115" || it.kind == "quark" }
+        allowedCloudConfigs()
             .forEach { cfg ->
                 async {
                     val result = runCatchingNoCancellation { profile(cfg.id, refresh) }
