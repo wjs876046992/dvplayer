@@ -38,6 +38,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -101,8 +103,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.dvplayer.data.runCatchingNoCancellation
 
 /**
@@ -149,6 +153,20 @@ class PlaybackActivity : ComponentActivity() {
          * 「点小窗回全屏」onResume 的常见延迟，避免误关。
          */
         const val PIP_EXIT_GRACE_MS = 1200L
+
+        /**
+         * 切内核交接阶段一等 surfaceDestroyed 的兜底超时：SurfaceView 移出组合后
+         * 正常 1–2 帧内回调；极端情况（窗口不可见等）可能不来，超时照走，
+         * 不让切换卡死。
+         */
+        const val SURFACE_GONE_TIMEOUT_MS = 500L
+
+        /**
+         * 位置更新静默窗口等几帧：SurfaceView 位置更新以渲染线程异步任务下发，
+         * 通常 1 帧内跑完；surfaceDestroyed 落地后再等 2 帧才进阶段二，
+         * 保证切换窗口里没有未跑完的位置更新（见 [EngineSwitchHandoff]）。
+         */
+        const val SURFACE_DRAIN_FRAMES = 2
     }
 
     /** 最近一次内核报出的视频宽高比，PiP 窗口按它定形状。 */
@@ -899,6 +917,58 @@ class PlaybackActivity : ComponentActivity() {
         // 切内核重建 session 时，用这个把位置接上。
         var lastKnownPositionMs by remember(play.url) { mutableStateOf(0L) }
 
+        // 切内核两阶段交接：null = 没有交接在途，SurfaceView 照常跟随 session。
+        // 时序说明见 [EngineSwitchHandoff]。
+        var handoff by remember(play.url) { mutableStateOf<EngineSwitchHandoff?>(null) }
+        // 阶段一静默信号：被摘除的 SurfaceView 的 surfaceDestroyed 已落地。
+        // 交接开始时复位、SurfaceView 回调销毁时写入、交接协程等待它。
+        val surfaceGone = remember { mutableStateOf(false) }
+
+        // 切内核交接主流程：阶段一（摘除旧 SurfaceView → 等 surfaceDestroyed →
+        // 等位置更新静默）与阶段二（重建 session / 回滚 + 新 SurfaceView attach）
+        // 严格串行，消除 SurfaceView 重建与位置更新事务并发的竞态。各步打时序
+        // 日志，验收时据此确认切换窗口已串行化。
+        LaunchedEffect(handoff) {
+            val h = handoff ?: return@LaunchedEffect
+            val what = if (h.targetEngine == null) "回滚" else "切到 ${h.targetEngine}"
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            android.util.Log.i(TAG, "切换交接 · 阶段一：$what · 旧 SurfaceView 已移出组合，等 surfaceDestroyed t=$t0")
+            val gone = withTimeoutOrNull(SURFACE_GONE_TIMEOUT_MS) {
+                snapshotFlow { surfaceGone.value }.first { it }
+                true
+            }
+            val t1 = android.os.SystemClock.elapsedRealtime()
+            if (gone == null) {
+                android.util.Log.w(
+                    TAG,
+                    "切换交接 · ${SURFACE_GONE_TIMEOUT_MS}ms 内未收到 surfaceDestroyed（极端情况），按超时继续 t=$t1",
+                )
+            } else {
+                android.util.Log.i(TAG, "切换交接 · surfaceDestroyed 已落地 t=$t1（+${t1 - t0}ms）")
+            }
+            // 静默窗口：等渲染线程在途的位置更新任务跑完（见 SURFACE_DRAIN_FRAMES）。
+            repeat(SURFACE_DRAIN_FRAMES) { withFrameNanos { } }
+            val t2 = android.os.SystemClock.elapsedRealtime()
+            android.util.Log.i(
+                TAG,
+                "切换交接 · 静默完成 t=$t2（+${t2 - t1}ms）· 阶段二：" +
+                    (if (h.targetEngine == null) "回滚接回旧会话" else "重建 session → ${h.targetEngine}"),
+            )
+            val target = h.targetEngine
+            if (target == null) {
+                // 回滚：丢掉失败的新会话，把挂起的旧会话接回来。它的解复用缓冲
+                // 还在，不用重新打开流，画面很快就回来。
+                val back = PlaybackHolder.rollback()
+                if (back != null) {
+                    currentEngine = back.engineId
+                    sessionVersion++
+                }
+            } else {
+                currentEngine = target
+            }
+            handoff = null
+        }
+
         // 选集播放记录：按 itemId 映射到集上（与「观看」页继续观看同源、
         // 同阈值）。记录还没拉到时原样返回，面板只是暂不显示进度。
         val episodesWithRecords = remember(model.episodes, episodeRecords) {
@@ -1205,6 +1275,11 @@ class PlaybackActivity : ComponentActivity() {
             SurfaceView(context).apply {
                 holder.addCallback(object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) {
+                        val t = android.os.SystemClock.elapsedRealtime()
+                        android.util.Log.i(
+                            TAG,
+                            "SurfaceView surfaceCreated：内核=${session.engineId} ${width}x$height t=$t",
+                        )
                         session.attach(holder.surface, width, height)
                         // 画面走 attach 的裸 Surface；Media3 不消费 View
                         // （见 Media3Player.attachView），调用保留对称。
@@ -1222,6 +1297,11 @@ class PlaybackActivity : ComponentActivity() {
 
                     override fun surfaceDestroyed(holder: SurfaceHolder) {
                         session.detach()
+                        // 阶段一静默信号：被摘除的 SurfaceView 已彻底离场
+                        // （见 [EngineSwitchHandoff]）。
+                        surfaceGone.value = true
+                        val t = android.os.SystemClock.elapsedRealtime()
+                        android.util.Log.i(TAG, "SurfaceView surfaceDestroyed：内核=${session.engineId} t=$t")
                     }
                 })
             }
@@ -1342,21 +1422,28 @@ class PlaybackActivity : ComponentActivity() {
                     importDanmaku.launch(arrayOf("*/*"))
                 },
                 onSwitchEngine = { name ->
-                    currentEngine = if (name.contains("Media3", ignoreCase = true)) {
+                    val target = if (name.contains("Media3", ignoreCase = true)) {
                         EngineId.MEDIA3
                     } else {
                         EngineId.MPV
                     }
+                    // 阶段一：先把旧 SurfaceView 移出组合，等 surfaceDestroyed
+                    // 与位置更新静默后，阶段二再重建 session（见
+                    // LaunchedEffect(handoff)）。交接在途时忽略重复请求。
+                    if (handoff == null && target != currentEngine) {
+                        surfaceGone.value = false
+                        handoff = EngineSwitchHandoff(target)
+                    }
                 },
                 // 新内核确实出画了：挂起的旧会话可以真关掉，释放它的缓冲。
                 onEngineSettled = { PlaybackHolder.commitSwitch() },
-                // 新内核播不了：把挂起的旧会话接回来。它的解复用缓冲还在，不用重新
-                // 打开流，所以不会再有十几秒黑屏。
+                // 新内核播不了：回滚同样走切内核交接——阶段一先摘掉失败内核的
+                // SurfaceView 并等它离场静默，阶段二再接回挂起的旧会话。它的
+                // 解复用缓冲还在，不用重新打开流，不会再有十几秒黑屏。
                 onRollbackEngine = {
-                    val back = PlaybackHolder.rollback()
-                    if (back != null) {
-                        currentEngine = back.engineId
-                        sessionVersion++
+                    if (handoff == null) {
+                        surfaceGone.value = false
+                        handoff = EngineSwitchHandoff(targetEngine = null)
                     }
                 },
                 onAspectChanged = { mode ->
@@ -1379,54 +1466,61 @@ class PlaybackActivity : ComponentActivity() {
                 // 根节点透明，黑底由窗口提供：SurfaceView 的视频才透得出来。
                 background = androidx.compose.ui.graphics.Color.Transparent,
                 video = {
-                    // AndroidView 的 factory 只跑一次：换集 / 换内核后 session 变了，
-                    // 必须把 View 一起换掉，否则新的 mpv 拿不到 Surface（日志里是
-                    // 「GL 未就绪，暂存」），画面停在上一集的最后一帧。
-                    key(session) {
-                        // Media3 直出（裸 Surface：解码帧铺满 SurfaceView，无 VO 缩放、
-                        // scaling mode 不参与）：壳层按用户选的比例给 SurfaceView 定
-                        // 尺寸并居中，多出的区域露出窗口黑底（与 TV 端 embed / Media3
-                        // 同一做法）。mpv GL 自己在 Surface 里按比例居中，保持整屏。
-                        val shellSizing = currentEngine == EngineId.MEDIA3
-                        BoxWithConstraints(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val sizing = if (shellSizing) {
-                                aspectMode.directOutputSizing(reportedAspect)
-                            } else {
-                                null
-                            }
-                            val videoModifier = when {
-                                sizing == null -> Modifier.fillMaxSize()
-                                // 填充：按目标比例盖满窗口（放大裁切），
-                                // 溢出窗口的部分由窗口裁掉。
-                                sizing.cover -> {
-                                    val boxAspect = maxWidth.value / maxHeight.value
-                                    if (sizing.aspect > boxAspect) {
-                                        Modifier.requiredSize(
-                                            maxHeight * sizing.aspect,
-                                            maxHeight,
-                                        )
-                                    } else {
-                                        Modifier.requiredSize(
-                                            maxWidth,
-                                            maxWidth / sizing.aspect,
-                                        )
-                                    }
+                    if (handoff != null) {
+                        // 阶段一：不组合任何 SurfaceView——旧 SurfaceView 已随组合
+                        // 移离层级，新 SurfaceView 等阶段二再上。黑屏过渡与现有切
+                        // 内核的黑屏一致（根节点透明，黑底由窗口提供）。
+                        Box(Modifier.fillMaxSize())
+                    } else {
+                        // AndroidView 的 factory 只跑一次：换集 / 换内核后 session 变了，
+                        // 必须把 View 一起换掉，否则新的 mpv 拿不到 Surface（日志里是
+                        // 「GL 未就绪，暂存」），画面停在上一集的最后一帧。
+                        key(session) {
+                            // Media3 直出（裸 Surface：解码帧铺满 SurfaceView，无 VO 缩放、
+                            // scaling mode 不参与）：壳层按用户选的比例给 SurfaceView 定
+                            // 尺寸并居中，多出的区域露出窗口黑底（与 TV 端 embed / Media3
+                            // 同一做法）。mpv GL 自己在 Surface 里按比例居中，保持整屏。
+                            val shellSizing = currentEngine == EngineId.MEDIA3
+                            BoxWithConstraints(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val sizing = if (shellSizing) {
+                                    aspectMode.directOutputSizing(reportedAspect)
+                                } else {
+                                    null
                                 }
-                                else -> Modifier.aspectRatio(sizing.aspect)
-                            }
-                            AndroidView(
-                                factory = { surfaceView },
-                                modifier = videoModifier,
-                            )
-                            if (subtitleView != null) {
-                                // 字幕层保持整屏：PGS 位图坐标按 View 宽高计算（同 TV 端口径）。
+                                val videoModifier = when {
+                                    sizing == null -> Modifier.fillMaxSize()
+                                    // 填充：按目标比例盖满窗口（放大裁切），
+                                    // 溢出窗口的部分由窗口裁掉。
+                                    sizing.cover -> {
+                                        val boxAspect = maxWidth.value / maxHeight.value
+                                        if (sizing.aspect > boxAspect) {
+                                            Modifier.requiredSize(
+                                                maxHeight * sizing.aspect,
+                                                maxHeight,
+                                            )
+                                        } else {
+                                            Modifier.requiredSize(
+                                                maxWidth,
+                                                maxWidth / sizing.aspect,
+                                            )
+                                        }
+                                    }
+                                    else -> Modifier.aspectRatio(sizing.aspect)
+                                }
                                 AndroidView(
-                                    factory = { subtitleView },
-                                    modifier = Modifier.fillMaxSize(),
+                                    factory = { surfaceView },
+                                    modifier = videoModifier,
                                 )
+                                if (subtitleView != null) {
+                                    // 字幕层保持整屏：PGS 位图坐标按 View 宽高计算（同 TV 端口径）。
+                                    AndroidView(
+                                        factory = { subtitleView },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                             }
                         }
                     }
@@ -1911,3 +2005,23 @@ class PlaybackActivity : ComponentActivity() {
         return listOfNotNull(season, year).joinToString(" · ").ifBlank { null }
     }
 }
+
+/**
+ * 切内核两阶段交接的状态。
+ *
+ * 切内核会重建 session，播放页的 SurfaceView 随 session 销毁重建；老系统
+ * （Android 9）上 SurfaceView 的位置更新事务与被摘除视图的 SurfaceControl
+ * 释放跨线程竞态（UAF 崩溃）。为消除这一并发，切换拆成两个阶段：
+ *
+ * - 阶段一（release）：把旧 SurfaceView 移出组合，等它的 surfaceDestroyed
+ *   落地、再等渲染线程在途的位置更新静默。这个窗口里没有任何 SurfaceView，
+ *   也没有位置更新。
+ * - 阶段二（acquire）：重建 session（[PlaybackHolder.open] 挂起旧会话）或
+ *   回滚接回旧会话（[PlaybackHolder.rollback]），组合新的 SurfaceView 并
+ *   attach 新内核。
+ *
+ * 两阶段严格串行，由播放页驱动（见 PlaybackActivity 的 LaunchedEffect(handoff)）。
+ *
+ * @param targetEngine 切换的目标内核；null = 回滚（目标由 [PlaybackHolder.rollback] 决定）。
+ */
+private data class EngineSwitchHandoff(val targetEngine: EngineId?)

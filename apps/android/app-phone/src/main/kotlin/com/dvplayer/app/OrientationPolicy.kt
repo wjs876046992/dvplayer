@@ -63,16 +63,16 @@ internal object OrientationPolicy {
  *
  * 方向判定与 PiP 窗口形状用「显示比例」（按 PAR / 旋转换算，如 2.39 宽银幕、
  * 90° 旋转的 9:16 竖屏短剧），内核算好放进 [com.dvplayer.player.PlaybackState.videoAspect]
- * （mpv 读 `video-params/aspect`，Media3 用 `media3VideoAspect` 换算）。
- * 原始解码帧宽高只是内核还没给出显示参数（起播早期 / 音频流）时的兜底：
- * 显示参数一可用就立刻覆盖兜底值，方向判定不会停在首值、更不会停在原始宽高上。
+ * （mpv 读 `video-out-params/aspect`，Media3 用 `media3VideoAspect` 换算）。
+ * 兜底宽高只是内核还没给出显示参数（起播早期 / 音频流）时的来源：
+ * 显示参数一可用就立刻覆盖兜底值，方向判定不会停在首值。
  */
 internal object VideoAspectGate {
 
     /**
      * @param current 当前值；null = 还没报过。
      * @param displayAspect 内核报出的显示比例（含 PAR / 旋转）；null / 非法 = 还没有。
-     * @param rawSize 原始解码帧宽高（兜底来源，仅 mpv 提供）；null / 非法 = 不可用。
+     * @param rawSize 兜底宽高（仅 mpv 提供，口径为旋转后的输出尺寸）；null / 非法 = 不可用。
      *
      * @return 新值；null = 继续等。显示比例优先；兜底只在当前值为空时填入
      *  （已有值不被原始宽高覆盖，显示比例到达后无条件覆盖）。

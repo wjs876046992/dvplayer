@@ -175,7 +175,7 @@ data class PlaybackState(
     val cacheSpeedBps: Long = 0,
     /**
      * 视频显示宽高比（已按 PAR / 旋转换算成显示形状，如 2.39 宽银幕）；
-     * 还没有视频参数时为 null。mpv 读 `video-params/aspect`。
+     * 还没有视频参数时为 null。mpv 读 `video-out-params/aspect`（含旋转）。
      */
     val videoAspect: Float? = null,
 ) {

@@ -349,6 +349,10 @@ object PlaybackHolder {
      * 把当前会话挂起：暂停、断开画面、留着解复用缓冲。
      *
      * 暂停是必须的：新内核接管 Surface 之前旧内核还在出声音，两个声音会叠一起。
+     *
+     * 时序契约：播放页保证到达这里（[open] 的换内核分支）时，旧 SurfaceView
+     * 已移出层级、位置更新已静默（见 PlaybackActivity 的切内核交接
+     * EngineSwitchHandoff），会话级挂起与 SurfaceView 重建 / 位置更新不并发。
      */
     private fun suspendCurrent(existing: PlaybackSession) {
         suspended?.let { stale ->

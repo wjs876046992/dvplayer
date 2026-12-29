@@ -311,7 +311,8 @@ class PlaybackSession(
     /**
      * 视频显示比例（含 PAR / 旋转，内核报出；来源门控见 [VideoAspectGate]）：
      * 播放页用它选方向、定 PiP 窗口形状，Media3 直出时壳层还按它给 SurfaceView
-     * 定尺寸。原始解码帧宽高只是内核还没给显示参数时的兜底。
+     * 定尺寸。兜底宽高只是内核还没给显示参数时的来源；mpv 的兜底也是旋转后
+     * 的输出尺寸，与显示比例同口径。
      */
     private val _videoAspect = MutableStateFlow<Float?>(null)
     val videoAspect: StateFlow<Float?> = _videoAspect
@@ -1190,10 +1191,11 @@ class PlaybackSession(
                 }
 
                 // 方向判定与 PiP 形状用内核算好的显示比例（含 PAR / 旋转）：
-                // mpv 读 `video-params/aspect`、Media3 经 `media3VideoAspect` 换算。
-                // 内核还没给显示参数（起播早期 / 音频流）时才退回原始解码帧宽高
-                // 兜底，显示参数一可用就覆盖——不停在首值、更不会停在原始宽高
-                // （竖屏短剧 90° 旋转不再被误判成 16:9 横屏）。
+                // mpv 读 `video-out-params/aspect`（autorotate 后的最终输出）、
+                // Media3 经 `media3VideoAspect` 换算。内核还没给显示参数（起播早期 /
+                // 音频流）时才退回宽高兜底，显示参数一可用就覆盖——不停在首值
+                // （竖屏短剧 90° 旋转不再被误判成 16:9 横屏）。mpv 的兜底宽高同为
+                // 旋转后的输出尺寸；解码没就绪时两者都空，方向判定宁可不动。
                 val currentAspect = _videoAspect.value
                 _videoAspect.value = VideoAspectGate.updated(
                     current = currentAspect,

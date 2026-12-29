@@ -6,8 +6,8 @@ package com.dvplayer.app.tv
  * noVideo 表示「视频真的没出」，以内核的真实出帧信号为准，不按片源规格或
  * 解码方式猜：
  * - Media3：onVideoSize 回调响过 = 解码器出过帧；
- * - mpv：`vo-configured`（视频输出已创建并配置成功）且解码帧尺寸已知
- *   （video-params，即 MpvPlayer.videoSize()）。
+ * - mpv：`vo-configured`（视频输出已创建并配置成功）且输出尺寸已知
+ *   （video-out-params，即 MpvPlayer.videoSize()）。
  *
  * 旧口径按「4K + 落到软解」猜「不出画」：真盒实测软解 4K 可以出画（只是
  * 不流畅），猜错会盖出与事实不符的解释层。

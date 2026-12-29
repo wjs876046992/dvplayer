@@ -153,4 +153,24 @@ class OrientationPolicyTest {
         // 非法显示比例 + 无已有值 + 有原始宽高 → 兜底。
         assertEquals(1.7778f, VideoAspectGate.updated(null, Float.NaN, 1920 to 1080)!!, 1e-3f)
     }
+
+    @Test
+    fun `旋转竖屏样片——就绪前不发方向请求，就绪后直接竖屏`() {
+        // mpv 的显示比例与兜底宽高同读 video-out-params（含旋转）：解码就绪前
+        // 两者都空，方向判定不动——不按未旋转的解码帧宽误请求横屏再翻转；
+        // 就绪后报出 0.5625（9:16），直接请求竖屏。整个序列里没有横屏请求。
+        var aspect: Float? = VideoAspectGate.updated(null, null, null)
+        assertNull(aspect)
+        assertNull(
+            "解码未就绪不应发方向请求",
+            OrientationPolicy.requestedOrientationFor(aspect, largeScreen = false, explicitMode = false, manualRotation = false),
+        )
+        aspect = VideoAspectGate.updated(aspect, 0.5625f, null)
+        assertEquals(0.5625f, aspect!!, 1e-4f)
+        assertEquals(
+            "旋转竖屏样片应请求竖屏",
+            portrait,
+            OrientationPolicy.requestedOrientationFor(aspect, largeScreen = false, explicitMode = false, manualRotation = false),
+        )
+    }
 }

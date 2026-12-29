@@ -793,12 +793,21 @@ class MpvPlayer(
     }
 
     override fun videoSize(): Pair<Int, Int>? {
-        // 解码帧尺寸，播放页拿它决定横竖屏。注意它不是画面内容的显示比例：
-        // 3840×2160 的容器里可能是 2.39:1 的宽银幕内容，上下带着片源黑边。
-        // 容器形状由 [setAspect] 交给 mpv 自己按内容比例居中处理。
-        val w = getProperty("width")?.trim()?.toIntOrNull() ?: return null
-        val h = getProperty("height")?.trim()?.toIntOrNull() ?: return null
-        return if (w > 0 && h > 0) w to h else null
+        // 输出尺寸（autorotate 之后，含旋转）：播放页拿它兜底判横竖屏、填媒体信息
+        // 面板的分辨率。口径与 [state] 的显示比例一致（都含旋转），带旋转元数据的
+        // 竖屏样片不会被兜底宽高误判成横屏。不用顶层 width/height：那是 demuxer
+        // 先报的解码帧尺寸、不含旋转，解码没就绪时拿它兜底会把竖屏片先误请求成
+        // 横屏；out-params 在解码就绪前为空，这里返回 null，方向判定宁可不动
+        // （见 OrientationPolicy）。Android 的 render API VO 不交换 w/h、只在
+        // rotate 里带角度（桌面 VO 已交换并清零），与 [state] 同法归一。注意它
+        // 也不是画面内容的显示比例：3840×2160 的容器里可能是 2.39:1 的宽银幕
+        // 内容，上下带着片源黑边；容器形状由 [setAspect] 交给 mpv 自己按内容
+        // 比例居中处理。
+        val w = getProperty("video-out-params/w")?.trim()?.toIntOrNull() ?: return null
+        val h = getProperty("video-out-params/h")?.trim()?.toIntOrNull() ?: return null
+        val rotate = getProperty("video-out-params/rotate")?.trim()?.toIntOrNull() ?: 0
+        val (sw, sh) = if (rotate % 180 == 90) h to w else w to h
+        return if (sw > 0 && sh > 0) sw to sh else null
     }
 
     /**
@@ -895,9 +904,18 @@ class MpvPlayer(
         val cacheAheadMs = (propSeconds("demuxer-cache-duration") * 1000).toLong()
         val cacheSpeed = getProperty("cache-speed")?.toDoubleOrNull()
             ?.takeIf { !it.isNaN() && it > 0 } ?: 0.0
-        // 显示比例（含 PAR / 旋转）。embed 直出 VO 不缩放，TV 壳层按它给 SurfaceView
-        // 定尺寸；非 embed 路径由 mpv 自己按比例居中，这里只是顺手带上。
-        val videoAspect = getProperty("video-params/aspect")?.trim()?.toFloatOrNull()
+        // 显示比例（含 PAR / 旋转）。必须读 video-out-params（autorotate 后的最终
+        // 输出）：video-params 是解码帧比例、不含旋转，带 90° 旋转元数据的竖屏
+        // 样片会被它误报成横屏比例。旋转的携带方式两种 VO 实现不同：桌面 VO
+        // 直接交换 w/h 并把 rotate 清零；Android 的 render API VO 把旋转留给
+        // 渲染器、参数保持解码朝向、只带 rotate 角度。统一用
+        // video-out-params/rotate 归一：90°/270° 时比例取倒数。embed 直出 VO
+        // 不缩放，TV 壳层按它给 SurfaceView 定尺寸；非 embed 路径由 mpv 自己按
+        // 比例居中，这里只是顺手带上。
+        val outAspect = getProperty("video-out-params/aspect")?.trim()?.toFloatOrNull()
+        val outRotate = getProperty("video-out-params/rotate")?.trim()?.toIntOrNull() ?: 0
+        val videoAspect = outAspect
+            ?.let { if (outRotate % 180 == 90) 1f / it else it }
             ?.takeIf { it.isFinite() && it > 0f }
         return PlaybackState(
             positionMs = positionMs,

@@ -345,8 +345,8 @@ class TvPlaybackSession(
     }
 
     /**
-     * mpv 的真实出帧信号：视频输出（`vo-configured`）已创建并配置成功，且解码帧
-     * 尺寸已知（video-params，即 [MpvPlayer.videoSize]）。两者任一缺失都当
+     * mpv 的真实出帧信号：视频输出（`vo-configured`）已创建并配置成功，且输出
+     * 尺寸已知（video-out-params，即 [MpvPlayer.videoSize]）。两者任一缺失都当
      * 「视频还没出」：无视频轨 / 解码器没起来时两个信号都没有；vo=libmpv 的
      * VO reconfig 恒成功，vo-configured=yes 即渲染链路已收到画面参数。
      * 不再用「4K + 软解」猜不出画（真盒软解 4K 可以出画，只是不流畅）。
