@@ -24,6 +24,14 @@ class Media3VideoAspectTest {
     }
 
     @Test
+    fun `竖屏短剧——1920x1080 加 90 度旋转是 9 比 16 竖屏而非 16 比 9 横屏`() {
+        // 手机拍的竖屏短剧：容器里是 1920×1080 的横帧 + 90° 旋转元数据。
+        // 原始宽高会算成 1.778（误判横屏强横）；显示比例必须是 0.5625。
+        assertEquals(0.5625f, media3VideoAspect(1920, 1080, 1f, 90)!!, 1e-4f)
+        assertEquals(0.5625f, media3VideoAspect(1920, 1080, 1f, 270)!!, 1e-4f)
+    }
+
+    @Test
     fun `尺寸非法返回 null`() {
         assertNull(media3VideoAspect(0, 804, 1f, 0))
         assertNull(media3VideoAspect(1920, 0, 1f, 0))

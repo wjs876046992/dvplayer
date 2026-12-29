@@ -308,7 +308,11 @@ class PlaybackSession(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error
 
-    /** Media3 报告的真实视频比例；mpv 在自己的 FBO 里做黑边，不需要。 */
+    /**
+     * 视频显示比例（含 PAR / 旋转，内核报出；来源门控见 [VideoAspectGate]）：
+     * 播放页用它选方向、定 PiP 窗口形状，Media3 直出时壳层还按它给 SurfaceView
+     * 定尺寸。原始解码帧宽高只是内核还没给显示参数时的兜底。
+     */
     private val _videoAspect = MutableStateFlow<Float?>(null)
     val videoAspect: StateFlow<Float?> = _videoAspect
 
@@ -470,10 +474,10 @@ class PlaybackSession(
             // setHttpHeaders 整体替换默认请求头、与 Basic 凭据互斥，必须一次传全、
             // 且在 load 之前（见 Media3Player.setHttpHeaders）。
             engine.setHttpHeaders(media3AuthHeaders(source.headers))
-            // ExoPlayer 必须拿到 View 才能把解码帧送进 Surface；mpv 用 attach(surface)。
-            engine.onVideoSize = { w, h ->
-                if (w > 0 && h > 0) _videoAspect.value = w.toFloat() / h
-            }
+            // 视频比例不再走 onVideoSize 的原始宽高：会话统一在轮询里读
+            // PlaybackState.videoAspect（含 PAR / 旋转，见 [VideoAspectGate]）——
+            // 竖屏短剧（90° 旋转元数据）不会被原始 1920×1080 先误判成横屏、
+            // 再等显示比例纠正。onVideoSize 回调本身保留（TV 拿它做出帧信号）。
         }
         engine.setListener(::onEvent)
         loadAtMs = SystemClock.elapsedRealtime()
@@ -1185,12 +1189,17 @@ class PlaybackSession(
                     _state.value = _state.value.copy(hardwareDecode = nextDecode)
                 }
 
-                // mpv 不像 Media3 那样主动报视频尺寸：解出画面后补一次，播放页用它选方向。
-                if (_videoAspect.value == null) {
-                    engine.videoSize()?.let { (w, h) ->
-                        if (w > 0 && h > 0) _videoAspect.value = w.toFloat() / h
-                    }
-                }
+                // 方向判定与 PiP 形状用内核算好的显示比例（含 PAR / 旋转）：
+                // mpv 读 `video-params/aspect`、Media3 经 `media3VideoAspect` 换算。
+                // 内核还没给显示参数（起播早期 / 音频流）时才退回原始解码帧宽高
+                // 兜底，显示参数一可用就覆盖——不停在首值、更不会停在原始宽高
+                // （竖屏短剧 90° 旋转不再被误判成 16:9 横屏）。
+                val currentAspect = _videoAspect.value
+                _videoAspect.value = VideoAspectGate.updated(
+                    current = currentAspect,
+                    displayAspect = s.videoAspect,
+                    rawSize = if (currentAspect == null) engine.videoSize() else null,
+                )
 
                 // 章节不可变：时长首次报出（文件已加载完，chapter-list 可用）
                 // 时拉一次快照；无章节拉到空列表，进度条按「无刻度」降级。

@@ -37,9 +37,12 @@ enum class PlayerAspect(val label: String, val hint: String) {
      * 交给内核的画面比例参数，含义同 mpv 的 `keepaspect` / `panscan` /
      * `video-aspect-override`。
      *
-     * 播放页的视频区始终是整屏，由内核按内容比例居中：这样无论屏幕多宽，
-     * 至少有一边贴满，黑边只来自内容本身。只改 Compose 容器的尺寸不够 ——
+     * mpv GL 路径下播放页的视频区是整屏，由内核按内容比例居中：这样无论屏幕
+     * 多宽，至少有一边贴满，黑边只来自内容本身。只改 Compose 容器的尺寸不够 ——
      * 容器收窄后内核还会再留一圈边，手机这类超宽屏就成了四周黑边。
+     *
+     * Media3 / mpv embed 是直出渲染（没有 VO 缩放，scaling mode 不参与），
+     * 比例由壳层按 [directOutputSizing] 给 SurfaceView 定尺寸实现。
      */
     val keepAspect: Boolean
         get() = this != Stretch
@@ -55,7 +58,40 @@ enum class PlayerAspect(val label: String, val hint: String) {
             Ratio4x3 -> "4:3"
             else -> ""
         }
+
+    /**
+     * 直出渲染（无内核 VO 缩放）下壳层给 SurfaceView 定尺寸的目标；null = 整屏。
+     *
+     * 直出指 Media3 的裸 Surface 与 mpv `vo=mediacodec_embed`：解码帧直接铺满
+     * SurfaceView，内核的缩放参数不参与。壳层按目标比例给 SurfaceView 定尺寸
+     * 并居中，多出的区域露出窗口黑底（与 TV 端 `embedAspectRatio` 同一做法，
+     * 手机壳层补齐这一层后五档比例在两个内核上都有真实视觉差异）。
+     *
+     * - [PlayerAspect.Fit] / [PlayerAspect.Fill]：跟随片源显示比例
+     *   [videoAspect]（含 PAR / 旋转）；比例未知（内核还没报）时返回 null，
+     *   先整屏、报出后自动收紧。Fill 额外 [DirectOutputSizing.cover] = true
+     *   （放大裁切铺满）。
+     * - [PlayerAspect.Ratio16x9] / [PlayerAspect.Ratio4x3]：强制指定画幅
+     *   （片源被拉伸到该比例）。
+     * - [PlayerAspect.Stretch]：整屏（解码直出拉伸铺满）。
+     */
+    fun directOutputSizing(videoAspect: Float?): DirectOutputSizing? {
+        val source = videoAspect?.takeIf { it.isFinite() && it > 0f }
+        return when (this) {
+            PlayerAspect.Fit -> source?.let { DirectOutputSizing(it, cover = false) }
+            PlayerAspect.Fill -> source?.let { DirectOutputSizing(it, cover = true) }
+            PlayerAspect.Stretch -> null
+            PlayerAspect.Ratio16x9 -> DirectOutputSizing(16f / 9f, cover = false)
+            PlayerAspect.Ratio4x3 -> DirectOutputSizing(4f / 3f, cover = false)
+        }
+    }
 }
+
+/**
+ * 直出壳层给 SurfaceView 定尺寸的目标：[aspect] 是 SurfaceView 的目标宽高比，
+ * [cover] 表示放大裁切（SurfaceView 按该比例盖满窗口，溢出部分被窗口裁掉）。
+ */
+data class DirectOutputSizing(val aspect: Float, val cover: Boolean)
 
 /** 一条音轨 / 字幕。 */
 data class PlayerTrack(

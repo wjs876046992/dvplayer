@@ -20,8 +20,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -37,6 +40,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1146,21 +1150,27 @@ class PlaybackActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) syncAutoEnterPip()
         }
 
-        // 按画面比例自动选方向：竖屏短剧保持竖屏，16:9 电影转横屏。
-        // 启动参数显式指定了 mode（截图 / 验收）或用户手动转过，就不动。
-        LaunchedEffect(reportedAspect) {
-            val aspect = reportedAspect ?: return@LaunchedEffect
-            if (aspect <= 0.1f) return@LaunchedEffect
-            if (intent.getStringExtra("mode").isNullOrEmpty() && !manualRotation) {
-                android.util.Log.i(TAG, "按画面比例自动选方向：${"%.3f".format(aspect)}")
-                requestedOrientation = if (aspect < 0.95f) {
-                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                } else {
-                    // SENSOR_LANDSCAPE：横屏后手机翻 180° 画面跟着转。
-                    // 以前用固定 LANDSCAPE，翻转后画面一直停在一个方向。
-                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                }
-            }
+        // 按画面显示比例自动选方向：竖屏短剧保持竖屏，16:9 电影转横屏。
+        // 大屏（sw>=600dp）不请求固定方向、交用户 / 系统（否则被系统兼容策略
+        // letterbox / freeform 成小窗，见 [OrientationPolicy]）。启动参数显式
+        // 指定了 mode（截图 / 验收）或用户手动转过，就不动。比例用内核算好的
+        // 显示比例（含 PAR / 旋转，见 [VideoAspectGate]）：90° 旋转元数据的
+        // 竖屏短剧不再被原始宽高误判成 16:9 强横。屏幅变化（折叠屏展开）也重判。
+        val smallestScreenWidthDp = LocalConfiguration.current.smallestScreenWidthDp
+        LaunchedEffect(reportedAspect, smallestScreenWidthDp) {
+            val largeScreen = smallestScreenWidthDp >= 600
+            val orientation = OrientationPolicy.requestedOrientationFor(
+                reportedAspect = reportedAspect,
+                largeScreen = largeScreen,
+                explicitMode = !intent.getStringExtra("mode").isNullOrEmpty(),
+                manualRotation = manualRotation,
+            ) ?: return@LaunchedEffect
+            android.util.Log.i(
+                TAG,
+                if (largeScreen) "大屏：方向交用户 / 系统，不请求固定方向"
+                else "按画面比例自动选方向：${"%.3f".format(reportedAspect)}",
+            )
+            requestedOrientation = orientation
         }
 
         // 投屏控制器：屏幕常亮要同时看「本地在播」和「正在投屏」，所以先建它。
@@ -1196,7 +1206,8 @@ class PlaybackActivity : ComponentActivity() {
                 holder.addCallback(object : SurfaceHolder.Callback {
                     override fun surfaceCreated(holder: SurfaceHolder) {
                         session.attach(holder.surface, width, height)
-                        // Media3 走 View 而不是裸 Surface；mpv 会忽略这一句。
+                        // 画面走 attach 的裸 Surface；Media3 不消费 View
+                        // （见 Media3Player.attachView），调用保留对称。
                         session.attachView(this@apply)
                     }
 
@@ -1278,8 +1289,9 @@ class PlaybackActivity : ComponentActivity() {
         } else {
             PlayerScreen(
                 // 内核报出的真实比例仍交给 model：横竖屏判断和 Demo 预览要用。
-                // 真内核路径下视频区是整屏，画面形状由内核按内容比例居中决定，
-                // 这里不再用它收窄容器（那样超宽屏会多留一圈黑边）。
+                // mpv 路径视频区是整屏、画面形状由内核按内容比例居中决定；
+                // Media3 直出由壳层按它给 SurfaceView 定尺寸（见 video 槽）。
+                // 这里不再用它收窄 PlayerScreen 容器（那样超宽屏会多留一圈黑边）。
                 model = model.copy(
                     videoAspect = reportedAspect ?: model.videoAspect,
                     episodes = episodesWithRecords,
@@ -1371,12 +1383,46 @@ class PlaybackActivity : ComponentActivity() {
                     // 必须把 View 一起换掉，否则新的 mpv 拿不到 Surface（日志里是
                     // 「GL 未就绪，暂存」），画面停在上一集的最后一帧。
                     key(session) {
-                        Box(Modifier.fillMaxSize()) {
+                        // Media3 直出（裸 Surface：解码帧铺满 SurfaceView，无 VO 缩放、
+                        // scaling mode 不参与）：壳层按用户选的比例给 SurfaceView 定
+                        // 尺寸并居中，多出的区域露出窗口黑底（与 TV 端 embed / Media3
+                        // 同一做法）。mpv GL 自己在 Surface 里按比例居中，保持整屏。
+                        val shellSizing = currentEngine == EngineId.MEDIA3
+                        BoxWithConstraints(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val sizing = if (shellSizing) {
+                                aspectMode.directOutputSizing(reportedAspect)
+                            } else {
+                                null
+                            }
+                            val videoModifier = when {
+                                sizing == null -> Modifier.fillMaxSize()
+                                // 填充：按目标比例盖满窗口（放大裁切），
+                                // 溢出窗口的部分由窗口裁掉。
+                                sizing.cover -> {
+                                    val boxAspect = maxWidth.value / maxHeight.value
+                                    if (sizing.aspect > boxAspect) {
+                                        Modifier.requiredSize(
+                                            maxHeight * sizing.aspect,
+                                            maxHeight,
+                                        )
+                                    } else {
+                                        Modifier.requiredSize(
+                                            maxWidth,
+                                            maxWidth / sizing.aspect,
+                                        )
+                                    }
+                                }
+                                else -> Modifier.aspectRatio(sizing.aspect)
+                            }
                             AndroidView(
                                 factory = { surfaceView },
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = videoModifier,
                             )
                             if (subtitleView != null) {
+                                // 字幕层保持整屏：PGS 位图坐标按 View 宽高计算（同 TV 端口径）。
                                 AndroidView(
                                     factory = { subtitleView },
                                     modifier = Modifier.fillMaxSize(),

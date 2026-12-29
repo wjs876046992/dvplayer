@@ -1783,6 +1783,94 @@ Android 的纯函数，`ImageDecodeTest` 3 条覆盖「取能覆盖显示宽度�
 - 单测：`:data` 新增 `LastPlayedStoreTest` 5 例；`:ui-phone` / `:app-phone`
   全绿；`:ui-tv` 编译通过（共用 `:data`）。
 
+#### 7.9.15 播放页画面比例与方向：大屏分支、Media3 直出壳层定尺寸、显示比例来源（2026-12-29）
+
+客户反馈三件事：pad 上默认画面比例不对；切换画面比例选项没反应；手机有时
+比例不对、不自动横屏、竖屏拉伸。逐项根因与修法：
+
+**① 大屏（pad）方向分支**
+
+- 根因：播放页按手机假设用视频比例强制 `PORTRAIT` / `SENSOR_LANDSCAPE`
+  （`PlaybackActivity`）。大屏设备兼容策略会对固定方向请求的应用 letterbox
+  （官方适配指引：锁方向的应用在大屏会被 letterbox；Android 16 起对
+  sw>=600dp 更会直接忽略方向限制）。pad 上只要视频期望方向与显示自然方向
+  不一致，窗口就变成屏幕中间一条横带（letterbox）或窄竖 freeform 窗。
+  `MainActivity` 在 sw>=600 已放开方向锁，播放页没有对应分支。
+- 归类溯源更正：`dumpsys activity activities` 里的 `compat={320dpi
+  always-compat}` 是 ActivityRecord dump 的固定样板——同一台 padpt 模拟器上
+  系统 Launcher 的任务也带同样的串，公开 dump 记录里它自早期 Android 版本起
+  就出现在每个 Activity 上，不是「仅手机兼容归类」的信号。manifest 的
+  `supports-screens` 全档 + `resizeableActivity=true` + PiP 声明本就齐全，
+  且没有应用侧 manifest 声明能让方向锁定的 Activity 豁免大屏 letterbox
+  （per-app override 在 OEM / 系统侧）——修法只能是行为上的：大屏不请求
+  固定方向。
+- 修法：新增 `OrientationPolicy.requestedOrientationFor`（纯函数）统一决策——
+  大屏（sw>=600dp）一律 `UNSPECIFIED`，方向交用户 / 系统，同时释放可能残留
+  的手机模式方向锁（折叠屏展开屏幅跳档时按新屏幅重判，effect 键控
+  `smallestScreenWidthDp`）；显式 mode（截图 / 验收）与手动旋转优先、不动；
+  手机保留按显示比例自动选择。侧边旋转钮保留（显式用户动作）。
+
+**② Media3 比例：壳层补 SurfaceView 定尺寸层（对齐 TV）**
+
+- 根因：手机壳层给 ExoPlayer 的是裸 Surface（`setVideoSurface`），解码帧
+  直出铺满 SurfaceView，`setVideoScalingMode` 不参与缩放（padpt 实证：五档
+  选项渲染完全相同，连 Fit 都不留边）；`Media3Player.setAspect` 只把 Fill
+  映射成 `SCALE_TO_FIT_WITH_CROPPING`、其余落 `SCALE_TO_FIT`，在裸 Surface
+  下都不生效。TV 端早已用「壳层改 SurfaceView 尺寸」绕开（`embedAspectRatio`），
+  手机壳层没有这一层（视频槽恒整屏）。
+- 修法：`PlayerAspect.directOutputSizing`（纯函数）把五档映射成直出壳层
+  定尺寸目标——Fit / Fill 跟随片源显示比例（Fill 另 `cover=true` 放大裁切
+  铺满），16:9 / 4:3 强制画幅，Stretch 整屏；比例未知先整屏、报出后自动收紧。
+  播放页视频槽改 `BoxWithConstraints`：`currentEngine == MEDIA3` 时按目标
+  比例给 SurfaceView 定尺寸并居中（Fill 用 `requiredSize` 盖满窗口、溢出由
+  窗口裁掉），字幕层保持整屏（PGS 位图坐标按 View 宽高计算，同 TV 口径）。
+  mpv GL 路径不变（VO 自己按比例居中，SurfaceView 恒整屏）。
+- 顺带修正 `Media3Player.attach` / `attachView` / `onVideoSize` /
+  `media3VideoAspect` 的注释与 §10.9.2 的错误表述（原写「默认缩放按 Surface
+  尺寸等比居中（和 mpv VO 一样）」，与裸 Surface 实测不符）。
+
+**③ 方向判定：显示比例来源（含 PAR / 旋转）+ 兜底**
+
+- 根因：会话报给 UI 的是原始解码帧宽高（mpv `width` / `height`、Media3
+  `onVideoSizeChanged` 原始值），不含 PAR / 旋转：手机拍的竖屏短剧
+  （1920×1080 帧 + 90° 旋转元数据）被算成 16:9 误判为横屏内容强制横放；
+  anamorphic（SAR≠1）片源同样误判。内核其实算好了显示比例
+  （`PlaybackState.videoAspect`：mpv `video-params/aspect`、Media3
+  `media3VideoAspect`），TV 在读、手机会话不读。
+- 修法：新增 `VideoAspectGate`（纯函数）管来源——显示比例优先、无条件覆盖；
+  原始宽高只在内核还没给出显示参数（起播早期 / 音频流）时兜底，显示参数
+  一可用即覆盖，不停在首值。比例未知（起播慢 / 卡缓冲 / 播放失败 / 音频流）
+  不发方向请求——宁可停传感器跟随重力也不按错误假设强制；内核报出比例后
+  effect 按新值重跑，不会永久失效。手机会话不再走 `onVideoSize` 原始宽高
+  路径（回调保留，TV 拿它做出帧信号），避免旋转源先被原始值误判、再等
+  轮询纠正的窗口。
+- 0.95 阈值评估（结论：保留）：显示比例含 PAR / 旋转后，anamorphic 与旋转
+  片源在来源处就算对，阈值只剩「近方形」边界的作用——显示比例在
+  [0.95, 1.0) 的片源（含 1:1 方屏）按横屏内容处理。方屏片源少见，1:1 内容
+  横屏窗只是左右留边，与竖屏观感差异小；把阈值改成 1.0 会让 1:1 停竖屏，
+  没有明确收益，且侧边旋转钮随时可纠正（manualRotation 锁存）。
+- 分屏评估（结论：无需改码）：分屏 / 多窗口下平台忽略 `requestedOrientation`
+  （窗口方向由分屏决定），请求是无害空转；且保留发送意味着退出分屏回全屏
+  时最后一次请求生效、方向自动对齐视频——若分屏期间跳过请求，回全屏会停在
+  分屏前的方向。
+
+**④ 单测**
+
+- `OrientationPolicyTest`（`:app-phone`）：方向决策表——reportedAspect 采样
+  （null / 非法 / 0.5 / 0.5625 / 0.94 / 0.95 / 1.0 / 4:3 / 16:9 / 2.39）×
+  手机自动 / 大屏 / 显式 mode / 手动旋转 → requestedOrientation；
+  `VideoAspectGate` 来源门控（显示覆盖、原始兜底、保持等待、竖屏短剧链路：
+  原始兜底 1.778 → 显示比例 0.5625 覆盖 → PORTRAIT）。旋转元数据样片造不出
+  （本机 ffmpeg 限制），竖屏短剧误判分支以该链路单测覆盖。
+- `PlayerAspectTest`（`:ui-phone`）：五档 → 内核三参数
+  （keepAspect / panscan / aspectOverride）与五档 → 直出壳层定尺寸映射；
+  两条路径的五档签名两两互异（钉住「改比例没反应」回归）。
+- `Media3VideoAspectTest`（`:player-media3`）补例：1920×1080 + 90° / 270°
+  → 0.5625（竖屏短剧换算）。
+
+**验证口径**：本轮以 padpt 模拟器（2560×1600 @320dpi，API 35）+ 单测验证；
+手机真机回归（含 pad 结论、Media3 旋转源实播）待设备窗口再补。
+
 ### 7.10 工程化（单测 / CI / 凭据 / 控制器）
 
 **单测**（纯 JVM，不依赖设备与 native）：
@@ -2990,10 +3078,12 @@ core/ 重编，版本串核验一致）。
   实例不变、丢帧 0。（2026-12-26 后带字幕且有 Cues 的 MKV 在 AUTO 下改交 Media3，见下条；
   《沙丘2》现默认 Media3，embed 画面比例仍用于无字幕 / 无索引 MKV 与手动 `MPV_EMBED`。）
 - **Media3 画面比例（2026-12-26）**：`Media3Player` 不再用 `setVideoSurfaceView`
-  （它走 TextureView 缩放，SurfaceView 缩到 4:3 也只会把宽银幕画面裁切 / 加黑边，
-  不会拉伸）；`attach(surface, w, h)` 直接 `player.setVideoSurface(surface)`，默认
-  `SCALE_TO_FIT` 与 mpv VO 一样等比居中，壳层对 `embed || actualEngineId == MEDIA3`
-  统一按 `embedAspectRatio` 缩 `SurfaceView` 即可强制 16:9 / 4:3 / 拉伸填满。
+  （它走缩放器的缩放路径，SurfaceView 缩到 4:3 也只会等比适配 / 裁切画面，
+  不会拉伸）；`attach(surface, w, h)` 直接 `player.setVideoSurface(surface)`——
+  裸 Surface 路径没有缩放器，`setVideoScalingMode` 不参与缩放（手机侧实证：
+  五档比例选项渲染相同，见 §7.9.15）；壳层对 `embed || actualEngineId == MEDIA3`
+  统一按 `embedAspectRatio` 缩 `SurfaceView` 即可强制 16:9 / 4:3 / 拉伸填满
+  （手机壳层已补同一层，见 §7.9.15）。
   `onVideoSizeChanged` 用 `media3VideoAspect`（含 PAR / 旋转）上报
   `PlaybackState.videoAspect`；`load()` 重置缓存比例并强制下一轮轮询重报 State/Tracks。
 - **Media3 字幕（AUTO 路由）**：MKV 带字幕（内嵌 / 外挂）且 `cues=true` → Media3

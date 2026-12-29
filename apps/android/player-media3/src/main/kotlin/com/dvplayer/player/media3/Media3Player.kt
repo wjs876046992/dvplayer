@@ -363,8 +363,10 @@ class Media3Player(
     var onCues: ((CueGroup) -> Unit)? = null
 
     /**
-     * 视频尺寸（像素）。解码输出交给 Surface，由 `setVideoScalingMode` 决定
-     * 等比自适应还是裁切，壳层不再按这个比例收窄 View。这里只用于横竖屏判断。
+     * 原始解码帧尺寸回调（像素，不含 PAR / 旋转）。手机会话不再拿它定比例：
+     * 方向判定走 [PlaybackState.videoAspect]（含 PAR / 旋转，轮询上报），
+     * 避免竖屏短剧（90° 旋转元数据）被原始宽高先误判；TV 端拿它当「解码器
+     * 出过帧」信号（起播看门狗）。
      */
     var onVideoSize: ((Int, Int) -> Unit)? = null
 
@@ -529,10 +531,13 @@ class Media3Player(
     }
 
     override fun attach(surface: Surface, width: Int, height: Int) {
-        // 直接把 SurfaceView 的 Surface 交给 ExoPlayer：默认缩放按 Surface 尺寸等比
-        // 居中并保留黑边（和 mpv VO 一样），壳层按目标比例缩 SurfaceView 就能强制
-        // 16:9 / 4:3 / 拉伸填满。注意不能改用 setVideoSurfaceView——那走 TextureView
-        // 缩放，SurfaceView 怎么变都只是画面裁切 / letterbox，不会拉伸。
+        // 把 SurfaceView 的 Surface 直接交给 ExoPlayer（裸 Surface 路径，没有视频
+        // 缩放器）：解码帧直接铺满 SurfaceView，setVideoScalingMode 不参与缩放
+        //（手机侧实测五档比例选项渲染相同）。因此画面比例由壳层给 SurfaceView
+        // 定尺寸控制（与 TV 端 embedAspectRatio 同一做法）：壳层按目标比例把
+        // SurfaceView 定尺寸并居中，多出的区域露出窗口黑底。
+        // 注意不能改用 setVideoSurfaceView——那走缩放器的缩放路径，SurfaceView
+        // 怎么变都只做等比适配 / 裁切，不会拉伸，强制比例无法实现。
         // 必须在主线程调（setVideoSurface 会碰 ExoPlayer 的 ApplicationLooper）。
         surfaceView = null
         currentSurface = surface
@@ -543,14 +548,21 @@ class Media3Player(
     }
 
     /**
-     * 画面比例：Media3 内核不做比例缩放（[setAspect] 只映射裁切），
-     * 强制 16:9 / 4:3 / 拉伸填满由 TV 壳层改 SurfaceView 尺寸实现。
+     * 画面直出（裸 Surface）：[attach] 已把 Surface 交给 ExoPlayer，这里不消费
+     * View 参数（保留是为了不用 setVideoSurfaceView——那会切回缩放器的缩放
+     * 路径，SurfaceView 尺寸变化不生效）。强制 16:9 / 4:3 / 拉伸填满由手机 /
+     * TV 壳层改 SurfaceView 尺寸实现（见 [attach]）。
      */
     fun attachView(view: SurfaceView) {
-        // 画面走 [attach] 的裸 Surface，不再用 setVideoSurfaceView（它会把
-        // 缩放模式切回适配 TextureView 的行为，SurfaceView 尺寸变化不生效）。
+        // no-op：见上方说明。
     }
 
+    /**
+     * 映射到 Media3 缩放模式：Fill → SCALE_TO_FIT_WITH_CROPPING，其余 →
+     * SCALE_TO_FIT。注意手机 / TV 的 attach 都走裸 Surface（没有缩放器），
+     * 该模式不参与缩放——画面比例由壳层给 SurfaceView 定尺寸控制（见
+     * [attach]）；映射保留给走缩放器的路径（setVideoSurfaceView）用。
+     */
     override fun setAspect(keepAspect: Boolean, panscan: Float, aspectOverride: String) {
         val mode = if (panscan > 0f && keepAspect) {
             C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
@@ -905,8 +917,10 @@ class Media3Player(
 }
 
 /**
- * Media3 `VideoSize` → 显示宽高比（已按 PAR / 旋转换算，如 2.39 宽银幕）。
- * 宽高非法时返回 null；TV 壳层按它给 SurfaceView 定尺寸（和 mpv embed 同一口径）。
+ * Media3 `VideoSize` → 显示宽高比（已按 PAR / 旋转换算，如 2.39 宽银幕、
+ * 90° 旋转的竖屏短剧）。宽高非法时返回 null；壳层按它给 SurfaceView 定尺寸
+ * （和 mpv embed 同一口径），手机会话经 `PlaybackState.videoAspect` 上报、
+ * 播放页拿它选方向。
  */
 internal fun media3VideoAspect(
     width: Int,
