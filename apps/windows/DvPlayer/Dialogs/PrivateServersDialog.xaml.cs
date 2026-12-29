@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using DvPlayer.Controls;
 using DvPlayer.Services;
+using DvPlayer.Views;
 
 namespace DvPlayer.Dialogs;
 
@@ -23,6 +24,17 @@ public partial class PrivateServersDialog : Window
     public PrivateServersDialog()
     {
         InitializeComponent();
+        DialogScrim.FitToOwnerOnLoad(this);
+        // 列表封顶随 owner 窗口高度自适应：窗口高就多露行，矮窗口保底 240、
+        // 最高 560，超出进滚动。思路与 macOS 隐私卡一致，但常数各按本端布局取：
+        // 这里窗口高减 240（标题行加按钮区留得多），macOS 侧减 200。
+        Loaded += (_, _) =>
+        {
+            if (Owner is { } owner && owner.IsLoaded)
+            {
+                ListScroll.MaxHeight = Math.Clamp(owner.ActualHeight - 240, 240, 560);
+            }
+        };
         Activated += OnActivated;
         Closed += (_, _) => _closed = true;
         Closing += OnClosingGuard;
@@ -46,6 +58,26 @@ public partial class PrivateServersDialog : Window
         dialog.RenderListRows();
         dialog.ShowDialog();
         return dialog.UnlockedSourceId;
+    }
+
+    /// <summary>截图巡检用：非模态打开隐藏列表（PickToOpen 走 ShowDialog 会卡住
+    /// 截图流程），这里只 Show 给合成截图用。没有存活隐藏源时返回 null。</summary>
+    public static PrivateServersDialog? ShowForShot(Window? owner)
+    {
+        var settings = AppServices.Instance.Settings;
+        if (PrivacySourceRules.LiveHiddenConfigs(settings.Sources, settings.PrivacySources).Count == 0)
+        {
+            return null;
+        }
+
+        var dialog = new PrivateServersDialog();
+        if (owner is not null && !ReferenceEquals(owner, dialog))
+        {
+            dialog.Owner = owner;
+        }
+        dialog.RenderListRows();
+        dialog.Show();
+        return dialog;
     }
 
     private void OnClosingGuard(object? sender, CancelEventArgs e)
@@ -89,59 +121,85 @@ public partial class PrivateServersDialog : Window
             var hasPassword = !(settings.PrivacySources.TryGetValue(source.Id, out var record) &&
                                 PrivacyPasswordHasher.IsPasswordless(record));
 
+            // 行外框对齐 macOS PrivateHiddenListCard.row()：SurfaceHover 底、
+            // 控件圆角、内边距；行间用 Margin 分隔（不再是通栏分隔线）。
             var outer = new Border
             {
-                BorderBrush = (Brush)FindResource("LineBrush"),
-                BorderThickness = new Thickness(0, 0, 0, i == hidden.Count - 1 ? 0 : 1),
-                Padding = new Thickness(0, 10, 0, 10),
+                Background = (Brush)FindResource("SurfaceHoverBrush"),
+                CornerRadius = (CornerRadius)FindResource("TokenRadiusControl"),
+                Padding = new Thickness(12, 9, 8, 9),
+                Margin = new Thickness(0, i == 0 ? 0 : 8, 0, 0),
             };
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock
+            // 第 0 列：整行「进入」按钮（对齐 macOS 行主按钮），内容 = 源图标 + 名称 + 锁标。
+            var enter = new Button
+            {
+                Style = (Style)FindResource("PopupRowButton"),
+                Padding = new Thickness(0),
+                Tag = source.Id,
+            };
+            var enterContent = new Grid();
+            enterContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            enterContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            enterContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var icon = new Image
+            {
+                Source = SourceIcons.PackImage(source.Kind),
+                Width = 24,
+                Height = 24,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(icon, 0);
+            enterContent.Children.Add(icon);
+
+            var name = new TextBlock
             {
                 Text = source.Name,
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = (Brush)FindResource("TextBrush"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
-            });
-            info.Children.Add(new TextBlock
-            {
-                Text = hasPassword ? "需密码" : "直接进入",
-                FontSize = 11.5,
-                Foreground = (Brush)FindResource("FaintBrush"),
-                Margin = new Thickness(0, 3, 0, 0),
-            });
-            grid.Children.Add(info);
-
-            var buttons = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 0, 0),
             };
-            var enter = new Button
+            Grid.SetColumn(name, 1);
+            enterContent.Children.Add(name);
+
+            // 锁标对应 macOS lock.fill / lock.open：颜色深浅区分有无密码，
+            // 悬停提示口径与 macOS 一致。
+            var lockGlyph = new TextBlock
             {
-                Content = "进入",
-                Style = (Style)FindResource("AccentButton"),
-                Tag = source.Id,
-                Padding = new Thickness(12, 5, 12, 5),
+                Text = CloudCatalog.LockGlyph,
+                FontFamily = (FontFamily)FindResource("IconFont"),
+                FontSize = 11.5,
+                Foreground = (Brush)FindResource(hasPassword ? "MutedBrush" : "FaintBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 2, 0),
+                ToolTip = hasPassword ? "需要隐私密码" : "免密直进",
             };
+            Grid.SetColumn(lockGlyph, 2);
+            enterContent.Children.Add(lockGlyph);
+
+            enter.Content = enterContent;
             enter.Click += OnEnterRowClick;
+            Grid.SetColumn(enter, 0);
+            grid.Children.Add(enter);
+
             var manage = new Button
             {
                 Content = "管理",
                 Style = (Style)FindResource("GhostButton"),
                 Tag = source.Id,
                 Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
             };
             manage.Click += OnManageRowClick;
-            buttons.Children.Add(enter);
-            buttons.Children.Add(manage);
-            Grid.SetColumn(buttons, 1);
-            grid.Children.Add(buttons);
+            Grid.SetColumn(manage, 1);
+            grid.Children.Add(manage);
 
             outer.Child = grid;
             RowsPanel.Children.Add(outer);
@@ -167,8 +225,7 @@ public partial class PrivateServersDialog : Window
     {
         foreach (var button in RowsPanel.Children.OfType<Border>()
                      .Select(b => b.Child).OfType<Grid>()
-                     .SelectMany(g => g.Children.OfType<StackPanel>())
-                     .SelectMany(s => s.Children.OfType<Button>()))
+                     .SelectMany(g => g.Children.OfType<Button>()))
         {
             button.IsEnabled = enabled;
         }
@@ -476,42 +533,5 @@ public partial class PrivateServersDialog : Window
             return;
         }
         Close();
-    }
-
-    private void OnWindowMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ChangedButton != MouseButton.Left) return;
-        if (e.OriginalSource is DependencyObject source &&
-            (InsideButton(source) || InsideInput(source)))
-        {
-            return;
-        }
-        try
-        {
-            DragMove();
-        }
-        catch (InvalidOperationException)
-        {
-        }
-    }
-
-    private static bool InsideButton(DependencyObject? node)
-    {
-        while (node is not null)
-        {
-            if (node is ButtonBase) return true;
-            node = VisualTreeHelper.GetParent(node);
-        }
-        return false;
-    }
-
-    private static bool InsideInput(DependencyObject? node)
-    {
-        while (node is not null)
-        {
-            if (node is TextBoxBase or PasswordBox or SecretBox or ToggleButton) return true;
-            node = VisualTreeHelper.GetParent(node);
-        }
-        return false;
     }
 }

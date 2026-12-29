@@ -80,7 +80,7 @@ class PrivateSourceFormUiTest {
 
     @Test
     @Config(sdk = [29])
-    fun `privacy password field is disabled until toggle on and toggle off clears draft`() {
+    fun `privacy password field only exists when toggle on and toggle off clears draft`() {
         var confirmed: Triple<Boolean, String, SourceConfig>? = null
         compose.setContent {
             DvTheme(darkTheme = true) {
@@ -96,14 +96,16 @@ class PrivateSourceFormUiTest {
         }
         compose.waitForIdle()
 
-        compose.onNodeWithTag("privacy-password-input").assertIsNotEnabled()
+        // 开关默认关：密码控件整块不渲染（不是禁用态占位）。
+        compose.onNodeWithTag("privacy-password-input").assertDoesNotExist()
         compose.onNodeWithTag("privacy-server-toggle").performScrollTo().performClick()
         compose.onNodeWithTag("privacy-password-input").assertIsEnabled()
         compose.onNodeWithTag("privacy-password-input").performScrollTo().performTextInput("  草稿密码  ")
         assertEquals("  草稿密码  ", fieldValue("privacy-password-input"))
 
+        // 关掉：控件隐藏，草稿清空。
         compose.onNodeWithTag("privacy-server-toggle").performScrollTo().performClick()
-        compose.onNodeWithTag("privacy-password-input").assertIsNotEnabled()
+        compose.onNodeWithTag("privacy-password-input").assertDoesNotExist()
         compose.onNodeWithTag("privacy-server-toggle").performScrollTo().performClick()
         assertEquals("", fieldValue("privacy-password-input"))
         compose.onNodeWithTag("privacy-password-input").performScrollTo().performTextInput("另一密码")
@@ -169,7 +171,8 @@ class PrivateSourceFormUiTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText("隐私服务器").assertExists()
-        compose.onNodeWithTag("privacy-password-input").assertIsNotEnabled()
+        // 开关默认关：密码控件不渲染（与服务器表单同一语义）。
+        compose.onNodeWithTag("privacy-password-input").assertDoesNotExist()
         compose.onNodeWithTag("privacy-server-toggle").performScrollTo().performClick()
         compose.onNodeWithTag("privacy-password-input").assertIsEnabled()
         compose.onNodeWithTag("privacy-password-input").performScrollTo().performTextInput(" pw-带空格 ")

@@ -1075,15 +1075,18 @@ fun AddSourceSheet(
                             }
                         }
                     }
-                    Field(
-                        "隐私密码",
-                        privacyPassword,
-                        { if (it.length <= 256) privacyPassword = it },
-                        "留空则无需隐私密码",
-                        isSecret = true,
-                        enabled = privateEnabled,
-                        modifier = Modifier.testTag("privacy-password-input"),
-                    )
+                    // 隐私密码控件只在开关打开时出现（与桌面端同一语义）：
+                    // 关闭时整块隐藏 + 清草稿，不留一个禁用态的空框占位。
+                    if (privateEnabled) {
+                        Field(
+                            "隐私密码",
+                            privacyPassword,
+                            { if (it.length <= 256) privacyPassword = it },
+                            "留空则无需隐私密码",
+                            isSecret = true,
+                            modifier = Modifier.testTag("privacy-password-input"),
+                        )
+                    }
                     if (submitError != null) {
                         Text(
                             submitError!!,

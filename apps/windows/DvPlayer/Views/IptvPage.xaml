@@ -416,11 +416,12 @@
 
     <!-- 编辑配置：整窗浮层，观感对齐服务器页的添加表单（FormOverlay）：
          相对应用窗口居中、带同级投影（0.35 档）、点卡片外收起；
-         不垫压暗层。覆盖范围由 code-behind 在显示时量 rect 补负边距
-         （LayoutEditorOverlayToWindow），和服务器页同一套。 -->
+         垫 38% 黑遮罩压暗背后页面（和服务器页 FormOverlay 同档）。展开时由
+         code-behind reparent 到 MainWindow.OverlayHost（页面内浮层被
+         ContentFrame 裁剪，负边距盖不住侧栏 / 顶栏），和服务器页同一套。 -->
     <Grid x:Name="EditorOverlay" Grid.RowSpan="2" Margin="0"
           Visibility="Collapsed">
-      <Border Background="Transparent" MouseLeftButtonDown="OnEditorScrimClick" />
+      <Border Background="#61000000" MouseLeftButtonDown="OnEditorScrimClick" />
       <Border x:Name="EditorCard" Width="720" MaxHeight="800" CornerRadius="14"
               Background="{DynamicResource BgBrush}" BorderThickness="1"
               BorderBrush="{DynamicResource HairlineStrongBrush}"

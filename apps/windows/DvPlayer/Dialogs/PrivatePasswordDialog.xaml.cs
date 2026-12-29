@@ -19,6 +19,7 @@ public partial class PrivatePasswordDialog : Window
     public PrivatePasswordDialog()
     {
         InitializeComponent();
+        DialogScrim.FitToOwnerOnLoad(this);
         Closed += (_, _) => _closed = true;
     }
 
@@ -113,54 +114,5 @@ public partial class PrivatePasswordDialog : Window
             return;
         }
         DialogResult = false;
-    }
-
-    private void OnWindowMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ChangedButton != MouseButton.Left)
-        {
-            return;
-        }
-
-        if (e.OriginalSource is DependencyObject source &&
-            (InsideButton(source) || InsideInput(source)))
-        {
-            return;
-        }
-
-        try
-        {
-            DragMove();
-        }
-        catch (InvalidOperationException)
-        {
-            // 快速点击时鼠标已经抬起，忽略。
-        }
-    }
-
-    private static bool InsideButton(DependencyObject? node)
-    {
-        while (node is not null)
-        {
-            if (node is ButtonBase)
-            {
-                return true;
-            }
-            node = VisualTreeHelper.GetParent(node);
-        }
-        return false;
-    }
-
-    private static bool InsideInput(DependencyObject? node)
-    {
-        while (node is not null)
-        {
-            if (node is TextBoxBase or PasswordBox or SecretBox or ToggleButton)
-            {
-                return true;
-            }
-            node = VisualTreeHelper.GetParent(node);
-        }
-        return false;
     }
 }

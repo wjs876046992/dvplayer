@@ -47,41 +47,62 @@ private struct PrivateHiddenListCard: View {
                     }
                 }
 
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("隐私服务器")
-                        .font(.system(size: Tokens.card, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                    Spacer()
-                    Button("关闭") { state.closePrivateOverlays() }
-                        .buttonStyle(SecondaryButtonStyle())
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(state.unlockingPrivateSourceId != nil)
-                }
+            // 列表区高度随窗口自适应：GeometryReader 拿窗口尺寸，窗口高减
+            // 200（标题加按钮区留得比 Windows 弹窗少），矮窗口保底 240、
+            // 封顶 560，超过封顶进滚动；常数各按本端布局取，思路一致。
+            GeometryReader { proxy in
+                let rowCap = max(240, min(560, proxy.size.height - 200))
+                // 行高约 48 + 间距 8；保守按 52 算容量，平铺不溢出封顶。
+                let capacity = max(3, Int((rowCap - 40) / 52))
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(state.liveHiddenSources) { source in
-                            row(for: source)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("隐私服务器")
+                            .font(.system(size: Tokens.card, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                        Spacer()
+                        Button("关闭") { state.closePrivateOverlays() }
+                            .buttonStyle(SecondaryButtonStyle())
+                            .keyboardShortcut(.cancelAction)
+                            .disabled(state.unlockingPrivateSourceId != nil)
+                    }
+
+                    // 行数少时直接铺平（卡片贴合内容），超过容量才进滚动容器
+                    // 封顶——之前 ScrollView 恒 greedy，单条源也撑出一大截
+                    // 空白卡片，很丑。
+                    if state.liveHiddenSources.count <= capacity {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(state.liveHiddenSources) { source in
+                                row(for: source)
+                            }
                         }
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(state.liveHiddenSources) { source in
+                                    row(for: source)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: rowCap)
+                    }
+
+                    if let error = state.privateOverlayError {
+                        Text(error)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .frame(maxHeight: 360)
-
-                if let error = state.privateOverlayError {
-                    Text(error)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                .padding(20)
+                .frame(width: 440)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14).stroke(Theme.line, lineWidth: 1)
+                )
+                .shadow(color: Theme.cardShadow, radius: 24, x: 0, y: 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(20)
-            .frame(width: 440)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14).stroke(Theme.line, lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.5), radius: 24, x: 0, y: 8)
         }
     }
 
@@ -121,7 +142,7 @@ private struct PrivateHiddenListCard: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(Theme.surfaceHover.opacity(0.5),
+        .background(Theme.rowFill,
                     in: RoundedRectangle(cornerRadius: Theme.radiusControl))
     }
 }
@@ -182,7 +203,7 @@ private struct PrivatePasswordCard: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 14).stroke(Theme.line, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.5), radius: 24, x: 0, y: 8)
+            .shadow(color: Theme.cardShadow, radius: 24, x: 0, y: 8)
         }
         // 密码错误时保留卡片与内联提示，只清空草稿方便直接重输。
         .onChange(of: state.privateOverlayError) { error in
@@ -278,7 +299,7 @@ private struct PrivateManageCard: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 14).stroke(Theme.line, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.5), radius: 24, x: 0, y: 8)
+            .shadow(color: Theme.cardShadow, radius: 24, x: 0, y: 8)
         }
     }
 

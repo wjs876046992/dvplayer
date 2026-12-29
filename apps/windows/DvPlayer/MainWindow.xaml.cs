@@ -3459,9 +3459,10 @@ public partial class MainWindow : FluentWindow
                 await Task.Delay(400);
             }
 
-            // --add-form <类型> [--add-advanced] [--add-rows N]：服务器页直接打开指定类型的
-            // 「添加服务器」表单（不走类型对话框）。--add-advanced 同时展开「高级选项」，
-            // --add-rows 给本地 / STRM 类型追加目录行；核对分组、居中、紧凑输入框、实底。
+            // --add-form <类型> [--add-advanced] [--add-rows N] [--add-privacy]：
+            // 服务器页直接打开指定类型的「添加服务器」表单（不走类型对话框）。
+            // --add-advanced 同时展开「高级选项」，--add-privacy 同时打开「隐私服务器」
+            // 开关，--add-rows 给本地 / STRM 类型追加目录行；核对分组、居中、紧凑输入框、实底。
             if (ArgumentAfter("--add-form") is { Length: > 0 } addFormKind &&
                 ContentFrame.Content is SourcesPage addFormPage)
             {
@@ -3469,8 +3470,15 @@ public partial class MainWindow : FluentWindow
                 addFormPage.ShowAddFormForShot(
                     addFormKind.Trim().ToLowerInvariant(),
                     Environment.GetCommandLineArgs().Contains("--add-advanced"),
-                    addRows);
+                    addRows,
+                    Environment.GetCommandLineArgs().Contains("--add-privacy"));
                 await Task.Delay(500);
+                // --form-scroll-end：表单滚到底再截（隐私区在表单末尾）。
+                if (Environment.GetCommandLineArgs().Contains("--form-scroll-end"))
+                {
+                    addFormPage.ScrollAddFormToEndForShot();
+                    await Task.Delay(400);
+                }
             }
 
             // --resize-window WxH：表单展开后把主窗口改一次尺寸，核对弹层 resize
@@ -3501,6 +3509,21 @@ public partial class MainWindow : FluentWindow
                 await Task.Delay(600);
                 UiCapture.SaveOverlay(this, pickerDialog, Path.Combine(dir, "add-picker.png"));
                 pickerDialog.Close();
+                await Task.Delay(300);
+            }
+
+            // --private-dialog：打开「隐私服务器」隐藏列表对话框（非模态）并合成截图，
+            // 核对标题行 + 关闭钮与图标 / 名称 / 锁标行的形态。
+            if (Environment.GetCommandLineArgs().Contains("--private-dialog") &&
+                ContentFrame.Content is SourcesPage privatePage)
+            {
+                var privateDialog = PrivateServersDialog.ShowForShot(this);
+                await Task.Delay(600);
+                if (privateDialog is not null)
+                {
+                    UiCapture.SaveOverlay(this, privateDialog, Path.Combine(dir, "private-dialog.png"));
+                }
+                privateDialog?.Close();
                 await Task.Delay(300);
             }
 

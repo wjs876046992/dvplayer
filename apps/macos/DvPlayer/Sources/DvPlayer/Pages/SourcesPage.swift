@@ -540,7 +540,8 @@ struct SourcesPage: View {
         }
         .onHover { inside in
             if inside {
-                hoveredId = config.id
+                // 弹层开着时背景不响应 hover（子窗口压不住下层 tracking area）。
+                if !state.overlayActive { hoveredId = config.id }
                 NSCursor.pointingHand.push()
             } else {
                 if hoveredId == config.id { hoveredId = nil }

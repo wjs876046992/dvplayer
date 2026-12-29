@@ -1305,6 +1305,14 @@ extension AppState {
         privateOverlayError = nil
     }
 
+    /// 任一整窗弹层活跃：背景要「锁住」——弹层子窗口压不住下层的
+    /// tracking area（hover 会穿透触发），视觉态（hover 高亮 / 编辑删除钮）
+    /// 在弹层期间一律不写，等弹层关了再响应。
+    var overlayActive: Bool {
+        privateOverlay != nil || serverForm != nil || addPickerOpen ||
+            customSheet != nil || confirm != nil || updatePrompt != nil
+    }
+
     /// 密码卡 / 管理卡的返回与背景点击：只回到隐藏列表，不退出整个列表。
     func backToPrivateList() {
         guard unlockingPrivateSourceId == nil else { return }

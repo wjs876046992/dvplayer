@@ -27,6 +27,7 @@ public partial class AddSourceDialog : Window
         _allowed = allowed;
         InitializeComponent();
         BuildGroups();
+        DialogScrim.FitToOwnerOnLoad(this);
     }
 
     /// <summary>选一个类型；取消返回 null。allowed 只影响展示，注册表本身不动。</summary>
@@ -169,40 +170,4 @@ public partial class AddSourceDialog : Window
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs e) => DialogResult = false;
-
-    private void OnWindowMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ChangedButton != MouseButton.Left)
-        {
-            return;
-        }
-
-        // 按钮上的点击不能 DragMove，否则会把点击吞掉。
-        if (e.OriginalSource is DependencyObject source && InsideButton(source))
-        {
-            return;
-        }
-
-        try
-        {
-            DragMove();
-        }
-        catch (InvalidOperationException)
-        {
-            // 快速点击时鼠标已经抬起，忽略。
-        }
-    }
-
-    private static bool InsideButton(DependencyObject? node)
-    {
-        while (node is not null)
-        {
-            if (node is Button)
-            {
-                return true;
-            }
-            node = VisualTreeHelper.GetParent(node);
-        }
-        return false;
-    }
 }

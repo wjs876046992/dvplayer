@@ -81,65 +81,13 @@ struct ShellView: View {
         .ignoresSafeArea(.container, edges: .top)
         // 导航展开 / 收起时，正文左缘、顶栏都走同一条 spring 推挤（§6.10）。
         .animation(Theme.navSpring, value: state.railOpen)
-        // 自定义源导入 / 管理弹层盖整窗（含顶栏与侧栏），和确认卡片同口径；
-        // 挂在 ShellView 窗口根而不是服务器页里：页面内 overlay 遮罩盖不到
-        // 顶栏，弹层也只会在页面区内居中。管理弹层里的删除确认（state.confirm）
-        // 排在它之后，盖在弹层上面。
+        // 整窗弹层（自定义源导入 / 管理、服务器表单、隐私入口卡片、确认卡片、
+        // 类型选择弹框、更新提示）改挂独立子窗口呈现，见 OverlayWindowHost：
+        // 主窗口 hosting 树不再经历弹层的加入 / 移除，规避 macOS 26 上移除后
+        // hit-test 层级不重置、吞掉后续点击的回归。叠放顺序在 OverlayWindowManager 里维持。
         .overlay {
-            if let request = state.customSheet {
-                Group {
-                    if let config = request.config {
-                        CustomSourceManageSheet(config: config) {
-                            state.customSheet = nil
-                        }
-                    } else {
-                        CustomSourceImportSheet {
-                            state.customSheet = nil
-                        }
-                    }
-                }
-                .environmentObject(state)
-                .transition(.opacity)
-            }
+            OverlayWindowHost(hero: heroAmbient)
         }
-        .animation(.easeOut(duration: 0.18), value: state.customSheet?.id)
-        // 服务器添加 / 编辑表单同样盖整窗：遮罩盖住顶栏与侧栏，
-        // 卡片相对整窗居中；新增时从选类型弹框翻转进来。
-        .overlay {
-            if let request = state.serverForm {
-                ServerFormSheet(request: request) {
-                    state.serverForm = nil
-                }
-                .environmentObject(state)
-            }
-        }
-        .animation(.easeOut(duration: 0.18), value: state.serverForm?.id)
-        // 隐私入口卡片：隐藏列表 / 密码输入 / 隐私管理。
-        .overlay {
-            PrivateSourceOverlays()
-                .environmentObject(state)
-        }
-        .animation(.easeOut(duration: 0.16), value: state.privateOverlay)
-        // 确认卡片盖住整窗（含侧栏与隐私管理弹层），和 Windows 的模态确认框一致。
-        .overlay {
-            if let request = state.confirm {
-                ConfirmDialogView(request: request,
-                                  onCancel: { state.confirm = nil },
-                                  onConfirm: {
-                                      state.confirm = nil
-                                      request.action()
-                                  })
-            }
-        }
-        // 统一「添加」弹框：只渲染当前入口允许的分组（服务器页不含「直播」）。
-        .overlay {
-            if state.addPickerOpen {
-                AddSourcePicker(groups: state.addPickerGroups,
-                                onPick: { state.requestAdd(kind: $0) },
-                                onCancel: { state.addPickerOpen = false })
-            }
-        }
-        .animation(.easeOut(duration: 0.16), value: state.addPickerOpen)
         // 截图巡检：`DVPLAYER_ADD_PICKER=1` 启动就打开添加弹框。
         .task {
             if ProcessInfo.processInfo.environment["DVPLAYER_ADD_PICKER"] == "1" {
@@ -161,13 +109,7 @@ struct ShellView: View {
             }
         }
         // 启动检测到新版本：盖在整窗上的更新卡片，可直接更新或自己去下载。
-        .overlay {
-            if let update = state.updatePrompt {
-                UpdatePromptView(update: update,
-                                 onDismiss: { state.updatePrompt = nil })
-            }
-        }
-        .animation(.easeOut(duration: 0.16), value: state.updatePrompt?.version)
+        // （更新提示弹层已随整窗弹层改挂独立子窗口，见 OverlayWindowHost。）
         .overlay(alignment: .bottom) {
             if let toast = state.toast {
                 Text(toast)
@@ -573,6 +515,7 @@ private struct RailView: View {
 
 /// 展开面板里的文字行（旧侧栏同款，服务器行带状态点 / 源图标）。
 private struct SidebarItem: View {
+    @EnvironmentObject private var state: AppState
     let icon: String
     let title: String
     let selected: Bool
@@ -647,7 +590,9 @@ private struct SidebarItem: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { action() }
-        .onHover { hovering = $0 }
+        // 门控只挡「弹层开着时的进入写」，不挡离开清（与 SourcesPage 卡片同写法）：
+        // 表达式必须随 $0 走——鼠标进且无弹窗才置真，离开一律清掉。
+        .onHover { hovering = $0 && !state.overlayActive }
     }
 }
 

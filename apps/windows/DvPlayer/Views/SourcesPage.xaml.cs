@@ -197,8 +197,8 @@ public partial class SourcesPage : Page
     {
         CancelTitleLongPress();
         AppServices.Instance.ConnectionChanged -= OnConnectionChanged;
-        // 页面卸载兜底摘 resize 重挂：表单开着时被导航走也不能留悬挂引用。
-        DetachResizeRelayout();
+        // 页面卸载兜底：表单开着时被导航走，弹层不能留在窗口宿主层上。
+        RestoreFormOverlayToPage();
     }
 
     private void OnConnectionChanged(object? sender, EventArgs e) =>
@@ -1494,58 +1494,48 @@ public partial class SourcesPage : Page
         }
     }
 
-    /// <summary>弹层扩到整个应用窗口：ContentFrame 左边距让侧栏（224/0）、上边距让
-    /// 顶栏（52/0），页面根网格自己还有 32/18 边距——固定负边距盖不全这些（口径：
-    /// 居中和投影要和选类型窗口一样相对应用窗口，而不是服务器页面
-    /// 内容区）。显示时量弹层在窗口坐标里的 rect，用负边距一次补平盖满整窗；透明
-    /// 命中层的模态语义和 picker 一致（表单开着时点卡片外收起）。</summary>
-    private void LayoutFormOverlayToWindow()
+    /// <summary>弹层原驻页面容器与序号：reparent 时记下，收起 / 导航时放回，
+    /// 保证下次展开仍在同一层级位置。</summary>
+    private Panel? _overlayPageHost;
+    private int _overlayPageIndex;
+
+    /// <summary>把表单弹层挪到窗口级宿主层：页面里的弹层被 ContentFrame
+    /// 裁剪，负边距盖不住侧栏 / 顶栏；宿主层 stretch 即整窗覆盖并自动跟
+    /// resize。</summary>
+    private void ReparentFormOverlayToHost()
     {
-        var window = Window.GetWindow(this);
-        // 量页面根网格（随页面一起布局，弹层 Collapsed 时也有 rect）而不是弹层自己：
-        // 弹层未布局时 ActualWidth 还是 0，量不到。
-        var root = System.Windows.Media.VisualTreeHelper.GetParent(FormOverlay)
-                   as FrameworkElement;
-        if (window is null || root is null || root.ActualWidth <= 0) return;
-        var topLeft = root.TranslatePoint(new Point(0, 0), window);
-        var topRight = root.TranslatePoint(new Point(root.ActualWidth, 0), window);
-        FormOverlay.Margin = new Thickness(
-            -topLeft.X, -topLeft.Y,
-            -(window.ActualWidth - topRight.X), 0);
+        if (Window.GetWindow(this) is not MainWindow mw || mw.OverlayHost is null) return;
+        if (!ReferenceEquals(FormOverlay.Parent, mw.OverlayHost))
+        {
+            if (FormOverlay.Parent is Panel pageHost)
+            {
+                _overlayPageHost = pageHost;
+                _overlayPageIndex = pageHost.Children.IndexOf(FormOverlay);
+                pageHost.Children.Remove(FormOverlay);
+            }
+            mw.OverlayHost.Children.Add(FormOverlay);
+        }
+        FormOverlay.Margin = new Thickness(0);
+        FormOverlay.Visibility = Visibility.Visible;
     }
 
-    /// <summary>弹层 resize 重挂挂在哪个窗口上（null = 没挂）。LayoutFormOverlayToWindow
-    /// 是一次性量测：弹层开着拖窗口边框 / 跨屏 DPI 变化都不会重算，overlay 尺寸会
-    /// stale。表单打开时挂、收起或页面卸载时摘，不留悬挂引用。</summary>
-    private Window? _overlayResizeWindow;
-
-    private void AttachResizeRelayout()
+    /// <summary>把弹层移回页面原容器并收起（收起表单、页面卸载都走这里）。</summary>
+    private void RestoreFormOverlayToPage()
     {
-        var window = Window.GetWindow(this);
-        if (window is null || ReferenceEquals(_overlayResizeWindow, window)) return;
-        DetachResizeRelayout();
-        window.SizeChanged += OnOverlayWindowResized;
-        _overlayResizeWindow = window;
-    }
-
-    private void DetachResizeRelayout()
-    {
-        if (_overlayResizeWindow is null) return;
-        _overlayResizeWindow.SizeChanged -= OnOverlayWindowResized;
-        _overlayResizeWindow = null;
-    }
-
-    private void OnOverlayWindowResized(object sender, SizeChangedEventArgs e)
-    {
-        // 量测补平重跑一遍：resize 后弹层照旧盖满整窗、居中基准跟窗。
-        LayoutFormOverlayToWindow();
+        FormOverlay.Visibility = Visibility.Collapsed;
+        if (FormOverlay.Parent is not Panel host) return;
+        if (_overlayPageHost is null) return;
+        // 先确认落点再摘除：避免「已从宿主层摘掉却没处可放」的孤儿态。
+        host.Children.Remove(FormOverlay);
+        var idx = Math.Clamp(_overlayPageIndex, 0, _overlayPageHost.Children.Count);
+        _overlayPageHost.Children.Insert(idx, FormOverlay);
+        _overlayPageHost = null;
     }
 
     /// <summary>表单从类型弹框的位置翻转进来：横向缩放到 1，读起来像翻到背面。</summary>
     private void AnimateFormIn()
     {
-        LayoutFormOverlayToWindow();
-        AttachResizeRelayout();
+        ReparentFormOverlayToHost();
         AddPanel.RenderTransformOrigin = new Point(0.5, 0.5);
         var scale = new ScaleTransform(0.04, 1);
         AddPanel.RenderTransform = scale;
@@ -1559,7 +1549,7 @@ public partial class SourcesPage : Page
     /// <summary>收起表单并回到「新增」状态。</summary>
     private void CloseAddPanel()
     {
-        DetachResizeRelayout();
+        RestoreFormOverlayToPage();
         AddPanel.Visibility = Visibility.Collapsed;
         AddStatus.Text = "";
         _editingId = null;
@@ -1881,8 +1871,10 @@ public partial class SourcesPage : Page
 
     /// <summary>截图巡检用：打开指定类型的「添加服务器」表单。
     /// advanced = 同时展开「高级选项」（核对展开态）；extraRows = 本地 / STRM 类型
-    /// 追加的目录行数（核对长表单滚动不裁切）。</summary>
-    public void ShowAddFormForShot(string kind, bool advanced = false, int extraRows = 0)
+    /// 追加的目录行数（核对长表单滚动不裁切）；privacy = 同时打开「隐私服务器」
+    /// 开关（核对隐私密码区随开关展开的时机与样式）。</summary>
+    public void ShowAddFormForShot(string kind, bool advanced = false, int extraRows = 0,
+        bool privacy = false)
     {
         ShowAddForm(kind);
         if (kind is "local" or "strm")
@@ -1896,7 +1888,16 @@ public partial class SourcesPage : Page
         {
             SetAdvancedExpanded(true);
         }
+        if (privacy)
+        {
+            // 置 IsChecked 会触发 Checked → OnPrivacySwitchChanged 展开隐私密码区。
+            PrivacySwitch.IsChecked = true;
+        }
     }
+
+    /// <summary>截图巡检用：把添加表单滚到底（隐私区在表单末尾，
+    /// 窗口截图默认只拍到视口内的上半部分）。</summary>
+    public void ScrollAddFormToEndForShot() => FormScroller.ScrollToEnd();
 
     /// <summary>截图巡检用：把表单居中的几何量写进日志，排查弹层布局偏移用。</summary>
     public void LogFormGeometryForShot()
@@ -2802,6 +2803,9 @@ public partial class SourcesPage : Page
     {
         if (PrivacySwitch is null || PrivacyPasswordBox is null) return;
         var on = PrivacySwitch.IsChecked == true;
+        // 对齐 macOS：「隐私服务器」开关打开才显示隐私密码区；关闭时清草稿并收起。
+        if (PrivacyPasswordField is not null)
+            PrivacyPasswordField.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         PrivacyPasswordBox.IsEnabled = on;
         if (!on) PrivacyPasswordBox.Clear();
     }

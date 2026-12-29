@@ -43,6 +43,11 @@ enum Theme {
     static let sidebar = dyn(0x17171D, 0xFBFBFD)
     static let surface = dyn(0x15151A, 0xFCFBF7)
     static let surfaceHover = dyn(0x1F1F26, 0xEFEEE7)
+    /// 列表行实色底：等于旧 `surfaceHover.opacity(0.5)` 叠在 surface 上的合成色。
+    /// 用实色是为了绕开动态色 opacity 路径的跨机器渲染差异（浅色下曾渲染成灰带）。
+    static let rowFill = dyn(0x1B1B20, 0xF5F4EF)
+    /// 卡片投影：深色要一半黑才有浮起感；浅色压到 16%，避免灰脏阴影。
+    static let cardShadow = dyn(0x000000, 0x000000, darkAlpha: 0.5, lightAlpha: 0.16)
     static let line = dyn(0x3B3B49, 0xD7DBE2)
     static let text = dyn(0xF5F5F8, 0x171A20)
     static let muted = dyn(0xBDBDCB, 0x4B5361)

@@ -17,6 +17,7 @@ public partial class ConfirmDialog : Window
     public ConfirmDialog()
     {
         InitializeComponent();
+        DialogScrim.FitToOwnerOnLoad(this);
     }
 
     /// <summary>确认 / 取消二选一，返回是否确认。</summary>
@@ -81,60 +82,4 @@ public partial class ConfirmDialog : Window
     }
 
     private void OnCancelClick(object sender, RoutedEventArgs e) => DialogResult = false;
-
-    private void OnWindowMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ChangedButton != MouseButton.Left)
-        {
-            return;
-        }
-
-        // 这是 Preview 事件：点「删除」「取消」时也会先到这里。
-        // 在按钮（或输入框）上不能 DragMove，否则拖动把点击吞掉，按钮点不动。
-        if (e.OriginalSource is DependencyObject source &&
-            (InsideButton(source) || InsideInput(source)))
-        {
-            return;
-        }
-
-        try
-        {
-            DragMove();
-        }
-        catch (InvalidOperationException)
-        {
-            // 快速点击时鼠标已经抬起，忽略。
-        }
-    }
-
-    private static bool InsideButton(DependencyObject? node)
-    {
-        while (node is not null)
-        {
-            if (node is ButtonBase)
-            {
-                return true;
-            }
-
-            node = VisualTreeHelper.GetParent(node);
-        }
-
-        return false;
-    }
-
-    /// <summary>可输入的控件（以后加「不再提示」勾选框时用）。</summary>
-    private static bool InsideInput(DependencyObject? node)
-    {
-        while (node is not null)
-        {
-            if (node is TextBoxBase or ToggleButton)
-            {
-                return true;
-            }
-
-            node = VisualTreeHelper.GetParent(node);
-        }
-
-        return false;
-    }
 }

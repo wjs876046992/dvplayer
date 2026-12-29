@@ -390,14 +390,15 @@
     <!-- 添加 / 编辑表单：选中类型后从弹框翻转进来，以浮动对话框的呈现盖在应用
          窗口上（和选类型窗口一样相对应用窗口居中、带同级
          投影，而不是在服务器页面内容区里居中）。
-         不垫压暗层（只要求带阴影，不要求垫底）；
-         透明背景仍可命中，点卡片外收起的行为不变。
-         覆盖范围由 code-behind 在显示时量 rect 补负边距（LayoutFormOverlayToWindow）：
-         ContentFrame 左让侧栏 224/0、上让顶栏 52/0，页面根网格还有 32/18 边距，
-         固定负边距盖不全，只有测量补平才能真·整窗覆盖。 -->
+         垫 38% 黑遮罩（和弹窗窗口的遮罩同档）把背后页面压暗，弹窗读起来
+         才浮在页面上；遮罩仍可命中，点卡片外收起的行为不变。
+         展开时由 code-behind reparent 到 MainWindow.OverlayHost：页面里的
+         浮层被 ContentFrame 裁剪，负边距盖不住侧栏 / 顶栏；reparent 后
+         stretch 即整窗覆盖且自动跟窗口 resize。Visibility 由代码与
+         AddPanel 同步（ElementName 绑定跨树后解析不到）。 -->
     <Grid x:Name="FormOverlay" Grid.RowSpan="2" Margin="0"
-          Visibility="{Binding ElementName=AddPanel, Path=Visibility}">
-      <Border Background="Transparent" MouseLeftButtonDown="OnFormScrimClick" />
+          Visibility="Collapsed">
+      <Border Background="#61000000" MouseLeftButtonDown="OnFormScrimClick" />
       <ScrollViewer x:Name="FormScroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                     MaxHeight="{Binding ActualHeight, RelativeSource={RelativeSource AncestorType=Grid}}">
         <!-- MinHeight 取视口高度：内容不足一屏时 AddPanel（VerticalAlignment=Center）
@@ -600,31 +601,36 @@
               <ComboBoxItem Content="等距画廊" Tag="isometricGrid" />
             </ComboBox>
           </Grid>
-        </StackPanel>
 
-        <StackPanel x:Name="PrivacyOptionsPanel" Margin="0,16,0,0">
-          <Grid>
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*" />
-              <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <StackPanel>
-              <TextBlock Text="隐私服务器" FontSize="14"
-                         Foreground="{DynamicResource TextBrush}" />
-              <TextBlock Text="从普通列表、搜索和聚合首页隐藏，长按「服务器」标题进入"
+          <!-- 隐私服务器选项移入「高级选项」分组；隐私密码子区
+               （PrivacyPasswordField）默认折叠，由 OnPrivacySwitchChanged
+               在「隐私服务器」开关打开时展开（对齐 macOS 的 if isPrivate）。 -->
+          <StackPanel x:Name="PrivacyOptionsPanel" Margin="0,16,0,0">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <StackPanel>
+                <TextBlock Text="隐私服务器" FontSize="14"
+                           Foreground="{DynamicResource TextBrush}" />
+                <TextBlock Text="从普通列表、搜索和聚合首页隐藏，长按「服务器」标题进入"
+                           FontSize="12.5" Foreground="{DynamicResource FaintBrush}"
+                           Margin="0,4,0,0" TextWrapping="Wrap" />
+              </StackPanel>
+              <ToggleButton x:Name="PrivacySwitch" Grid.Column="1"
+                            Style="{StaticResource Switch}" VerticalAlignment="Center"
+                            Checked="OnPrivacySwitchChanged" Unchecked="OnPrivacySwitchChanged" />
+            </Grid>
+            <StackPanel x:Name="PrivacyPasswordField" Visibility="Collapsed">
+              <TextBlock Text="隐私密码（可选）" Style="{StaticResource FieldLabel}" Margin="0,10,0,0" />
+              <PasswordBox x:Name="PrivacyPasswordBox" Style="{StaticResource InputPassword}"
+                           MaxLength="256" IsEnabled="False" />
+              <TextBlock Text="留空则进入时无需密码；密码只加密哈希后保存在这台设备，不上云同步。"
                          FontSize="12.5" Foreground="{DynamicResource FaintBrush}"
                          Margin="0,4,0,0" TextWrapping="Wrap" />
             </StackPanel>
-            <ToggleButton x:Name="PrivacySwitch" Grid.Column="1"
-                          Style="{StaticResource Switch}" VerticalAlignment="Center"
-                          Checked="OnPrivacySwitchChanged" Unchecked="OnPrivacySwitchChanged" />
-          </Grid>
-          <TextBlock Text="隐私密码（可选）" Style="{StaticResource FieldLabel}" Margin="0,10,0,0" />
-          <PasswordBox x:Name="PrivacyPasswordBox" Style="{StaticResource InputPassword}"
-                       MaxLength="256" IsEnabled="False" />
-          <TextBlock Text="留空则进入时无需密码；密码只加密哈希后保存在这台设备，不上云同步。"
-                     FontSize="12.5" Foreground="{DynamicResource FaintBrush}"
-                     Margin="0,4,0,0" TextWrapping="Wrap" />
+          </StackPanel>
         </StackPanel>
 
         <StackPanel Orientation="Horizontal" Margin="0,20,0,0">
