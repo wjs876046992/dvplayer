@@ -27,7 +27,7 @@ enum class DvGlyph {
     Back, ChevronRight, ChevronDown, More, Refresh, Plus,
     Heart, HeartFilled, CheckCircle, Check, Restart,
     Audio, Subtitle, Trakt, Grid, ListRows, Eye, EyeOff, Filter, Sort, Play,
-    Folder, Star, StarFilled, StarOutline, Trash, Link, Live, Clock,
+    Folder, Star, StarFilled, StarOutline, Trash, Link, Live, Clock, Download,
 }
 
 @Composable
@@ -312,6 +312,21 @@ private fun DrawScope.drawGlyph(glyph: DvGlyph, c: Color, u: Float, stroke: Stro
             drawCircle(c, u * 0.34f, center, style = stroke)
             line(0.50f, 0.50f, 0.50f, 0.31f)
             line(0.50f, 0.50f, 0.63f, 0.56f)
+        }
+        DvGlyph.Download -> {
+            // 向下箭头落进敞口托盘：下载。
+            line(0.50f, 0.14f, 0.50f, 0.56f)
+            path {
+                moveTo(u * 0.34f, u * 0.42f)
+                lineTo(u * 0.50f, u * 0.58f)
+                lineTo(u * 0.66f, u * 0.42f)
+            }
+            path {
+                moveTo(u * 0.18f, u * 0.64f)
+                lineTo(u * 0.18f, u * 0.82f)
+                lineTo(u * 0.82f, u * 0.82f)
+                lineTo(u * 0.82f, u * 0.64f)
+            }
         }
     }
 }

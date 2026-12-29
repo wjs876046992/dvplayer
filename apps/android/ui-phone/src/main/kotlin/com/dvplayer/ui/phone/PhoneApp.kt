@@ -13,13 +13,17 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -33,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
@@ -42,6 +47,7 @@ import androidx.core.view.WindowCompat
 import com.dvplayer.core.CatalogNode
 import com.dvplayer.core.SourceConfig
 import com.dvplayer.design.DvGlyph
+import com.dvplayer.design.DvRadius
 import com.dvplayer.design.DvScaffold
 import com.dvplayer.design.DvTab
 import com.dvplayer.design.DvTheme
@@ -50,6 +56,7 @@ import com.dvplayer.design.DvToastHost
 import com.dvplayer.design.DvToasts
 import com.dvplayer.design.DvType
 import com.dvplayer.design.TabReserve
+import com.dvplayer.design.clickableNoRipple
 import com.dvplayer.data.AppearanceMode
 import com.dvplayer.data.AppearancePrefs
 import com.dvplayer.data.DiscoverPrefs
@@ -59,6 +66,8 @@ import com.dvplayer.data.LibraryPrefs
 import com.dvplayer.data.PlaybackPrefs
 import com.dvplayer.data.SearchPrefs
 import com.dvplayer.data.discover.DiscoverStore
+import com.dvplayer.data.download.DownloadProgressPacing
+import com.dvplayer.data.download.MediaDownloadManager
 import com.dvplayer.ui.phone.data.HomeLibraryPrefs
 import com.dvplayer.ui.phone.data.runAndroidAutoSync
 import com.dvplayer.ui.phone.data.SourceKindCatalog
@@ -69,6 +78,7 @@ import com.dvplayer.ui.phone.screens.AddSourceKindDialog
 import com.dvplayer.ui.phone.screens.AddSourceSheet
 import com.dvplayer.ui.phone.screens.CustomSourceImportSheet
 import com.dvplayer.ui.phone.screens.CustomSourceManageSheet
+import com.dvplayer.ui.phone.screens.DownloadsSheet
 import com.dvplayer.ui.phone.screens.SourceSwitchSheet
 import com.dvplayer.ui.phone.screens.busyOf
 import com.dvplayer.ui.phone.screens.CategoryScreen
@@ -220,6 +230,10 @@ fun PhoneApp(
     }
 
     LaunchedEffect(Unit) { repo.connect() }
+    // 下载管理器装上仓库引用：详情页下载钮、全局进行中胶囊、下载弹层都走它。
+    LaunchedEffect(repo) { MediaDownloadManager.install(repo) }
+    // 下载管理弹层：详情页下载钮与全局胶囊共用这一个开关（同时只开一个）。
+    var downloadsOpen by remember { mutableStateOf(false) }
     // 目录写操作后唤醒现有 WebDAV 自动同步（与源编辑 / 设置同一套 runner）。
     LaunchedEffect(repo) {
         repo.onCatalogLocalChange = { syncLocalChange() }
@@ -355,6 +369,7 @@ fun PhoneApp(
                                 onEditSource = { editingSource = it },
                                 onDeleteSource = { deletingSource = it },
                                 onOpenSwitcher = { switchingSource = true },
+                                onOpenDownloads = { downloadsOpen = true },
                             )
                             1 -> IptvScreen(
                                 onPlay = onPlayLive,
@@ -433,6 +448,7 @@ fun PhoneApp(
                         onPlay = onPlay,
                         // 「资源」卡切源：盖在发现页根层上换条目，返回留发现页。
                         onOpenDetail = { discoverResourceId = it },
+                        onOpenDownloads = { downloadsOpen = true },
                     )
                 }
                 if (overlayTransitionsEnabled) {
@@ -604,6 +620,41 @@ fun PhoneApp(
                     )
                 }
 
+                // 下载管理弹层：详情页下载钮 / 全局胶囊点开，看全部任务与进度。
+                if (downloadsOpen) {
+                    DownloadsSheet(onDismiss = { downloadsOpen = false })
+                }
+
+                // 下载进行中提示：tab 栏上方的小胶囊（有排队 / 下载中的任务才出现），
+                // 点开出下载管理弹层。完成 / 失败走应用内通知，不常驻。
+                val downloadTasks = MediaDownloadManager.tasks
+                if (DownloadProgressPacing.activeCount(downloadTasks) > 0 && !keyboardOpen) {
+                    val pillText = DownloadProgressPacing.activeSummary(downloadTasks)
+                    val pillPalette = DvTheme.palette
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = TabReserve + 60.dp)
+                            .clip(RoundedCornerShape(DvRadius.Capsule))
+                            .background(pillPalette.surface.copy(alpha = 0.92f))
+                            .clickableNoRipple { downloadsOpen = true }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        DvGlyph(
+                            glyph = DvGlyph.Download,
+                            tint = pillPalette.accent,
+                            sizeDp = 15,
+                        )
+                        Text(
+                            pillText.orEmpty(),
+                            style = DvType.Micro,
+                            color = pillPalette.text,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                }
+
                 // 统一暗色应用内通知的宿主：页面与弹层里经 DvToasts.show 触发的
                 // 全部通知在此显示（替代系统 Toast 的白底卡片）；底部居中、浮在
                 // 浮动 tab 栏上方，最顶层、不参与焦点、不拦截按键。独立窗口的
@@ -654,6 +705,7 @@ private fun MediaHost(
     onEditSource: (SourceConfig) -> Unit,
     onDeleteSource: (SourceConfig) -> Unit,
     onOpenSwitcher: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val route = stack.routes.last()
@@ -811,6 +863,7 @@ private fun MediaHost(
                 onPlay = onPlay,
                 // 「资源」卡切源：压一页进栈，返回键退回来。
                 onOpenDetail = { stack.push(PhoneRoute.Detail(it)) },
+                onOpenDownloads = onOpenDownloads,
             )
         }
     }

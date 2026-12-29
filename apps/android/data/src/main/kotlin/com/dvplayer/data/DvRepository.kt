@@ -143,6 +143,57 @@ open class DvRepository(context: Context) {
     val homeStore: SourceHomeStore by lazy { SourceHomeStore.forContext(appContext) }
 
     /**
+     * 下载落盘目录：应用私有的外部 files 目录下的 `downloads`（共享存储上、
+     * 无需任何存储权限、卸载随删）。外部卷不可用时退回内部 filesDir。
+     * 这个目录被自动管理成一个本地源（[DOWNLOADS_SOURCE_ID]），下载完成
+     * 的文件重扫入库后即可播，见 [registerDownloadedFile]。
+     */
+    val downloadsDir: File by lazy {
+        val base = appContext.getExternalFilesDir(null) ?: appContext.filesDir
+        File(base, "downloads").apply { mkdirs() }
+    }
+
+    companion object {
+        /** 下载目录自动管理的本地源 id（用户源 id 形如 `s-xxxxxxxx`，不会相撞）。 */
+        const val DOWNLOADS_SOURCE_ID = "downloads"
+
+        /** 下载源在源列表里显示的名字。 */
+        const val DOWNLOADS_SOURCE_NAME = "下载"
+    }
+
+    /**
+     * 下载完成的文件登记进本地源库：下载目录以固定 id 的本地源接入，
+     * 每完成一个文件就重连该源触发重扫（核心的目录签名变了才重扫），
+     * 新文件随之进库可播。
+     *
+     * 源配置等第一个文件落地才创建——空目录建连会被核心判失败（「没有认出
+     * 的视频文件」），先建源只会在源列表里留一张坏卡。返回入库是否成功；
+     * 文件本身已落盘，失败时调用方可以只重试入库这一步。
+     */
+    suspend fun registerDownloadedFile(file: File): Boolean {
+        val dir = file.parentFile ?: return false
+        val existing = configs.firstOrNull { it.id == DOWNLOADS_SOURCE_ID }
+        if (existing == null) {
+            store.upsert(
+                SourceConfig(
+                    id = DOWNLOADS_SOURCE_ID,
+                    name = DOWNLOADS_SOURCE_NAME,
+                    kind = "local",
+                    base = dir.absolutePath,
+                    dataDir = appContext.filesDir.absolutePath,
+                )
+            )
+            configs = store.load()
+        }
+        // 重连 = 重新建连该源：本地源重连即重扫目录（签名变化才真扫），
+        // 顺带把库列表刷进 [libraries]。
+        reconnect(DOWNLOADS_SOURCE_ID)
+        val ok = connections[DOWNLOADS_SOURCE_ID]?.ok == true
+        notifyCatalogChanged()
+        return ok
+    }
+
+    /**
      * 进程级后台任务：early refresh 的库列表预取、图片预取。
      * 都是 fire-and-forget 的状态回写，不跟任何页面生命周期绑定；
      * [SupervisorJob] 保证单个任务失败不连坐其它任务。
