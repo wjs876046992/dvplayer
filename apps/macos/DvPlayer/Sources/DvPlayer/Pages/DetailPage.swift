@@ -723,8 +723,8 @@ struct DetailPage: View {
             Button {
                 toggleWatched()
             } label: {
-                Label(detail?.isWatched == true ? "标记为未观看" : "标记为已观看",
-                      systemImage: detail?.isWatched == true ? "checkmark.circle.fill" : "checkmark.circle")
+                Label(watchedActive ? "标记为未观看" : "标记为已观看",
+                      systemImage: watchedActive ? "checkmark.circle.fill" : "checkmark.circle")
                     .labelStyle(.titleAndIcon)
             }
             .buttonStyle(SecondaryButtonStyle())
@@ -1609,6 +1609,22 @@ struct DetailPage: View {
         return pillEpisode.flatMap { resumeCache[$0.id] } ?? 0
     }
 
+    /// 选中集那一行：严格按 selectedEpisodeId 查（换季 / 换条目后旧选中
+    /// 自然失效回 nil），不像 `pillEpisode` 兜底续播集——「标记已看」钮态
+    /// 只跟用户实际选中的集。电影 / 单集没有集列表，恒 nil。
+    private var selectedEpisodeRow: EpisodeRow? {
+        guard let id = selectedEpisodeId else { return nil }
+        return episodes.first(where: { $0.id == id })
+    }
+
+    /// 「标记已看」钮的已看态跟选中集走：有选中集时与选集卡角标同判据
+    /// （isWatched 或进度 ≥ 99.5%）；电影 / 单集（无选中集）退回条目级
+    /// isWatched。不跟的话改选已看集后卡片有角标、钮却停在未标记态。
+    private var watchedActive: Bool {
+        Self.watchedButtonActive(selectedEpisode: selectedEpisodeRow,
+                                 itemWatched: detail?.isWatched == true)
+    }
+
     /// 当前季的季号：选集面板里补成 `S01E03` 这种。
     private var currentSeasonNumber: Int? {
         let number = seasons.first { $0.id == seasonId }?.seasonNumber
@@ -2006,12 +2022,26 @@ struct DetailPage: View {
 
     private func toggleWatched() {
         guard let core = state.core, let detail else { return }
-        let target = !(detail.isWatched ?? false)
+        // 目标跟选中集走：有选中集就标记 / 取消那一集（和按钮态、选集卡
+        // 角标同一对象）；电影 / 单集没有选中集才标条目本身。
+        let row = selectedEpisodeRow
+        let targetId = row?.id ?? effectiveId
+        let next = !Self.watchedButtonActive(selectedEpisode: row,
+                                             itemWatched: detail.isWatched ?? false)
         busy = true
         Task {
             do {
-                try await core.setWatched(effectiveId, watched: target)
+                try await core.setWatched(targetId, watched: next)
                 self.detail = try? await core.detail(effectiveId)
+                // 有选中集时把集列表里那一集的已看态翻过来（角标和钮一起跟，
+                // 与 EpisodeCard 同判据）；取消时进度也归零——核心的取消已看
+                // 就是进度归零，留着旧值会让角标因进度 ≥ 99.5% 一直亮着。
+                if let row, let index = episodes.firstIndex(where: { $0.id == row.id }) {
+                    var item = episodes[index].item
+                    item.isWatched = next
+                    item.progress = next ? 1 : 0
+                    episodes[index] = EpisodeRow(item: item, number: episodes[index].number)
+                }
                 dropCache()
                 await state.refreshRecords()
                 // 标记已看后源卡口径要跟上（与 Android 两端 onSuccess
@@ -2026,7 +2056,7 @@ struct DetailPage: View {
                     sources = filterPrivateVersions(loaded, detailId: effectiveId)
                     await loadCrossSourceEpisodeProgress(version: version)
                 }
-                state.showToast(target ? "已标记为看过" : "已标记为未看")
+                state.showToast(next ? "已标记为看过" : "已标记为未看")
             } catch {
                 state.showToast("操作失败：\(error.localizedDescription)")
             }
@@ -2347,6 +2377,15 @@ struct DetailPage: View {
             return (parent, lowerKind == "season" ? detailId : nil)
         }
         return nil
+    }
+
+    /// 「标记已看」钮态的纯判定（单测钉在 DetailWatchedSyncTests）：有选中集
+    /// 时已看态跟选中集走——与选集卡角标同判据（isWatched == true 或进度
+    /// ≥ 99.5%）；没有选中集（电影 / 单集）跟条目级 isWatched。点击目标同
+    /// 一条口径：有选中集标那一集，否则标条目本身。
+    static func watchedButtonActive(selectedEpisode: EpisodeRow?, itemWatched: Bool) -> Bool {
+        guard let row = selectedEpisode else { return itemWatched }
+        return row.item.isWatched == true || row.item.progress >= 0.995
     }
 
     /// 第一页集先渲染，`total` 还有剩就后台补（不挡首屏）。

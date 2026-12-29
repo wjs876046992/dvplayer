@@ -778,6 +778,10 @@ private fun DetailBody(
     val heroPath = resolveDetailHero(d, seasons, selectedSeasonId, twoColumn)
     // 选中集的对象：meta 行时长、播放按钮、选集高亮都按它走。
     val selectedEpisode = episodes.firstOrNull { it.id == selectedEpisodeId }
+    // 「标记已看」钮的已看态跟选中集走：有选中集时与选集卡角标同判据
+    // （[isItemWatched]），电影 / 单集（无选中集）退回条目级 isWatched。
+    // 不跟的话改选已看集后卡片有「已看」角标、钮却停在未标记态。
+    val watchedActive = detailWatchedActive(selectedEpisode, watched)
     // 播放按钮的集号与续播位置按选中集实时派生：单击换集后文案
     // 立刻跟。位置取那一集的播放记录（没记录就从头发、不显示时间）；选中集
     // 还没解析出来时按原优先级兜底，和播放按钮的目标同口径。
@@ -1104,13 +1108,27 @@ private fun DetailBody(
                                             )
                                             RoundAction(
                                                 glyph = DvGlyph.CheckCircle,
-                                                label = if (watched) "已观看" else "标记已看",
-                                                active = watched,
+                                                label = if (watchedActive) "已观看" else "标记已看",
+                                                active = watchedActive,
                                                 onClick = {
-                                                    val next = !watched
-                                                    watched = next
+                                                    val next = !watchedActive
+                                                    // 目标跟选中集走：有选中集就标记 / 取消那一集
+                                                    // （和按钮态、选集卡角标同一对象），电影 /
+                                                    // 单集没有选中集才按条目本身。
+                                                    val target = selectedEpisode?.id ?: effectiveId
+                                                    // 乐观更新：选中集翻列表里那一集的已看态
+                                                    // （角标 + 本钮一起跟），电影 / 单集翻条目级
+                                                    // 状态。记下旧值，失败只回滚目标对象、不整表
+                                                    // 覆盖，免得踩掉在飞重取刚落地的新列表。
+                                                    val episodeBefore = selectedEpisode
+                                                    val itemWatchedBefore = watched
+                                                    if (episodeBefore != null) {
+                                                        episodes = withEpisodeWatched(episodes, episodeBefore.id, next)
+                                                    } else {
+                                                        watched = next
+                                                    }
                                                     scope.launch {
-                                                        runCatchingNoCancellation { repo.setWatched(effectiveId, next) }
+                                                        runCatchingNoCancellation { repo.setWatched(target, next) }
                                                             .onSuccess {
                                                                 // 标记已看后源卡口径要跟上：
                                                                 // core 的 item_sources 按 is_watched 兜底成
@@ -1120,7 +1138,13 @@ private fun DetailBody(
                                                                 versionTick++
                                                             }
                                                             .onFailure { err ->
-                                                                watched = !next
+                                                                if (episodeBefore != null) {
+                                                                    episodes = episodes.map { ep ->
+                                                                        if (ep.id == episodeBefore.id) episodeBefore else ep
+                                                                    }
+                                                                } else {
+                                                                    watched = itemWatchedBefore
+                                                                }
                                                                 DvToasts.show(err.message ?: "操作失败")
                                                             }
                                                     }
@@ -2592,6 +2616,33 @@ internal fun resolveSelectedEpisode(
         ?: resumeEpisodeId
         ?: episodes.firstOrNull()?.id
         ?: fallbackId
+}
+
+/**
+ * 「标记已看」钮的已看态（纯逻辑，便于单测）：有选中集时跟选中集走——与
+ * 选集卡「已看」角标同判据（[isItemWatched]：服务器标记或进度 ≥ 99.5%）；
+ * 电影 / 单集没有选中集，退回条目级 isWatched。按钮态与点击目标都按这一条
+ * 走，改选已看集后钮不会停在未标记态。
+ */
+internal fun detailWatchedActive(selectedEpisode: MediaItem?, itemWatched: Boolean): Boolean =
+    selectedEpisode?.let { isItemWatched(it) } ?: itemWatched
+
+/**
+ * 标记 / 取消已看落地后，翻集列表里那一集的已看态（纯逻辑，便于单测）：
+ * 选集卡角标与动作行钮一起跟（同 [isItemWatched] 判据）。标记时进度顶满、
+ * 取消时进度归零——核心的取消已看就是进度归零，不跟的话残留进度 ≥ 99.5%
+ * 会让角标一直亮着。其它集原样保留。
+ */
+internal fun withEpisodeWatched(
+    episodes: List<MediaItem>,
+    episodeId: String,
+    watched: Boolean,
+): List<MediaItem> = episodes.map { ep ->
+    if (ep.id != episodeId) {
+        ep
+    } else {
+        ep.copy(isWatched = watched, progress = if (watched) 1.0 else 0.0)
+    }
 }
 
 /** 双击窗口（毫秒）：和系统双击超时的量级一致。 */

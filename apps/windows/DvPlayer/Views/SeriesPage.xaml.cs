@@ -1196,6 +1196,8 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             var selected = resume ?? _episodeTiles[0];
             _playTargetId = selected.Id;
             MarkActiveEpisode(selected);
+            // 「标记已看」钮态跟初始选中集（续播集 / 第 1 集）走。
+            UpdateStateButtons();
             _resumeNumber = resume?.Number ?? 0;
             _resumeEpisode = resume?.EpisodeNumber ?? 0;
             _resumeSeason = resume?.SeasonNumber ?? 0;
@@ -1263,6 +1265,8 @@ public partial class SeriesPage : Page, ITopBarScrollAware
             }
 
             UpdatePlayButton();
+            // 集列表空（电影 / 单集）：没有选中集，「标记已看」钮回条目级状态。
+            UpdateStateButtons();
         }
 
         LinksSection.Visibility = Visibility.Visible;
@@ -1360,9 +1364,6 @@ public partial class SeriesPage : Page, ITopBarScrollAware
                 ProgressWidth = Math.Max(0, (TileWidth - 8) * Math.Clamp(item.Progress, 0, 1)),
                 // 看完的集不再画进度条：整条满格看着像一直没看完。
                 ProgressVisibility = item.Progress is > 0.01 and < 0.995
-                    ? Visibility.Visible
-                    : Visibility.Collapsed,
-                WatchedVisibility = watched
                     ? Visibility.Visible
                     : Visibility.Collapsed,
                 IsWatched = watched,
@@ -2981,12 +2982,27 @@ public partial class SeriesPage : Page, ITopBarScrollAware
     private static bool IsLeafKind(string? kind) =>
         kind?.ToLowerInvariant() is "movie" or "video" or "episode" or "channel";
 
+    /// <summary>
+    /// 当前选中的集卡：集列表非空时总有一张（初始 = 续播集 / 第 1 集，之后
+    /// 跟单击选中走）；电影 / 单集没有集列表，返回 null。
+    /// </summary>
+    private EpisodeTile? SelectedEpisodeTile => _episodeTiles.FirstOrDefault(t => t.IsActive);
+
+    /// <summary>
+    /// 「标记已看」钮的已看态跟选中集走：有选中集时跟那一集（与集卡「已看」
+    /// 角标同判据）；电影 / 单集没有选中集，退回条目级 IsWatched。不跟的话
+    /// 改选已看集后卡片有角标、钮却停在未标记态。
+    /// </summary>
+    private bool CurrentWatchedState => SelectedEpisodeTile?.IsWatched ?? _watched;
+
     /// <summary>已观看 / 收藏的图标状态：亮起 = 已标记。</summary>
     private void UpdateStateButtons()
     {
         // 图标亮起 = 已标记；文字跟着变，按钮含义一眼能看懂。
-        WatchedGlyph.SetResourceReference(TextBlock.ForegroundProperty, _watched ? "AccentInkBrush" : "TextBrush");
-        WatchedLabel.Text = _watched ? "标记为未观看" : "标记为已观看";
+        // 已看态跟选中集走（CurrentWatchedState），不再只认条目级 _watched。
+        var watched = CurrentWatchedState;
+        WatchedGlyph.SetResourceReference(TextBlock.ForegroundProperty, watched ? "AccentInkBrush" : "TextBrush");
+        WatchedLabel.Text = watched ? "标记为未观看" : "标记为已观看";
         WatchedButton.ToolTip = WatchedLabel.Text;
 
         FavoriteGlyph.SetResourceReference(TextBlock.ForegroundProperty, _favorite ? "AccentInkBrush" : "TextBrush");
@@ -3069,23 +3085,44 @@ public partial class SeriesPage : Page, ITopBarScrollAware
 
     private async void OnWatchedClick(object sender, RoutedEventArgs e)
     {
-        var next = !_watched;
-        var id = _itemId;
-        _watched = next;
+        // 目标跟选中集走：有选中集就标记 / 取消那一集（和按钮态、集卡角标
+        // 同一对象）；电影 / 单集没有选中集才标条目本身。
+        var tile = SelectedEpisodeTile;
+        var pageId = _itemId;
+        var id = tile?.Id ?? _itemId;
+        var next = !CurrentWatchedState;
+        var watchedBefore = CurrentWatchedState;
+
+        // 先改 UI 是为了点下去立刻有反馈：有选中集翻集卡的已看态（角标和钮
+        // 一起跟），电影 / 单集翻条目级状态。失败要改回来，不能让按钮显示
+        // 一个服务端并不存在的状态。
+        if (tile is not null)
+        {
+            tile.ApplyWatched(next);
+        }
+        else
+        {
+            _watched = next;
+        }
         UpdateStateButtons();
-        DetailCache.Drop(id);
+        DetailCache.Drop(pageId);
 
         if (AppServices.Instance.Core is not { } core)
         {
             return;
         }
 
-        // 先改 UI 是为了点下去立刻有反馈；失败要改回来，
-        // 不能让按钮显示一个服务端并不存在的状态。
         var result = await Task.Run(() => core.SetWatched(id, next)).ConfigureAwait(true);
-        if (!result.Ok && _itemId == id)
+        if (!result.Ok && _itemId == pageId)
         {
-            _watched = !next;
+            if (tile is not null)
+            {
+                tile.ApplyWatched(watchedBefore);
+            }
+            else
+            {
+                _watched = watchedBefore;
+            }
             UpdateStateButtons();
             StatusText.Text = "标记失败：" + (result.Error ?? "未知错误");
         }
@@ -3524,6 +3561,9 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         _playTargetId = id;
         var tile = _episodeTiles.FirstOrDefault(t => t.Id == id);
         MarkActiveEpisode(tile);
+
+        // 「标记已看」钮态跟选中集走：换选后按新选中集的已看态刷新。
+        UpdateStateButtons();
 
         // 区间 chip / 季选择器的高亮也跟着选中集走；不同步的话跨季
         // 选中别季集后高亮还停在续播 / 点段位置，和新交互对不上。
@@ -4858,12 +4898,84 @@ public partial class SeriesPage : Page, ITopBarScrollAware
         public string? Resolution { get; init; }
         public string Initial { get; init; } = "";
         public string? PosterPath { get; init; }
-        public double Progress { get; init; }
-        public double ProgressWidth { get; init; }
-        public Visibility ProgressVisibility { get; init; } = Visibility.Collapsed;
-        /// <summary>已看完的集显示「已看」角标（Emby / 飞牛 透传）。</summary>
-        public Visibility WatchedVisibility { get; init; } = Visibility.Collapsed;
-        /// <summary>服务器标记已看；起播时跟着选集带进播放窗，播放窗画同一个角标。</summary>
-        public bool IsWatched { get; init; }
+
+        private double _progress;
+
+        /// <summary>这一集的观看进度（0–1）。</summary>
+        public double Progress
+        {
+            get => _progress;
+            set
+            {
+                _progress = value;
+                Raise(nameof(Progress));
+            }
+        }
+
+        private double _progressWidth;
+
+        /// <summary>细进度条的宽度（px）。</summary>
+        public double ProgressWidth
+        {
+            get => _progressWidth;
+            set
+            {
+                _progressWidth = value;
+                Raise(nameof(ProgressWidth));
+            }
+        }
+
+        private Visibility _progressVisibility = Visibility.Collapsed;
+
+        /// <summary>细进度条可见性：没开始（≤1%）和已看完（≥99.5%）都不画。</summary>
+        public Visibility ProgressVisibility
+        {
+            get => _progressVisibility;
+            set
+            {
+                _progressVisibility = value;
+                Raise(nameof(ProgressVisibility));
+            }
+        }
+
+        private bool _isWatched;
+
+        /// <summary>
+        /// 已看状态（服务器标记 Emby / 飞牛 watched，或进度 ≥ 99.5%）；起播时
+        /// 跟着选集带进播放窗，播放窗画同一个角标。详情页「标记已看」钮落地后
+        /// 就地置位（基类 INotifyPropertyChanged）：「已看」角标跟着钮一起变，
+        /// 不重拉集列表。
+        /// </summary>
+        public bool IsWatched
+        {
+            get => _isWatched;
+            set
+            {
+                if (_isWatched == value)
+                {
+                    return;
+                }
+
+                _isWatched = value;
+                Raise(nameof(IsWatched));
+                Raise(nameof(WatchedVisibility));
+            }
+        }
+
+        /// <summary>「已看」角标可见性：随 IsWatched 联动。</summary>
+        public Visibility WatchedVisibility => _isWatched ? Visibility.Visible : Visibility.Collapsed;
+
+        /// <summary>
+        /// 详情页「标记已看」钮落地后就地翻这一集的已看态：角标跟着钮变；
+        /// 标记时进度条按看完收起（看完的集不画进度条，由角标表达），取消时
+        /// 归零——核心的取消已看就是进度归零，留着旧值会让卡片看着还在看。
+        /// </summary>
+        public void ApplyWatched(bool watched)
+        {
+            IsWatched = watched;
+            Progress = watched ? 1 : 0;
+            ProgressWidth = Math.Max(0, (TileWidth - 8) * (watched ? 1 : 0));
+            ProgressVisibility = Visibility.Collapsed;
+        }
     }
 }
