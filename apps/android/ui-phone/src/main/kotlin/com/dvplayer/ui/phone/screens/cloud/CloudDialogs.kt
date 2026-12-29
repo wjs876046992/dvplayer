@@ -50,6 +50,7 @@ import com.dvplayer.core.CatalogPreferences
 import com.dvplayer.core.CatalogRule
 import com.dvplayer.core.CatalogShortcut
 import com.dvplayer.data.CloudNodes
+import com.dvplayer.data.CloudCatalogRepository
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.ScrapePrefs
 import com.dvplayer.data.runCatchingNoCancellation
@@ -97,6 +98,8 @@ private data class RuleUi(
 @Composable
 fun CloudDirectoryPickerDialog(
     repo: DvRepository,
+    catalog: CloudCatalogRepository = repo.catalog,
+    privateSourceId: String? = null,
     title: String = "选择来源目录",
     onlySource: String? = null,
     onPick: (CatalogNode) -> Unit,
@@ -110,15 +113,22 @@ fun CloudDirectoryPickerDialog(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val current = stack.lastOrNull()
-    val sources = remember(repo.configs) {
-        repo.configs.filter { (it.kind == "p115" || it.kind == "quark") && (onlySource == null || it.id == onlySource) }
+    val allowedSourceIds = remember(repo.normalConfigs, privateSourceId) {
+        repo.normalConfigs.mapTo(HashSet()) { it.id }.apply { privateSourceId?.let { add(it) } }
+    }
+    val sources = remember(repo.configs, allowedSourceIds, onlySource) {
+        repo.configs.filter {
+            (it.kind == "p115" || it.kind == "quark") &&
+                it.id in allowedSourceIds &&
+                (onlySource == null || it.id == onlySource)
+        }
     }
 
     suspend fun loadPage(cursor: Long, append: Boolean) {
         val node = stack.lastOrNull() ?: return
         loading = true
         error = null
-        runCatchingNoCancellation { repo.catalog.page(node, cursor = cursor, limit = 100, sort = "name") }
+        runCatchingNoCancellation { catalog.page(node, cursor = cursor, limit = 100, sort = "name") }
             .onSuccess {
                 entries = if (append) entries + it.nodes.filter { n -> n.isFolder } else it.nodes.filter { n -> n.isFolder }
                 next = it.next
@@ -203,6 +213,7 @@ fun CloudDirectoryPickerDialog(
 @Composable
 fun CloudCreateLibraryDialog(
     repo: DvRepository,
+    catalog: CloudCatalogRepository = repo.catalog,
     initialRoots: List<CatalogNode>,
     scrapeAfter: Boolean = false,
     onDismiss: () -> Unit,
@@ -231,7 +242,7 @@ fun CloudCreateLibraryDialog(
         val root = roots.firstOrNull() ?: return
         val cursor = if (append) ruleCursor ?: return else 0L
         loadingRules = true
-        runCatchingNoCancellation { repo.catalog.page(root, cursor = cursor, limit = 100, sort = "name") }
+        runCatchingNoCancellation { catalog.page(root, cursor = cursor, limit = 100, sort = "name") }
             .onSuccess { page ->
                 page.nodes.filter { it.isFolder }.forEach { node ->
                     rules.putIfAbsent(node.key, RuleUi(node))
@@ -449,7 +460,7 @@ fun CloudCreateLibraryDialog(
                                 val groupRules = if (separate) {
                                     overrides.filter { rule -> rule.node.key == groupRoots.first().key }
                                 } else overrides.toList()
-                                val id = repo.catalog.create(
+                                val id = catalog.create(
                                     name = groupName,
                                     mode = selectedMode,
                                     roots = groupRoots,
@@ -457,7 +468,7 @@ fun CloudCreateLibraryDialog(
                                     rules = groupRules,
                                 )
                                 if (first == 0L) first = id
-                                repo.catalog.scan(id, initial = true)
+                                catalog.scan(id, initial = true)
                             }
                         } catch (err: Exception) {
                             failure = err.message ?: "创建失败"
@@ -468,7 +479,7 @@ fun CloudCreateLibraryDialog(
                             return@launch
                         }
                         if (scrapeAfter && allow && first > 0) {
-                            runCatching { repo.catalog.scrape(first, "missing") }
+                            runCatching { catalog.scrape(first, "missing") }
                         }
                         DvToasts.show("已创建并开始扫描")
                         onCreated(first)
@@ -494,14 +505,19 @@ fun CloudCreateLibraryDialog(
 @Composable
 fun CloudShortcutManagerDialog(
     repo: DvRepository,
+    catalog: CloudCatalogRepository = repo.catalog,
+    privateSourceId: String? = null,
     shortcuts: List<CatalogShortcut>,
     onDismiss: () -> Unit,
     onChanged: () -> Unit,
 ) {
     val p = DvTheme.palette
     val scope = rememberCoroutineScope()
-    val allowedSources = remember(repo.configs) {
-        repo.configs.filter { it.kind == "p115" || it.kind == "quark" }.map { it.id }.toSet()
+    val allowedSources = remember(repo.normalConfigs, privateSourceId) {
+        repo.normalConfigs
+            .filter { it.kind == "p115" || it.kind == "quark" }
+            .map { it.id }
+            .toSet() + listOfNotNull(privateSourceId)
     }
     var items by remember(shortcuts, allowedSources) {
         mutableStateOf(shortcuts.filter { it.node.source in allowedSources })
@@ -513,7 +529,7 @@ fun CloudShortcutManagerDialog(
     var confirmRemove by remember { mutableStateOf<CatalogShortcut?>(null) }
 
     suspend fun reload() {
-        runCatchingNoCancellation { repo.catalog.home().shortcuts }
+        runCatchingNoCancellation { catalog.home().shortcuts }
             .onSuccess { items = it.filter { shortcut -> shortcut.node.source in allowedSources }; onChanged() }
             .onFailure { error = it.message }
     }
@@ -553,10 +569,10 @@ fun CloudShortcutManagerDialog(
                         rename = item
                         renameText = item.name
                     })
-                    CloudButton("上移", onClick = { act { repo.catalog.shortcut(item.id, "up") } })
-                    CloudButton("下移", onClick = { act { repo.catalog.shortcut(item.id, "down") } })
+                    CloudButton("上移", onClick = { act { catalog.shortcut(item.id, "up") } })
+                    CloudButton("下移", onClick = { act { catalog.shortcut(item.id, "down") } })
                     CloudButton(if (item.hidden) "显示" else "隐藏", onClick = {
-                        act { repo.catalog.shortcut(item.id, if (item.hidden) "show" else "hide") }
+                        act { catalog.shortcut(item.id, if (item.hidden) "show" else "hide") }
                     })
                     CloudButton("重新绑定…", onClick = { rebind = item })
                     CloudButton("取消固定", onClick = { confirmRemove = item })
@@ -583,7 +599,7 @@ fun CloudShortcutManagerDialog(
                 TextButton(onClick = {
                     val next = item
                     rename = null
-                    act { repo.catalog.shortcut(next.id, "rename", name = renameText) }
+                    act { catalog.shortcut(next.id, "rename", name = renameText) }
                 }) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { rename = null }) { Text("取消") } },
@@ -600,7 +616,7 @@ fun CloudShortcutManagerDialog(
                 TextButton(onClick = {
                     val target = item
                     confirmRemove = null
-                    act { repo.catalog.shortcut(target.id, "remove") }
+                    act { catalog.shortcut(target.id, "remove") }
                 }) { Text("移除", color = p.danger) }
             },
             dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("取消") } },
@@ -615,7 +631,7 @@ fun CloudShortcutManagerDialog(
             onPick = { node ->
                 val target = item
                 rebind = null
-                act { repo.catalog.shortcut(target.id, "rebind", node = node) }
+                act { catalog.shortcut(target.id, "rebind", node = node) }
             },
             onDismiss = { rebind = null },
         )
@@ -626,6 +642,7 @@ fun CloudShortcutManagerDialog(
 @Composable
 fun CloudScrapeModeDialog(
     repo: DvRepository,
+    catalog: CloudCatalogRepository = repo.catalog,
     libraryId: Long,
     node: CatalogNode? = null,
     onDismiss: () -> Unit,
@@ -645,7 +662,7 @@ fun CloudScrapeModeDialog(
     fun start(mode: String) {
         error = null
         scope.launch {
-            runCatchingNoCancellation { repo.catalog.scrape(libraryId, mode, node) }
+            runCatchingNoCancellation { catalog.scrape(libraryId, mode, node) }
                 .onSuccess {
                     DvToasts.show("已开始刮削")
                     onStarted()
@@ -761,6 +778,7 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 @Composable
 fun CloudScrapePreferencesEditor(
     repo: DvRepository,
+    catalog: CloudCatalogRepository = repo.catalog,
     libraryId: Long? = null,
     data: CatalogPreferences? = null,
     onSaved: () -> Unit,
@@ -910,7 +928,7 @@ fun CloudScrapePreferencesEditor(
                                 repo.scrapePrefs.update(prefsJson())
                                 repo.notifyLocalCatalogChange()
                             } else {
-                                repo.catalog.savePreferences(
+                                catalog.savePreferences(
                                     id = libraryId,
                                     online = online,
                                     inherit = inherit,
@@ -954,6 +972,7 @@ private fun ScrapeGroup(title: String, content: @Composable ColumnScope.() -> Un
 @Composable
 fun CloudLibraryScrapePrefsDialog(
     repo: DvRepository,
+    catalog: CloudCatalogRepository = repo.catalog,
     libraryId: Long,
     onDismiss: () -> Unit,
     onSaved: () -> Unit,
@@ -963,7 +982,7 @@ fun CloudLibraryScrapePrefsDialog(
     var data by remember { mutableStateOf<CatalogPreferences?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(libraryId) {
-        runCatchingNoCancellation { repo.catalog.preferences(libraryId) }
+        runCatchingNoCancellation { catalog.preferences(libraryId) }
             .onSuccess { data = it }
             .onFailure { error = it.message }
     }
@@ -986,6 +1005,7 @@ fun CloudLibraryScrapePrefsDialog(
 @Composable
 fun CloudMatchDialog(
     repo: DvRepository,
+    catalog: CloudCatalogRepository = repo.catalog,
     libraryId: Long,
     row: CatalogListRow,
     postersOnly: Boolean,
@@ -1014,7 +1034,7 @@ fun CloudMatchDialog(
 
     suspend fun previewPath(path: String) {
         if (path.isBlank()) { imagePath = ""; return }
-        runCatchingNoCancellation { repo.catalog.preview(libraryId, row.asset, path) }
+        runCatchingNoCancellation { catalog.preview(libraryId, row.asset, path) }
             .onSuccess { imagePath = it }
             .onFailure { imagePath = "" }
     }
@@ -1035,9 +1055,9 @@ fun CloudMatchDialog(
         scope.launch {
             runCatchingNoCancellation {
                 if (postersOnly) {
-                    repo.catalog.posters(libraryId, row.asset, kind(), tmdb!!)
+                    catalog.posters(libraryId, row.asset, kind(), tmdb!!)
                 } else {
-                    repo.catalog.searchTmdb(
+                    catalog.searchTmdb(
                         id = libraryId,
                         asset = row.asset,
                         kind = kind(),
@@ -1083,7 +1103,7 @@ fun CloudMatchDialog(
         scope.launch {
             runCatchingNoCancellation {
                 if (postersOnly) {
-                    repo.catalog.applyPoster(
+                    catalog.applyPoster(
                         id = libraryId,
                         asset = row.asset,
                         revision = row.revision,
@@ -1093,7 +1113,7 @@ fun CloudMatchDialog(
                         wholeGroup = wholeGroup,
                     )
                 } else {
-                    repo.catalog.applyMatch(
+                    catalog.applyMatch(
                         id = libraryId,
                         asset = row.asset,
                         revision = row.revision,
@@ -1236,6 +1256,7 @@ fun CloudMatchDialog(
 @Composable
 fun CloudLocalFixDialog(
     repo: DvRepository,
+    catalog: CloudCatalogRepository = repo.catalog,
     libraryId: Long,
     row: CatalogListRow,
     onDismiss: () -> Unit,
@@ -1280,7 +1301,7 @@ fun CloudLocalFixDialog(
                     if (busy) return@CloudButton
                     busy = true
                     scope.launch {
-                        runCatchingNoCancellation { repo.catalog.unlock(libraryId, row.asset, row.revision) }
+                        runCatchingNoCancellation { catalog.unlock(libraryId, row.asset, row.revision) }
                             .onSuccess { busy = false; onDone() }
                             .onFailure { busy = false; error = it.message }
                     }
@@ -1299,7 +1320,7 @@ fun CloudLocalFixDialog(
                 error = null
                 scope.launch {
                     runCatchingNoCancellation {
-                        repo.catalog.match(libraryId, row.asset, row.revision, name, kind, tmdb)
+                        catalog.match(libraryId, row.asset, row.revision, name, kind, tmdb)
                     }.onSuccess { busy = false; onDone() }
                         .onFailure { busy = false; error = it.message }
                 }
@@ -1312,6 +1333,7 @@ fun CloudLocalFixDialog(
 @Composable
 fun CloudAddToLibraryDialog(
     repo: DvRepository,
+    catalog: CloudCatalogRepository = repo.catalog,
     nodes: List<CatalogNode>,
     libraries: List<CatalogLibrary>,
     onDismiss: () -> Unit,
@@ -1332,8 +1354,8 @@ fun CloudAddToLibraryDialog(
                         error = null
                         scope.launch {
                             val failure = runCatchingNoCancellation {
-                                nodes.forEach { node -> repo.catalog.bind(lib.id, node) }
-                                repo.catalog.scan(lib.id)
+                                nodes.forEach { node -> catalog.bind(lib.id, node) }
+                                catalog.scan(lib.id)
                             }.exceptionOrNull()
                             busy = false
                             if (failure != null) error = failure.message else onDone(lib.id)

@@ -124,6 +124,10 @@ fun TvSettingsScreen(
     onPlayItem: (String) -> Unit = {},
     onPlayLive: (url: String, title: String, headersJson: String, proxy: String) -> Unit =
         { _, _, _, _ -> },
+    /** 「媒体源」分组标题长按锚点的焦点请求器（隐私流程关闭后恢复焦点用）。 */
+    privateAnchorFocus: FocusRequester? = null,
+    /** 「媒体源」标题长按 500ms 触发回调（未达时长静默松开不回调）。 */
+    onPrivateLongPress: () -> Unit = {},
 ) {
     val palette = DvTheme.palette
     val context = LocalContext.current
@@ -372,15 +376,20 @@ fun TvSettingsScreen(
             )
 
             // ---------------------------------------------------------- 媒体源
-            TvGroupLabel("媒体源")
+            TvGroupLabel(
+                text = "媒体源",
+                modifier = Modifier.tvPrivateLongPress(
+                    focusRequester = privateAnchorFocus,
+                    onTrigger = onPrivateLongPress,
+                ),
+            )
             TvCardBox {
                 // 手动切源入口（原源列表页标题行的能力）：OK 开切换弹层。
-                val activeId = sourcePrefs.activeSourceId
-                    .takeIf { id -> repo.configs.any { it.id == id } }
+                val activeId = tvNormalActiveSourceId(sourcePrefs.activeSourceId, repo.normalConfigs)
                 TvSettingRow(
                     DvGlyph.Refresh,
                     "当前源",
-                    value = repo.configs.firstOrNull { it.id == activeId }?.name ?: "全部源",
+                    value = repo.normalConfigs.firstOrNull { it.id == activeId }?.name ?: "全部源",
                     hint = "首页与观看页只显示当前源的内容",
                     focusRequester = currentSourceFocus,
                     onFocusedChange = { currentSourceFocused = it },
@@ -421,7 +430,7 @@ fun TvSettingsScreen(
                         }
                     },
                 )
-                val sources = remember(repo.configs) { repo.configs.sortedBy { it.name } }
+                val sources = remember(repo.normalConfigs) { repo.normalConfigs.sortedBy { it.name } }
                 sources.forEach { cfg ->
                     TvSourceRow(
                         repo = repo,
@@ -786,22 +795,41 @@ fun TvSettingsScreen(
         )
     }
     // 源管理：类型弹层 / 添加编辑表单 / 动作菜单 / 删除确认。
-    TvSourceManagerDialogs(sourceManager, scope, onPlayItem = onPlayItem, onPlayLive = onPlayLive)
+    val savePrivateTx: suspend (SourceConfig, String, (Boolean, String?) -> Unit) -> Unit =
+        remember(repo, sourcePrefs) {
+            { cfg, pw, done ->
+                val result = repo.savePrivateSource(cfg, pw)
+                if (result.isSuccess) {
+                    if (sourcePrefs.activeSourceId == cfg.id) sourcePrefs.setActive("")
+                    done(true, null)
+                } else {
+                    done(false, result.exceptionOrNull()?.message ?: "保存隐私设置失败")
+                }
+            }
+        }
+    TvSourceManagerDialogs(
+        sourceManager,
+        scope,
+        onPlayItem = onPlayItem,
+        onPlayLive = onPlayLive,
+        onSavePrivate = savePrivateTx,
+    )
     // 切源弹层：第一项「全部源」恢复跨源聚合，其余按名称选源；初始焦点落
     // 当前档（TvPickerDialog 自带），选中即落盘并关弹层，首页跟着重拉。
+    // options / selected / onPick 共用同一个过滤后列表，保证下标严格对齐。
     if (switchingSource) {
-        val activeId = sourcePrefs.activeSourceId
-            .takeIf { id -> repo.configs.any { it.id == id } }
+        val switchSources = repo.normalConfigs
+        val activeId = tvNormalActiveSourceId(sourcePrefs.activeSourceId, switchSources)
         TvPickerDialog(
             title = "切换源",
             subtitle = "首页与观看页只显示当前源的内容；选「全部源」恢复跨源聚合。",
-            options = listOf("全部源") + repo.configs.map { it.name },
-            selected = if (activeId == null) 0 else repo.configs.indexOfFirst { it.id == activeId } + 1,
+            options = listOf("全部源") + switchSources.map { it.name },
+            selected = if (activeId == null) 0 else switchSources.indexOfFirst { it.id == activeId } + 1,
             onPick = { index ->
                 if (index == 0) {
                     sourcePrefs.setActive("")
                 } else {
-                    repo.configs.getOrNull(index - 1)?.let { sourcePrefs.setActive(it.id) }
+                    switchSources.getOrNull(index - 1)?.let { sourcePrefs.setActive(it.id) }
                 }
                 switchingSource = false
             },
@@ -999,14 +1027,15 @@ private class TvPickerFocus {
 }
 
 @Composable
-private fun TvGroupLabel(text: String) {
+private fun TvGroupLabel(text: String, modifier: Modifier = Modifier) {
     val palette = DvTheme.palette
     Text(
         text,
         color = palette.faint,
         fontSize = 12.sp,
         letterSpacing = 0.6.sp,
-        modifier = Modifier.padding(top = 16.dp, bottom = 6.dp, start = 2.dp),
+        modifier = modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            .padding(top = 14.dp, bottom = 4.dp, start = 2.dp),
     )
 }
 

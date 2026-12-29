@@ -297,7 +297,8 @@ public partial class RecordsPage : Page
             return;
         }
 
-        _records = (result.Data ?? new List<PlayRecordDto>())
+        _records = PrivacySourceRules.FilterRecords(result.Data ?? new List<PlayRecordDto>(),
+                services.Settings.PrivacySources)
             .OrderByDescending(r => r.LastPlayed ?? 0)
             .ToList();
 
@@ -330,7 +331,8 @@ public partial class RecordsPage : Page
                 return;
             }
 
-            _favorites = result.Data.Items;
+            _favorites = PrivacySourceRules.FilterByNormalSource(
+                result.Data.Items, item => item.SourceId, AppServices.Instance.Settings.PrivacySources);
             _favoritesLoaded = true;
             FillFavorites();
             UpdateStatusText();
@@ -376,7 +378,7 @@ public partial class RecordsPage : Page
 
         // 继续观看按媒体源分栏。源名与顺序都来自当前连接列表：
         // 连上的排在前面，没连上的源不会出现在这里（记录可能还在，但点了打不开）。
-        var connections = AppServices.Instance.Connections;
+        var connections = AppServices.Instance.NormalConnections;
         var order = connections
             .Select((c, index) => (c.Id, index))
             .ToDictionary(x => x.Id, x => x.index);

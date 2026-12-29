@@ -259,7 +259,7 @@ fun TvBarAction(
  * 一体看不见（真机实测），让出缝后环落在行的深色底上，开 / 关两态都清晰。
  */
 @Composable
-fun TvSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
+fun TvSwitch(on: Boolean, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
     val palette = DvTheme.palette
     var focused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
@@ -279,6 +279,7 @@ fun TvSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
             Modifier
                 .width(44.dp)
                 .height(26.dp)
+                .then(modifier)
                 .onFocusChanged { focused = it.isFocused }
                 .clickable(interactionSource = interactionSource, indication = null) { onChange(!on) }
                 .background(

@@ -100,21 +100,28 @@ fun TvWatchScreen(
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
 
-    androidx.compose.runtime.LaunchedEffect(resumeTick) {
+    androidx.compose.runtime.LaunchedEffect(resumeTick, repo.privacyRevision, repo.sourcesRevision) {
         records = runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
         favorites = runCatchingNoCancellation { repo.favorites() }.getOrNull()?.items.orEmpty()
         loaded = true
     }
 
     // 当前源（手动切源）非空时只列该源的记录 / 收藏；id 不在配置里（源被删）
-    // 退回全部。三段逻辑都是纯函数（scopedSourceId / filterBySource /
-    // continueViewOf），单测钉住口径。
-    val activeId = scopedSourceId(sourcePrefs.activeSourceId, repo.configs)
-    val scoped = remember(records, activeId) {
-        filterBySource(records, activeId) { it.sourceId }
+    // 退回全部。持久当前源指向隐藏源时也退回全部；记录与收藏始终剔除隐私源。
+    val activeId = scopedSourceId(sourcePrefs.activeSourceId, repo.normalConfigs)
+    val privacyRevision = repo.privacyRevision
+    val storeHealthy = repo.privacyStoreHealthy
+    val normalRecords = remember(records, privacyRevision, storeHealthy) {
+        records.filterNot { repo.isPrivateSource(it.sourceId) }
     }
-    val scopedFavorites = remember(favorites, activeId) {
-        filterBySource(favorites, activeId) { it.sourceId }
+    val normalFavorites = remember(favorites, privacyRevision, storeHealthy) {
+        favorites.filterNot { repo.isPrivateSource(it.sourceId) }
+    }
+    val scoped = remember(normalRecords, activeId) {
+        filterBySource(normalRecords, activeId) { it.sourceId }
+    }
+    val scopedFavorites = remember(normalFavorites, activeId) {
+        filterBySource(normalFavorites, activeId) { it.sourceId }
     }
     // 继续观看：有进度且没看到尾的；观看历史：全部记录（核心已按最近排序）；
     // 收藏：全部收藏条目（核心排序，与手机侧观看页收藏档同源）。

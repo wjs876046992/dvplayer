@@ -111,14 +111,21 @@ fun TvSearchScreen(search: SearchPrefs, onOpenDetail: (String) -> Unit) {
     // 输入模式里 BACK 先收键盘 / 范围弹层。
     BackHandler(enabled = inputOpen) { inputOpen = false }
 
-    val sourceIds = remember(repo.configs.toList()) { repo.configs.map { it.id }.toSet() }
-    val sourceNames = remember(repo.configs.toList()) {
-        repo.configs.associate { it.id to it.name }
-    }
-    val plan = remember(scopePrefs.selection, scopePrefs.aggregates, scopePrefs.disableCrossSource, sourceIds) {
-        scopePrefs.resolve(sourceIds, sourceNames, repo.configs.firstOrNull()?.id)
+    val normalConfigs = repo.normalConfigs
+    val sourceIds = remember(normalConfigs) { normalConfigs.map { it.id }.toSet() }
+    val sourceNames = remember(normalConfigs) { normalConfigs.associate { it.id to it.name } }
+    val plan = remember(scopePrefs.selection, scopePrefs.aggregates, scopePrefs.disableCrossSource, sourceIds, sourceNames) {
+        scopePrefs.resolve(sourceIds, sourceNames, normalConfigs.firstOrNull()?.id)
     }
     val browsingScope = plan.sources.isNotEmpty() || plan.libraries.isNotEmpty() || !plan.crossSource
+    val privacyRevision = repo.privacyRevision
+    val privateSourceIds = repo.configs
+        .filter { repo.isPrivateSource(it.id) }
+        .map { it.id }
+        .toSet()
+    val indexCacheKey = remember(plan, privateSourceIds) {
+        initialIndexKey(plan, privateSourceIds)
+    }
 
     LaunchedEffect(scopeOpen, scopePrefs.selection, scopePrefs.aggregates, sourceIds) {
         if (!scopeOpen && scopeLibraries.isNotEmpty()) return@LaunchedEffect
@@ -138,12 +145,17 @@ fun TvSearchScreen(search: SearchPrefs, onOpenDetail: (String) -> Unit) {
     // 索引拉取：hub 就绪后按当前范围分页拉标题，进程级缓存（键 = 范围签名）。
     // 大库不全量硬扫：拉到 [INITIAL_INDEX_ITEM_LIMIT] 或没有更多即停；首页失败
     // 不缓存（下次进页面重试），部分成功缓存已拉到的部分。
-    LaunchedEffect(repo.ready, plan) {
+    LaunchedEffect(repo.ready, plan, privacyRevision, indexCacheKey) {
         titleItems = null
         if (!repo.ready || plan.empty) return@LaunchedEffect
-        val key = initialIndexKey(plan)
-        TvInitialIndexCache.get(key)?.let {
-            titleItems = it
+        val key = indexCacheKey
+        TvInitialIndexCache.get(key)?.let { cached ->
+            titleItems = cached.filter { !repo.isPrivateSource(it.sourceId) }
+            return@LaunchedEffect
+        }
+        val discoverPlan = repo.buildNormalDiscoverPlan(plan)
+        if (discoverPlan.localEmpty) {
+            titleItems = emptyList()
             return@LaunchedEffect
         }
         val fetched = mutableListOf<MediaItem>()
@@ -155,8 +167,8 @@ fun TvSearchScreen(search: SearchPrefs, onOpenDetail: (String) -> Unit) {
             val page = runCatchingNoCancellation {
                 repo.discover(
                     query = "",
-                    sources = plan.sources,
-                    libraries = plan.libraries,
+                    sources = discoverPlan.sources,
+                    libraries = discoverPlan.libraries,
                     offset = if (requestCursor == null) offset else 0,
                     limit = INITIAL_INDEX_PAGE_SIZE,
                     cursor = requestCursor,
@@ -175,7 +187,7 @@ fun TvSearchScreen(search: SearchPrefs, onOpenDetail: (String) -> Unit) {
             }
             if (!page.more) break
         }
-        val deduped = fetched.distinctBy { it.id }
+        val deduped = fetched.distinctBy { it.id }.filter { !repo.isPrivateSource(it.sourceId) }
         if (anyPage) TvInitialIndexCache.put(key, deduped)
         titleItems = deduped
     }
@@ -190,7 +202,7 @@ fun TvSearchScreen(search: SearchPrefs, onOpenDetail: (String) -> Unit) {
     }
 
     // 300ms 防抖：每敲一个字都打一次，Emby 上会很慢（同手机侧）。
-    LaunchedEffect(query, plan, scopePrefs.selection) {
+    LaunchedEffect(query, plan, scopePrefs.selection, privacyRevision) {
         val q = query.trim()
         if (q.isEmpty() && !browsingScope) {
             serverResults = emptyList()
@@ -208,15 +220,28 @@ fun TvSearchScreen(search: SearchPrefs, onOpenDetail: (String) -> Unit) {
             failureNote = null
             return@LaunchedEffect
         }
+        val discoverPlan = repo.buildNormalDiscoverPlan(plan)
+        if (discoverPlan.localEmpty) {
+            serverResults = emptyList()
+            searching = false
+            searched = true
+            error = null
+            failureNote = null
+            if (q.isNotEmpty()) search.remember(q)
+            return@LaunchedEffect
+        }
         serverResults = emptyList()
         searched = false
         searching = true
         delay(300)
         runCatchingNoCancellation {
-            repo.discover(q, plan.sources, plan.libraries, 0, 60)
+            repo.discover(q, discoverPlan.sources, discoverPlan.libraries, 0, 60)
         }.onSuccess { result ->
-            // 服务端结果也按 id 去重：同页重复条目会让结果网格 key 冲突崩页。
-            serverResults = result.items.distinctBy { it.id }
+            // 服务端结果也按 id 去重：同页重复条目会让结果网格 key 冲突崩页；
+            // 同时剔除请求在途期间刚被隐藏的源条目。
+            serverResults = result.items
+                .distinctBy { it.id }
+                .filter { !repo.isPrivateSource(it.sourceId) }
             error = null
             failureNote = if (result.errors.isNotEmpty()) {
                 if (result.errors.size == 1) "有 1 个源没响应" else "有 ${result.errors.size} 个源没响应"
@@ -354,7 +379,7 @@ fun TvSearchScreen(search: SearchPrefs, onOpenDetail: (String) -> Unit) {
                 selection = scopePrefs.selection,
                 aggregates = scopePrefs.aggregates,
                 disableCrossSource = scopePrefs.disableCrossSource,
-                sources = repo.configs.map { it.id to it.name },
+                sources = normalConfigs.map { it.id to it.name },
                 onSelect = {
                     scopePrefs.select(it)
                     scopeOpen = false
@@ -609,10 +634,9 @@ private fun TvAggregateEditor(
     onDismiss: () -> Unit,
 ) {
     val palette = DvTheme.palette
-    val sourceIds = remember(repo.configs.toList()) { repo.configs.map { it.id }.toSet() }
-    val sourceNames = remember(repo.configs.toList()) {
-        repo.configs.associate { it.id to it.name }
-    }
+    val normalConfigs = repo.normalConfigs
+    val sourceIds = remember(normalConfigs) { normalConfigs.map { it.id }.toSet() }
+    val sourceNames = remember(normalConfigs) { normalConfigs.associate { it.id to it.name } }
     var name by remember(initial) { mutableStateOf(initial?.name ?: "我的聚合") }
     val members = remember(initial) {
         mutableStateListOf<SearchScopeMember>().apply {
@@ -671,7 +695,7 @@ private fun TvAggregateEditor(
             Spacer(Modifier.height(10.dp))
             Text("勾选参与聚合的源或媒体库", color = palette.faint, fontSize = 12.sp)
             Spacer(Modifier.height(6.dp))
-            repo.configs.forEach { cfg ->
+            normalConfigs.forEach { cfg ->
                 val member = SearchScopeMember(cfg.id, null, cfg.name)
                 TvScopeOption(
                     text = "整个源 · ${cfg.name}",

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.dvplayer.core.CatalogLibrary
 import com.dvplayer.core.CatalogNode
 import com.dvplayer.core.CatalogShortcut
+import com.dvplayer.data.CloudCatalogRepository
 import com.dvplayer.data.CloudNodes
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.runCatchingNoCancellation
@@ -86,6 +87,10 @@ fun CloudFolderScreen(
     startNode: CatalogNode? = null,
     /** 为 null 时在本页内嵌打开媒体库（供旧调用方兼容）。 */
     onOpenLibrary: ((Long, String, Boolean) -> Unit)? = null,
+    /** 网盘查询视图：默认非隐私聚合视图；隐私会话传仅放行该源的 scoped 视图。 */
+    catalog: CloudCatalogRepository = repo.catalog,
+    /** 私有云会话归属源 id；普通会话为 null。 */
+    privateSourceId: String? = null,
 ) {
     val p = DvTheme.palette
     val context = LocalContext.current
@@ -142,7 +147,7 @@ fun CloudFolderScreen(
         state.error = null
         if (!append) state.items = emptyList()
         val result = runCatchingNoCancellation {
-            repo.catalog.page(current, cursor = cursor, limit = PAGE_LIMIT, sort = state.sort, descending = state.descending)
+            catalog.page(current, cursor = cursor, limit = PAGE_LIMIT, sort = state.sort, descending = state.descending)
         }
         if (generation != state.loadGeneration) return
         result.onSuccess {
@@ -194,7 +199,7 @@ fun CloudFolderScreen(
         // 刷新计数同理，用户在飞期间再点刷新时这一轮不能冒充那一轮。
         val revisionAtRequest = repo.catalogRevision
         val reloadAtRequest = state.reloadTick
-        runCatchingNoCancellation { repo.catalog.home() }
+        runCatchingNoCancellation { catalog.home() }
             .onSuccess {
                 state.shortcuts = it.shortcuts
                 state.libraries = it.libraries
@@ -231,6 +236,8 @@ fun CloudFolderScreen(
                 path.clear()
                 path.add(node)
             },
+            catalog = catalog,
+            privateSourceId = privateSourceId,
         )
         return
     }
@@ -496,7 +503,7 @@ fun CloudFolderScreen(
                 CloudButton("固定到首页", glyph = DvGlyph.Star, onClick = {
                     actionNode = null
                     scope.launch {
-                        runCatchingNoCancellation { repo.catalog.pin(node); state.reloadTick++ }
+                        runCatchingNoCancellation { catalog.pin(node); state.reloadTick++ }
                             .onFailure { state.error = it.message }
                     }
                 })
@@ -504,7 +511,7 @@ fun CloudFolderScreen(
                 CloudButton("取消固定", glyph = DvGlyph.Star, onClick = {
                     actionNode = null
                     scope.launch {
-                        runCatchingNoCancellation { repo.catalog.shortcut(pinned.id, "remove"); state.reloadTick++ }
+                        runCatchingNoCancellation { catalog.shortcut(pinned.id, "remove"); state.reloadTick++ }
                             .onFailure { state.error = it.message }
                     }
                 })
@@ -521,7 +528,7 @@ fun CloudFolderScreen(
                 CloudButton("扫描此目录 · ${lib.name}", glyph = DvGlyph.Refresh, onClick = {
                     actionNode = null
                     scope.launch {
-                        runCatchingNoCancellation { repo.catalog.scan(lib.id, node) }
+                        runCatchingNoCancellation { catalog.scan(lib.id, node) }
                             .onSuccess { openLibrary(lib.id, lib.name, true) }
                             .onFailure { state.error = it.message }
                     }
@@ -535,8 +542,8 @@ fun CloudFolderScreen(
                     actionNode = null
                     scope.launch {
                         runCatchingNoCancellation {
-                            repo.catalog.bind(lib.id, node)
-                            repo.catalog.scan(lib.id, node)
+                            catalog.bind(lib.id, node)
+                            catalog.scan(lib.id, node)
                         }.onSuccess { openLibrary(lib.id, lib.name, true) }
                             .onFailure { state.error = it.message }
                     }
@@ -548,6 +555,7 @@ fun CloudFolderScreen(
     createRoots?.let { roots ->
         CloudCreateLibraryDialog(
             repo = repo,
+            catalog = catalog,
             initialRoots = roots,
             scrapeAfter = createScrape,
             onDismiss = { createRoots = null },
@@ -563,6 +571,7 @@ fun CloudFolderScreen(
     addToLibNodes?.let { nodes ->
         CloudAddToLibraryDialog(
             repo = repo,
+            catalog = catalog,
             nodes = nodes,
             libraries = state.libraries,
             onDismiss = { addToLibNodes = null },
@@ -579,6 +588,7 @@ fun CloudFolderScreen(
     scrapeLibNode?.let { (lib, node) ->
         CloudScrapeModeDialog(
             repo = repo,
+            catalog = catalog,
             libraryId = lib.id,
             node = node,
             onDismiss = { scrapeLibNode = null },
@@ -592,6 +602,8 @@ fun CloudFolderScreen(
     if (shortcutManager) {
         CloudShortcutManagerDialog(
             repo = repo,
+            catalog = catalog,
+            privateSourceId = privateSourceId,
             shortcuts = state.shortcuts,
             onDismiss = { shortcutManager = false },
             onChanged = { state.reloadTick++ },

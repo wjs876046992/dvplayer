@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -150,11 +151,16 @@ fun SourceListScreen(
     onDeleteSource: (SourceConfig) -> Unit,
     /** 手动切换某条源的线路。null 表示不支持（设置页里的旧列表）。 */
     onSwitchLine: ((SourceConfig, String) -> Unit)? = null,
+    /** 长按「媒体库」标题呼出隐私入口；仅在存在存活隐藏源且流程空闲时触发。 */
+    onPrivateEntry: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val p = DvTheme.palette
-    val trouble = repo.connections.count { !it.value.ok && !it.value.offlineIndex } +
-        (repo.configs.size - repo.connections.size).coerceAtLeast(0)
+    val normalConfigs = repo.normalConfigs
+    val trouble = normalConfigs.count { cfg ->
+        val conn = repo.connections[cfg.id]
+        !sourceUsable(conn)
+    }
 
     // 线路上下文：卡片上的线路胶囊和 ⋯ 菜单都打开同一个弹层。
     var lineSheetConfig by remember { mutableStateOf<SourceConfig?>(null) }
@@ -178,7 +184,7 @@ fun SourceListScreen(
 
     // 网盘账号资料卡：只缓存展示字段（头像 Base64 / 昵称 / 会员 / 容量），离线失败保留旧值并给提示。
     // 资料按源取一次就寄存在 state 里：返回本页不重发（手动刷新按钮才重取）。
-    val cloudProfileKey = repo.configs
+    val cloudProfileKey = normalConfigs
         .filter { it.kind == "p115" || it.kind == "quark" }
         .joinToString("|") { "${it.id}:${it.kind}:${it.name}" }
     LaunchedEffect(cloudProfileKey, state.profileTick) {
@@ -188,7 +194,7 @@ fun SourceListScreen(
         ) {
             return@LaunchedEffect
         }
-        val targets = repo.configs.filter { it.kind == "p115" || it.kind == "quark" }
+        val targets = normalConfigs.filter { it.kind == "p115" || it.kind == "quark" }
         val live = targets.mapTo(mutableSetOf()) { it.id }
         state.cloudProfiles = state.cloudProfiles.filterKeys { it in live }
         state.cloudProfileErrors = state.cloudProfileErrors.filterKeys { it in live }
@@ -260,10 +266,14 @@ fun SourceListScreen(
         }
     }
 
-    val connectedKey = repo.connections.filterValues { it.ok || it.offlineIndex }.keys.sorted().joinToString(",")
+    val connectedKey = normalConfigs
+        .filter { sourceUsable(repo.connections[it.id]) }
+        .map { it.id }
+        .sorted()
+        .joinToString(",")
     // lineNames 也要进 key：只改别名时 id / kind / base / lines 都不变，
     // 不拼进去的话卡片会一直滞留旧别名。按 key 排序保证同一状态拼出同一个串。
-    val cardDataKey = repo.configs.joinToString("|") {
+    val cardDataKey = normalConfigs.joinToString("|") {
         val names = it.lineNames.entries
             .sortedBy { entry -> entry.key }
             .joinToString(",") { entry -> "${entry.key}=${entry.value}" }
@@ -274,7 +284,7 @@ fun SourceListScreen(
         // 配置 / 连接状态都没变（从源首页返回）：统计与线路别名复用缓存，
         // 不再读磁盘快照、不重发统计请求。
         if (state.loadedCardDataKey == cardDataKey) return@LaunchedEffect
-        val configs = repo.configs
+        val configs = normalConfigs
         val live = configs.map { it.id }.toSet()
         state.lineNames = state.lineNames.filterKeys { it in live }
         state.sourceCounts = state.sourceCounts.filterKeys { it in live }
@@ -334,17 +344,23 @@ fun SourceListScreen(
     LaunchedEffect(Unit) {
         if (state.snapshotLoaded) return@LaunchedEffect
         val snapshot = withContext(Dispatchers.IO) { lastPlayedStore.load() }
+            .filterKeys { !repo.isPrivateSource(it) }
         if (snapshot.isNotEmpty() && state.lastPlayedBySource.isEmpty()) {
             state.lastPlayedBySource = snapshot
         }
         state.snapshotLoaded = true
     }
-    LaunchedEffect(connectedKey, repo.connecting, repo.reconnecting) {
+    LaunchedEffect(connectedKey, repo.connecting, repo.reconnecting, repo.privacyRevision) {
         if (repo.connecting || repo.reconnecting.isNotEmpty()) return@LaunchedEffect
-        if (repo.configs.isEmpty()) return@LaunchedEffect
+        val normalIds = repo.normalConfigs.mapTo(mutableSetOf()) { it.id }
+        if (normalIds.isEmpty()) {
+            state.lastPlayedBySource = emptyMap()
+            return@LaunchedEffect
+        }
         val records = runCatching { repo.records() }.getOrDefault(emptyList())
+            .filter { !repo.isPrivateSource(it.sourceId) }
         val fresh = aggregateLastPlayed(records)
-        val live = repo.configs.mapTo(mutableSetOf()) { it.id }
+        val live = normalIds
         val merged = withContext(Dispatchers.IO) {
             // 以磁盘快照为底而不是内存状态：内存那份可能还没读到快照。
             // 这轮没回来的源（失败 / 未连接）不在 fresh 里，旧值照留；
@@ -357,12 +373,12 @@ fun SourceListScreen(
         state.lastPlayedBySource = merged
     }
 
-    // 排序只在「连接状态 / 打开记录 / 配置」变了之后重算，滚动不重排。
-    val ordered = remember(repo.configs, prefs.sort, prefs.openedRevision) {
+    // 排序只在「连接状态 / 打开记录 / 非隐私配置」变了之后重算，滚动不重排。
+    val ordered = remember(normalConfigs, prefs.sort, prefs.openedRevision) {
         when (prefs.sort) {
-            LibrarySort.Custom -> repo.configs
-            LibrarySort.Name -> repo.configs.sortedBy { it.name.lowercase() }
-            LibrarySort.Recent -> repo.configs.sortedWith(
+            LibrarySort.Custom -> normalConfigs
+            LibrarySort.Name -> normalConfigs.sortedBy { it.name.lowercase() }
+            LibrarySort.Recent -> normalConfigs.sortedWith(
                 compareByDescending<SourceConfig> { repo.connections[it.id]?.ok == true }
                     .thenByDescending { prefs.lastOpened(it.id) }
                     .thenBy { it.name.lowercase() },
@@ -371,17 +387,17 @@ fun SourceListScreen(
     }
 
     // 长按拖动排序：像手机桌面一样实时把同组卡片挤开；拖动期间只改界面预览，
-    // 松手时一次写回整份顺序并切到「自定义」排序。
+    // 松手时一次写回可见源顺序并切到「自定义」排序（隐私源原下标不动）。
     val reorder = remember(repo) {
         SourceReorderState(
             sameGroup = { a, b ->
-                val ka = repo.configs.firstOrNull { it.id == a }?.kind
-                val kb = repo.configs.firstOrNull { it.id == b }?.kind
+                val ka = repo.normalConfigs.firstOrNull { it.id == a }?.kind
+                val kb = repo.normalConfigs.firstOrNull { it.id == b }?.kind
                 SourceAddress.supportsLines(ka.orEmpty()) == SourceAddress.supportsLines(kb.orEmpty())
             },
             commitOrder = { order ->
                 prefs.chooseSort(LibrarySort.Custom)
-                repo.reorderSources(order)
+                repo.reorderVisibleSources(order)
             },
         )
     }
@@ -397,24 +413,22 @@ fun SourceListScreen(
         }
     }
 
-    // 删源后旧卡不再组合、矩形没人覆写；残留矩形被拖动指针压住时会调
-    // move(id, 已删id)——moveSource 静默 no-op，形成死区。configs 一变就把
-    // 已不存在的 id 剪掉。prune 只写 bounds（组合期无人读它），不引发重组；
-    // prune 不改 configs，LaunchedEffect 也不会循环触发。
-    LaunchedEffect(repo.configs) {
-        reorder.prune(repo.configs.mapTo(mutableSetOf()) { it.id })
+    LaunchedEffect(normalConfigs) {
+        reorder.prune(normalConfigs.mapTo(mutableSetOf()) { it.id })
     }
 
     Column(modifier = modifier.fillMaxSize()) {
         LibraryHeader(
-            total = repo.configs.size,
-            connected = repo.connections.count { it.value.ok || it.value.offlineIndex },
+            total = normalConfigs.size,
+            connected = normalConfigs.count {
+                sourceUsable(repo.connections[it.id])
+            },
             trouble = trouble,
             connecting = repo.connecting,
             view = prefs.view,
             sort = prefs.sort,
             onAdd = onAddSource,
-            onRefresh = { repo.configs.forEach { onReconnect(it.id) } },
+            onRefresh = { normalConfigs.forEach { onReconnect(it.id) } },
             onToggleView = {
                 // 先清旧版式的矩形再切视图。放在点击回调里保证早于视图状态
                 // 变化、也早于新版式布局回写；若改挂声明式副作用，副作用与
@@ -423,10 +437,13 @@ fun SourceListScreen(
                 prefs.toggleView()
             },
             onSort = { prefs.chooseSort(it) },
+            onTitleLongPress = {
+                if (repo.liveHiddenConfigs.isNotEmpty()) onPrivateEntry()
+            },
         )
 
         when {
-            repo.configs.isEmpty() && repo.ready -> {
+            normalConfigs.isEmpty() && repo.ready -> {
                 EmptySourceHint(onAddSource, Modifier.weight(1f))
             }
 
@@ -480,7 +497,7 @@ fun SourceListScreen(
         }
     }
 
-    lineSheetConfig?.let { config ->
+    lineSheetConfig?.takeIf { !repo.isPrivateSource(it.id) }?.let { config ->
         LineSheet(
             config = config,
             onDismiss = { lineSheetConfig = null },
@@ -506,6 +523,7 @@ private fun LibraryHeader(
     onRefresh: () -> Unit,
     onToggleView: () -> Unit,
     onSort: (LibrarySort) -> Unit,
+    onTitleLongPress: () -> Unit = {},
 ) {
     val p = DvTheme.palette
     // 顶栏是页面 chrome，宽屏也铺满整个窗口（标题贴左、工具条贴右），
@@ -524,10 +542,19 @@ private fun LibraryHeader(
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                val haptic = LocalHapticFeedback.current
                 Text(
                     "媒体库",
                     style = DvType.PageTitle,
                     color = p.text,
+                    modifier = Modifier.pointerInput(Unit) {
+                        detectTapGestures(
+                            onLongPress = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onTitleLongPress()
+                            },
+                        )
+                    },
                 )
                 Text(
                     text = buildString {
@@ -953,7 +980,7 @@ private class SourceReorderState(
 
     /**
      * 剪掉已不存在的 id 的矩形。删源后旧卡不再组合，矩形没人覆写；残留下来
-     * 会被拖动中心命中，形成死区。repo.configs 变化时调用。
+     * 会被拖动中心命中，形成死区。可见源列表变化时调用。
      */
     fun prune(live: Set<String>) {
         val stale = bounds.keys.filterNot { it in live }

@@ -12,8 +12,7 @@
         WindowStartupLocation="CenterOwner"
         FontFamily="{StaticResource AppFont}"
         Foreground="{DynamicResource TextBrush}"
-        TextOptions.TextFormattingMode="Display"
-        PreviewMouseLeftButtonDown="OnWindowMouseDown">
+        TextOptions.TextFormattingMode="Display">
 
   <Window.Resources>
     <!-- 图标格：发丝边框 + 卡片底色，悬停只提亮一层，和服务器卡片同一语言。 -->
@@ -52,10 +51,16 @@
     </Style>
   </Window.Resources>
 
-  <Grid Margin="24">
+  <Grid>
+    <!-- 遮罩层：撑满 owner 窗口的半透明黑，把弹窗和背后页面视觉隔离；
+         弹窗是模态的，owner 已禁用，遮罩不承接点击。owner 缺失时收起。 -->
+    <Border x:Name="ScrimRoot" Background="#61000000" CornerRadius="9" />
     <Border Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource LineBrush}"
             BorderThickness="1"
+            Width="512"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
             CornerRadius="{StaticResource TokenRadiusCard}">
       <Border.Effect>
         <!-- 投影调到与线路选择器 LinePopup 同级（0.35）：原来 0.55 纯黑太重，

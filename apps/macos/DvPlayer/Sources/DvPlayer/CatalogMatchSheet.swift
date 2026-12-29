@@ -9,6 +9,7 @@ private struct CatalogPreviewThumb: View {
     let path: String
     var width: CGFloat = 64
     var height: CGFloat = 96
+    var catalogSources: [SourceConfig]? = nil
 
     @State private var image: NSImage?
     @State private var failed = false
@@ -34,7 +35,8 @@ private struct CatalogPreviewThumb: View {
             guard !path.isEmpty else { failed = true; return }
             do {
                 let local = try await MacCatalogClient.preview(
-                    state: state, id: libraryId, path: path, asset: asset)
+                    state: state, id: libraryId, path: path, asset: asset,
+                    sourcesOverride: catalogSources)
                 guard !Task.isCancelled else { return }
                 if let loaded = NSImage(contentsOfFile: local) {
                     image = loaded
@@ -58,6 +60,7 @@ struct CatalogMatchSheet: View {
     let row: CatalogRow
     let postersOnly: Bool
     let onApplied: () -> Void
+    var catalogSources: [SourceConfig]? = nil
 
     @State private var name: String
     @State private var year: String
@@ -79,11 +82,13 @@ struct CatalogMatchSheet: View {
     @State private var retryVisible = false
 
     init(libraryId: Int64, row: CatalogRow, postersOnly: Bool,
+         catalogSources: [SourceConfig]? = nil,
          onApplied: @escaping () -> Void) {
         self.libraryId = libraryId
         self.row = row
         self.postersOnly = postersOnly
         self.onApplied = onApplied
+        self.catalogSources = catalogSources
         _name = State(initialValue: row.title.isEmpty ? row.node.name : row.title)
         _year = State(initialValue: row.year.map(String.init) ?? "")
         _code = State(initialValue: row.matchedId.map(String.init) ?? "")
@@ -295,7 +300,8 @@ struct CatalogMatchSheet: View {
                 } label: {
                     HStack(alignment: .top, spacing: 14) {
                         CatalogPreviewThumb(libraryId: libraryId, asset: row.asset,
-                                            path: candidate.posterPath ?? "")
+                                            path: candidate.posterPath ?? "",
+                                            catalogSources: catalogSources)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
                                 Text(candidate.title ?? "未命名")
@@ -360,7 +366,8 @@ struct CatalogMatchSheet: View {
                     resetApplyState()
                 } label: {
                     HStack(alignment: .top, spacing: 14) {
-                        CatalogPreviewThumb(libraryId: libraryId, asset: row.asset, path: poster.path)
+                        CatalogPreviewThumb(libraryId: libraryId, asset: row.asset, path: poster.path,
+                                            catalogSources: catalogSources)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
                                 Text(languageName(poster.language))
@@ -504,7 +511,8 @@ struct CatalogMatchSheet: View {
             if postersOnly {
                 let tmdb = enteredTmdb ?? row.matchedId ?? 0
                 let rows = try await MacCatalogClient.posters(
-                    state: state, id: libraryId, asset: row.asset, kind: kind, tmdb: tmdb)
+                    state: state, id: libraryId, asset: row.asset, kind: kind, tmdb: tmdb,
+                    sourcesOverride: catalogSources)
                 guard token == generation else { return }
                 chosenTmdb = tmdb
                 chosenPosterPath = nil
@@ -519,7 +527,7 @@ struct CatalogMatchSheet: View {
                     title: name.trimmingCharacters(in: .whitespacesAndNewlines),
                     year: year.trimmingCharacters(in: .whitespaces).isEmpty
                         ? nil : Int(year.trimmingCharacters(in: .whitespaces)),
-                    tmdb: enteredTmdb)
+                    tmdb: enteredTmdb, sourcesOverride: catalogSources)
                 guard token == generation else { return }
                 chosenTmdb = nil
                 chosenPosterPath = nil
@@ -560,13 +568,14 @@ struct CatalogMatchSheet: View {
                 try await MacCatalogClient.applyPoster(
                     state: state, id: libraryId, asset: row.asset, revision: row.revision,
                     kind: kind, tmdb: tmdb, path: unlock ? nil : chosenPosterPath,
-                    wholeGroup: multiple && wholeGroup)
+                    wholeGroup: multiple && wholeGroup, sourcesOverride: catalogSources)
             } else {
                 guard let tmdb = chosenTmdb else { return }
                 try await MacCatalogClient.applyMatch(
                     state: state, id: libraryId, asset: row.asset, revision: row.revision,
                     kind: kind, tmdb: tmdb, artwork: artwork,
-                    lockMatch: lockMatch, wholeGroup: multiple && wholeGroup)
+                    lockMatch: lockMatch, wholeGroup: multiple && wholeGroup,
+                    sourcesOverride: catalogSources)
             }
             onApplied()
             dismiss()

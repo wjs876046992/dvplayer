@@ -257,11 +257,22 @@ struct DetailPage: View {
 
     // MARK: - 主体
 
+    private func folderCatalogSources(for detail: MediaDetail) -> [SourceConfig]? {
+        if let privateId = state.privateScopeId,
+           detail.id.hasPrefix(privateId + ":"),
+           let source = state.settings.sources.first(where: { $0.id == privateId }) {
+            return [source]
+        }
+        return state.normalSources
+    }
+
     private var content: some View {
         Group {
             if let detail, detail.kind == "folder" {
                 // 网盘 / 文件目录不是剧集：直接进文件浏览器，别再画空的选集行。
-                CloudFolderBrowser(itemId: detail.id, title: detail.title, onBack: onBack)
+                // 隐私会话内且目录属于当前会话源时只放行这一个云源，否则只放行非隐私云源。
+                CloudFolderBrowser(itemId: detail.id, title: detail.title, onBack: onBack,
+                                   catalogSources: folderCatalogSources(for: detail))
             } else {
                 detailContent
             }
@@ -1131,16 +1142,17 @@ struct DetailPage: View {
     }
 
     private var availableVersionRows: [ItemSource] {
-        guard versionTargetId == currentVersionTarget else { return [] }
+        guard let target = currentVersionTarget, versionTargetId == target else { return [] }
         let rows = versionRows.isEmpty ? (versionTargetId.flatMap { versionCache[$0] } ?? []) : versionRows
-        return rows.filter(\.available)
+        return filterPrivateVersions(rows, detailId: target).filter(\.available)
     }
 
     private var versionListRows: [ItemSource] {
-        guard versionTargetId == currentVersionTarget else { return [] }
-        return versionRows.isEmpty
+        guard let target = currentVersionTarget, versionTargetId == target else { return [] }
+        let rows = versionRows.isEmpty
             ? (versionTargetId.flatMap { versionCache[$0] } ?? [])
             : versionRows
+        return filterPrivateVersions(rows, detailId: target)
     }
 
     private var versionLoadKey: String {
@@ -1251,7 +1263,18 @@ struct DetailPage: View {
         }
     }
 
+    /// 常规版本 / 资源过滤：排除隐私源行；只有当前隐私会话与详情自身源前缀一致时
+    /// 才保留该隐私源自己的行（其它隐私源仍排除）。
+    private func filterPrivateVersions(_ rows: [ItemSource], detailId: String) -> [ItemSource] {
+        PrivacyFilterRules.filterVersionRows(
+            rows,
+            privateSourceIds: state.privateSourceIdSet,
+            allowedPrivateSourceId: state.privateScopeId,
+            detailItemId: detailId)
+    }
+
     private func applyVersionRows(_ target: String, _ rows: [ItemSource]) {
+        let rows = filterPrivateVersions(rows, detailId: target)
         if versionTargetId != target {
             versionTargetId = target
             pickedVersion = nil
@@ -1294,7 +1317,7 @@ struct DetailPage: View {
                 }
             }
         }
-        return out
+        return filterPrivateVersions(out, detailId: detail.id)
     }
 
     private static func isNetworkUnavailable(_ error: String?) -> Bool {
@@ -1335,7 +1358,8 @@ struct DetailPage: View {
         // 第二步：完整跨源版本；离线源用运行期缓存补不可用行。
         if let full = try? await core.itemSources(target, currentOnly: false), !full.isEmpty,
            seq == versionSeq, currentVersionTarget == target {
-            let augmented = detail.map { augmentOffline(full, detail: $0) } ?? full
+            let augmented = filterPrivateVersions(
+                detail.map { augmentOffline(full, detail: $0) } ?? full, detailId: target)
             versionCache[target] = augmented
             applyVersionRows(target, augmented)
         }
@@ -1595,7 +1619,7 @@ struct DetailPage: View {
     /// 多版本：Ask 模式且无续播时先打开版本菜单；用户选过的版本用它的条目 id。
     private func play(_ target: String, startSeconds: Double?, bypassAsk: Bool = false) {
         let targetVersion = versionTargetId == target
-            ? (versionCache[target] ?? versionRows)
+            ? filterPrivateVersions(versionCache[target] ?? versionRows, detailId: target)
             : []
         let available = targetVersion.filter(\.available)
         if !bypassAsk, target == versionTargetId,
@@ -1999,7 +2023,7 @@ struct DetailPage: View {
                 let sourcesTarget = effectiveId
                 if let loaded = try? await core.itemSources(sourcesTarget),
                    version == loadVersion, sourcesTarget == effectiveId {
-                    sources = loaded
+                    sources = filterPrivateVersions(loaded, detailId: effectiveId)
                     await loadCrossSourceEpisodeProgress(version: version)
                 }
                 state.showToast(target ? "已标记为看过" : "已标记为未看")
@@ -2540,9 +2564,10 @@ struct DetailPage: View {
             target, currentOnly: state.settings.disableCrossSource)) ?? []
         guard version == loadVersion, target == effectiveId else { return }
         if let detail, !state.settings.disableCrossSource {
-            sources = augmentOffline(loaded, detail: detail)
+            sources = filterPrivateVersions(augmentOffline(loaded, detail: detail),
+                                            detailId: target)
         } else {
-            sources = loaded
+            sources = filterPrivateVersions(loaded, detailId: target)
         }
         // 「资源」一到就能判断别的源有没有看得更多；剧集要再找同一集。
         // 合并在 loadCrossSourceEpisodeProgress 里统一做一次，免得日志重复。

@@ -116,16 +116,17 @@ fun SearchScreen(
     var selectTick by remember { mutableStateOf(0) }
 
     val scopePrefs = repo.searchScopePrefs
-    val sourceIds = remember(repo.configs) { repo.configs.mapTo(HashSet()) { it.id } }
-    val sourceNames = remember(repo.configs) { repo.configs.associate { it.id to it.name } }
+    val normalConfigs = repo.normalConfigs
+    val sourceIds = remember(normalConfigs) { normalConfigs.mapTo(HashSet()) { it.id } }
+    val sourceNames = remember(normalConfigs) { normalConfigs.associate { it.id to it.name } }
     val plan: SearchScopePlan = remember(
         scopePrefs.selection, scopePrefs.aggregates, scopePrefs.disableCrossSource,
-        repo.configs, selectTick,
+        normalConfigs, selectTick, repo.privacyRevision,
     ) {
         scopePrefs.resolve(
             sourceIds = sourceIds,
             sourceNames = sourceNames,
-            lastSourceId = repo.configs.firstOrNull()?.id,
+            lastSourceId = normalConfigs.firstOrNull()?.id,
         )
     }
     val browsingAll = plan.sources.isEmpty() && plan.libraries.isEmpty() && plan.crossSource
@@ -133,7 +134,7 @@ fun SearchScreen(
     suspend fun loadLibrariesIfNeeded() {
         if (librariesLoaded) return
         val server = repo.libraries
-            .filter { it.category != "cloud" && it.category != "hidden" }
+            .filter { it.category != "cloud" && it.category != "hidden" && it.sourceId in sourceIds }
             .map { lib ->
                 ScopeLibraryItem(
                     sourceId = lib.sourceId,
@@ -159,11 +160,11 @@ fun SearchScreen(
         librariesLoaded = true
     }
 
-    LaunchedEffect(repo.catalogRevision) {
+    LaunchedEffect(repo.catalogRevision, repo.privacyRevision) {
         librariesLoaded = false
         libraries = emptyList()
     }
-    LaunchedEffect(scopeDialog, repo.catalogRevision) {
+    LaunchedEffect(scopeDialog, repo.catalogRevision, repo.privacyRevision) {
         if (scopeDialog) runCatching { loadLibrariesIfNeeded() }
     }
 
@@ -230,21 +231,37 @@ fun SearchScreen(
         } else {
             loadingMore = true
         }
+        val normalPlan = repo.buildNormalDiscoverPlan(plan)
+        if (normalPlan.localEmpty) {
+            results = emptyList()
+            searching = false
+            loadingMore = false
+            searched = true
+            error = null
+            failures = emptyList()
+            hasMore = false
+            searchOffset = 0
+            nextCursor = null
+            lastMeta = null
+            coverage = null
+            return
+        }
         runCatchingNoCancellation {
             repo.discover(
                 query = q,
-                sources = plan.sources,
-                libraries = plan.libraries,
+                sources = normalPlan.sources,
+                libraries = normalPlan.libraries,
                 offset = requestOffset,
                 limit = SEARCH_LIMIT,
                 cursor = requestCursor,
             )
         }.onSuccess { result ->
             if (generation != searchGeneration) return
+            val normalItems = result.items.filter { !repo.isPrivateSource(it.sourceId) }
             results = if (reset) {
-                result.items.distinctBy { it.id }
+                normalItems.distinctBy { it.id }
             } else {
-                (results + result.items).distinctBy { it.id }
+                (results + normalItems).distinctBy { it.id }
             }
             searchOffset = requestOffset + SEARCH_LIMIT
             nextCursor = result.nextCursor
@@ -273,7 +290,7 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(query, plan, selectTick, repo.catalogRevision) {
+    LaunchedEffect(query, plan, selectTick, repo.catalogRevision, repo.privacyRevision) {
         runSearch(reset = true)
     }
 
@@ -285,11 +302,17 @@ fun SearchScreen(
         repeat(30) {
             delay(1200)
             if (generation != searchGeneration) return@LaunchedEffect
+            val normalPlan = repo.buildNormalDiscoverPlan(plan)
+            if (normalPlan.localEmpty) {
+                results = emptyList()
+                hasMore = false
+                return@LaunchedEffect
+            }
             val resp = runCatchingNoCancellation {
                 repo.discover(
                     query = q,
-                    sources = plan.sources,
-                    libraries = plan.libraries,
+                    sources = normalPlan.sources,
+                    libraries = normalPlan.libraries,
                     offset = 0,
                     limit = SEARCH_LIMIT,
                     cursor = null,
@@ -585,7 +608,7 @@ private fun SearchScopeSheet(
             Text("跨源聚合已关闭；最多只查当前源。", style = DvType.Micro, color = p.warning)
         }
         FieldLabel("按源搜索")
-        repo.configs.forEach { cfg ->
+        repo.normalConfigs.forEach { cfg ->
             CloudButton(
                 text = "整个源 · ${cfg.name}",
                 primary = selection.kind == SearchScopeKinds.Source && selection.sourceId == cfg.id,
@@ -629,8 +652,8 @@ private fun SearchScopeSheet(
                     prefs.select(
                         SearchScopeSelection(
                             kind = SearchScopeKinds.Source,
-                            sourceId = repo.configs.firstOrNull()?.id,
-                            title = repo.configs.firstOrNull()?.name,
+                            sourceId = repo.normalConfigs.firstOrNull()?.id,
+                            title = repo.normalConfigs.firstOrNull()?.name,
                         ),
                     )
                 }
@@ -725,7 +748,7 @@ private fun SearchAggregateEditor(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text("包含的库（勾「整个源」表示该源的全部库）", style = DvType.Micro, color = p.muted, modifier = Modifier.padding(top = 8.dp))
-                repo.configs.forEach { cfg ->
+                repo.normalConfigs.forEach { cfg ->
                     val whole = SearchScopeMember(cfg.id, null, "整个源")
                     val wholeOn = members.any { it.sourceId == cfg.id && it.libraryId == null }
                     Row(

@@ -52,7 +52,7 @@ struct SourcesPage: View {
     /// 线路选择器（和点卡片胶囊走同一个 popover）。
     private func openLinePickerForScreenshot() {
         guard linePickerId == nil,
-              let config = state.settings.sources.first(where: { $0.allLines.count > 1 })
+              let config = state.normalSources.first(where: { $0.allLines.count > 1 })
         else { return }
         openLinePicker(config)
     }
@@ -64,8 +64,8 @@ struct SourcesPage: View {
     }
 
     private var groupedSources: [SourceGroup] {
-        let servers = state.settings.sources.filter { Self.groupTitle(for: $0.kind) == "媒体服务器" }
-        let storage = state.settings.sources.filter { Self.groupTitle(for: $0.kind) != "媒体服务器" }
+        let servers = state.normalSources.filter { Self.groupTitle(for: $0.kind) == "媒体服务器" }
+        let storage = state.normalSources.filter { Self.groupTitle(for: $0.kind) != "媒体服务器" }
         var groups: [SourceGroup] = []
         if !servers.isEmpty { groups.append(SourceGroup(title: "媒体服务器", sources: servers)) }
         if !storage.isEmpty { groups.append(SourceGroup(title: "本地与网络存储", sources: storage)) }
@@ -74,11 +74,11 @@ struct SourcesPage: View {
 
     /// 卡片数据（别名 / 统计）的加载键：源或连接状态一变就重新读。
     private var cardDataKey: String {
-        let sources = state.settings.sources
+        let sources = state.normalSources
             .map { "\($0.id)|\($0.kind)|\($0.base)|\($0.lines?.joined(separator: ",") ?? "")" }
             .joined(separator: ";")
-        let ok = state.connections.filter(\.ok).map(\.id).sorted().joined(separator: ",")
-        return sources + "#" + ok + "#\(state.connecting)#\(state.pendingConnections.count)"
+        let ok = state.normalConnections.filter(\.ok).map(\.id).sorted().joined(separator: ",")
+        return sources + "#" + ok + "#\(state.connecting)#\(state.pendingConnections.count)#\(state.privacyStoreHealthy)"
     }
 
     /// 卡片上的一行地址：多目录时显示数量 + 第一个路径；多线路时显示线路数。
@@ -105,7 +105,7 @@ struct SourcesPage: View {
             VStack(alignment: .leading, spacing: 18) {
                 header
 
-                if state.settings.sources.isEmpty && !isEditing {
+                if state.normalSources.isEmpty && !isEditing {
                     emptyState
                 } else {
                     // 卡片宽度跟着列宽走：窗口越宽列越多（每列最少 300），
@@ -138,8 +138,9 @@ struct SourcesPage: View {
                                             draggingId: $draggingId,
                                             dropTargetId: $dropTargetId,
                                             move: { id, target in
-                                                guard let from = state.settings.sources.first(where: { $0.id == id }),
-                                                      let to = state.settings.sources.first(where: { $0.id == target }),
+                                                guard !state.isPrivateSource(id), !state.isPrivateSource(target),
+                                                      let from = state.normalSources.first(where: { $0.id == id }),
+                                                      let to = state.normalSources.first(where: { $0.id == target }),
                                                       Self.groupTitle(for: from.kind) == Self.groupTitle(for: to.kind)
                                                 else { return }
                                                 state.moveSource(id, to: target)
@@ -223,7 +224,7 @@ struct SourcesPage: View {
     /// 已删除的源发统计请求。所以每个 await 之后、写入之前都查一次取消。
     @MainActor
     private func loadCardData() async {
-        let configs = state.settings.sources
+        let configs = state.normalSources
         let live = Set(configs.map(\.id))
         lineNames = lineNames.filter { live.contains($0.key) }
         sourceCounts = sourceCounts.filter { live.contains($0.key) }
@@ -316,7 +317,12 @@ struct SourcesPage: View {
 
     private var header: some View {
         HStack(alignment: .center) {
+            // 长按手势只挂在标题自身，不挂在含「重新连接 / 添加」按钮的整个 HStack。
             PageTitle(text: "服务器")
+                .contentShape(Rectangle())
+                .onLongPressGesture(minimumDuration: 0.5, maximumDistance: 10) {
+                    state.openPrivateList()
+                }
 
             Spacer()
 
@@ -534,7 +540,8 @@ struct SourcesPage: View {
         }
         .onHover { inside in
             if inside {
-                hoveredId = config.id
+                // 弹层开着时背景不响应 hover（子窗口压不住下层 tracking area）。
+                if !state.overlayActive { hoveredId = config.id }
                 NSCursor.pointingHand.push()
             } else {
                 if hoveredId == config.id { hoveredId = nil }
@@ -804,6 +811,8 @@ struct SourcesPage: View {
     }
 
     private func beginEdit(_ config: SourceConfig) {
+        // 普通编辑入口绝不打开已隐藏源；隐藏源管理收在隐私入口里。
+        guard !state.isPrivateSource(config.id) else { return }
         // 已有自定义源走专用管理弹层，不改用普通服务器编辑表单。
         if config.kind == "custom" {
             state.customSheet = CustomSheetRequest(config: config)

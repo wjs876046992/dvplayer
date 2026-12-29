@@ -9,6 +9,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.dvplayer.core.DvClientInfo
 import com.dvplayer.data.trakt.TraktAccess
+import com.dvplayer.ui.tv.TV_DETAIL_PRIVATE_SESSION_EXTRA
 import com.dvplayer.ui.tv.TvApp
 import com.dvplayer.ui.tv.TvDensityScale
 import com.dvplayer.ui.tv.TvKeyHook
@@ -63,6 +64,14 @@ class MainActivity : ComponentActivity() {
                                 .putExtra("item", itemId),
                         )
                         // 页级转场兜底注册（API 34+ 空操作，详情页已自注册 OPEN）。
+                        TvTransitions.openDetail(this)
+                    },
+                    onOpenPrivateDetail = { itemId, privateSourceId ->
+                        startActivity(
+                            android.content.Intent(this, TvDetailActivity::class.java)
+                                .putExtra("item", itemId)
+                                .putExtra(TV_DETAIL_PRIVATE_SESSION_EXTRA, privateSourceId),
+                        )
                         TvTransitions.openDetail(this)
                     },
                     onPlayItem = { itemId ->

@@ -13,14 +13,19 @@
         FontFamily="{StaticResource AppFont}"
         Foreground="{DynamicResource TextBrush}"
         TextOptions.TextFormattingMode="Display"
-        PreviewMouseLeftButtonDown="OnWindowMouseDown"
         FocusManager.FocusedElement="{Binding ElementName=CancelButton}">
 
   <!-- 和界面同一套深色圆角卡片：系统 MessageBox 是浅色的，在深色 app 里很扎眼。 -->
-  <Grid Margin="24">
+  <Grid>
+    <!-- 遮罩层：撑满 owner 窗口的半透明黑，把弹窗和背后页面视觉隔离；
+         弹窗是模态的，owner 已禁用，遮罩不承接点击。owner 缺失时收起。 -->
+    <Border x:Name="ScrimRoot" Background="#61000000" CornerRadius="9" />
     <Border Background="{DynamicResource SurfaceBrush}"
             BorderBrush="{DynamicResource LineBrush}"
             BorderThickness="1"
+            Width="464"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Center"
             CornerRadius="{StaticResource TokenRadiusCard}">
       <Border.Effect>
         <!-- 与类型选择对话框同一档（0.35），不再 55% 重黑。 -->

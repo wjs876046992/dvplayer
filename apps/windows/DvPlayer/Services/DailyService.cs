@@ -517,6 +517,7 @@ public static class DailyService
 
         var wantsSeries = item.IsSeries;
         var pool = result.Data.Items.Where(candidate =>
+            !AppServices.Instance.IsPrivateSource(candidate.SourceId)).Where(candidate =>
         {
             var kind = candidate.Kind.ToLowerInvariant();
             return wantsSeries
@@ -588,7 +589,7 @@ public static class DailyService
     {
         try
         {
-            return AppServices.Instance.Settings.Sources.Select(s => s.Id).ToList();
+            return AppServices.Instance.NormalSources.Select(s => s.Id).ToList();
         }
         catch (Exception)
         {

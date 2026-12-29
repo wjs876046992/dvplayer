@@ -154,6 +154,8 @@ fun DetailScreen(
     onPlay: (String, String?, Boolean, String?, Long?) -> Unit,
     /** 「资源」卡点其它源：切到那个源的详情（桌面 SourceCard 同行为）。 */
     onOpenDetail: (String) -> Unit,
+    /** 当前内存隐私会话源 id：仅当条目属于该源时放行该源自己的版本行，其余情况为 null。 */
+    privateSessionSourceId: String? = null,
     /** 打开下载管理弹层（下载钮入队后 / 点进行中或已完成的任务时）。 */
     onOpenDownloads: () -> Unit = {},
 ) {
@@ -166,6 +168,7 @@ fun DetailScreen(
         onBack = onBack,
         onPlay = onPlay,
         onOpenDetail = onOpenDetail,
+        privateSessionSourceId = privateSessionSourceId,
         onOpenDownloads = onOpenDownloads,
     )
 }
@@ -177,6 +180,7 @@ private fun DetailBody(
     onBack: () -> Unit,
     onPlay: (String, String?, Boolean, String?, Long?) -> Unit,
     onOpenDetail: (String) -> Unit,
+    privateSessionSourceId: String?,
     onOpenDownloads: () -> Unit = {},
 ) {
     val p = DvTheme.palette
@@ -391,7 +395,10 @@ private fun DetailBody(
             val loaded = if (rows.isNotEmpty()) {
                 rows
             } else {
-                runCatchingNoCancellation { repo.detailVersions(playTargetId, currentOnly) }
+                runCatchingNoCancellation {
+                    if (privateSessionSourceId == null) repo.detailVersions(playTargetId, currentOnly)
+                    else repo.detailVersions(playTargetId, currentOnly, privateSessionSourceId)
+                }
                     .getOrDefault(emptyList())
             }
             if (loaded.isEmpty()) {
@@ -427,7 +434,7 @@ private fun DetailBody(
 
     LaunchedEffect(
         versionTargetId, currentOnly, playbackRevision, resumeEpisodeId,
-        episodes.size, detail?.tmdbId, detail?.kind, selectedSeasonId, versionTick,
+        episodes.size, detail?.tmdbId, detail?.kind, selectedSeasonId, versionTick, privateSessionSourceId,
     ) {
         // 指纹与 effect 键同一组值：全部没变（Detail→Detail 返回本页）→ 复用
         // 寄存的资源列表，不重发。失败不推进指纹，下次进入再试；失败期间
@@ -437,11 +444,12 @@ private fun DetailBody(
             append(playbackRevision); append('|'); append(resumeEpisodeId); append('|')
             append(episodes.size); append('|'); append(detail?.tmdbId); append('|')
             append(detail?.kind); append('|'); append(selectedSeasonId); append('|')
-            append(versionTick)
+            append(versionTick); append('|'); append(privateSessionSourceId)
         }
         if (state.versionsLoadedKey == versionsKey) return@LaunchedEffect
         runCatchingNoCancellation {
-            repo.detailVersions(versionTargetId, currentOnly)
+            if (privateSessionSourceId == null) repo.detailVersions(versionTargetId, currentOnly)
+            else repo.detailVersions(versionTargetId, currentOnly, privateSessionSourceId)
         }.onSuccess { rows ->
             sources = rows
             if (rows.isNotEmpty()) {

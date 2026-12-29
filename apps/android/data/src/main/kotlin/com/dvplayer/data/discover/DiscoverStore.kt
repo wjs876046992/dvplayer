@@ -114,14 +114,14 @@ class DiscoverStore(
         current(item.id)
     }
 
-    private suspend fun matchOne(item: DiscoverItem): Pair<String, String>? {
+    internal suspend fun matchOne(item: DiscoverItem): Pair<String, String>? {
         val result: SearchResult = runCatchingNoCancellation { repo.search(item.title) }.getOrNull() ?: return null
         val wantedKind = if (item.kind == DiscoverKind.Tv) {
             setOf("series", "tv", "folder")
         } else {
             setOf("movie", "folder")
         }
-        val candidates = result.items.filter { it.kind.lowercase() in wantedKind }
+        val candidates = result.items.filter { it.kind.lowercase() in wantedKind && !repo.isPrivateSource(it.sourceId) }
         val key = DiscoverApi.normalizeTitle(item.title)
         val year = item.year?.toIntOrNull()
         // 先看同名 + 年份差 ≤1，再退到同名 / 互相包含。

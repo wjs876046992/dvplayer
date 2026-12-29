@@ -176,7 +176,11 @@ public partial class IptvPage : Page
         // 频道列表是页面主体，必须留住大部分视口（虚拟化列表要有独立视口才生效）。
         SizeChanged += (_, _) => UpdateTopAreaMaxHeight();
         // 编辑浮层开着时切走页面：摘掉 resize 重挂，不留悬挂引用。
-        Unloaded += (_, _) => DetachOverlayResize();
+        Unloaded += (_, _) =>
+        {
+            DetachOverlayResize();
+            RestoreEditorOverlayToPage();
+        };
         UpdateTopAreaMaxHeight();
         _searchTimer.Tick += (_, _) =>
         {
@@ -704,9 +708,7 @@ public partial class IptvPage : Page
         IntervalCombo.SelectedItem = options.FirstOrDefault(o => o.Minutes == sub.RefreshMinutes);
         EditorError.Visibility = Visibility.Collapsed;
         EditorScroll.ScrollToTop();
-        EditorOverlay.Visibility = Visibility.Visible;
-        LayoutEditorOverlayToWindow();
-        AttachOverlayResize();
+        ReparentEditorOverlayToHost();
     }
 
     /// <summary>直播页的「添加」直接展开订阅表单，不再弹通用类型框。</summary>
@@ -729,35 +731,60 @@ public partial class IptvPage : Page
     private void CloseEditor()
     {
         DetachOverlayResize();
-        EditorOverlay.Visibility = Visibility.Collapsed;
+        RestoreEditorOverlayToPage();
     }
 
-    /// <summary>浮层扩到整个应用窗口：ContentFrame 左边距让侧栏、上边距让顶栏，
-    /// 页面根网格自己还有 32/18 边距——固定负边距盖不全这些（口径和服务器页
-    /// LayoutFormOverlayToWindow 一致：居中和投影要相对应用窗口，而不是页面
-    /// 内容区）。显示时量页面根网格在窗口坐标里的 rect，用负边距一次补平盖满整窗；
-    /// 卡片高度同时跟窗口收，矮窗口里固定上限会顶出窗口外。</summary>
-    private void LayoutEditorOverlayToWindow()
+    /// <summary>浮层原驻页面容器与序号：reparent 时记下，收起 / 导航时放回。</summary>
+    private Panel? _overlayPageHost;
+    private int _overlayPageIndex;
+
+    /// <summary>浮层挪到窗口级宿主层（和服务器页 FormOverlay 同一机制）：
+    /// 页面里的浮层被 ContentFrame 裁剪，负边距盖不住侧栏 / 顶栏；宿主层
+    /// stretch 即整窗覆盖并自动跟窗口 resize。卡片高度上限仍按窗口收，
+    /// 矮窗口里不致于把标题行顶进顶栏带。</summary>
+    private void ReparentEditorOverlayToHost()
     {
-        var window = Window.GetWindow(this);
-        // 量页面根网格（随页面一起布局，浮层 Collapsed 时也有 rect）而不是浮层
-        // 自己：浮层未布局时 ActualWidth 还是 0，量不到。
-        var root = System.Windows.Media.VisualTreeHelper.GetParent(EditorOverlay)
-                   as FrameworkElement;
-        if (window is null || root is null || root.ActualWidth <= 0) return;
-        var topLeft = root.TranslatePoint(new Point(0, 0), window);
-        var topRight = root.TranslatePoint(new Point(root.ActualWidth, 0), window);
-        EditorOverlay.Margin = new Thickness(
-            -topLeft.X, -topLeft.Y,
-            -(window.ActualWidth - topRight.X), 0);
-        // 上限再让开顶栏（52）：卡片相对整窗居中，顶边至少落在顶栏下，
-        // 矮窗口里不致于把标题行顶进顶栏带（顶栏画在浮层上面）。
-        EditorCard.MaxHeight = Math.Min(800, window.ActualHeight - 104);
+        if (Window.GetWindow(this) is not MainWindow mw || mw.OverlayHost is null) return;
+        if (!ReferenceEquals(EditorOverlay.Parent, mw.OverlayHost))
+        {
+            if (EditorOverlay.Parent is Panel pageHost)
+            {
+                _overlayPageHost = pageHost;
+                _overlayPageIndex = pageHost.Children.IndexOf(EditorOverlay);
+                pageHost.Children.Remove(EditorOverlay);
+            }
+            mw.OverlayHost.Children.Add(EditorOverlay);
+        }
+        EditorOverlay.Margin = new Thickness(0);
+        EditorOverlay.Visibility = Visibility.Visible;
+        UpdateEditorCardMaxHeight();
+        AttachOverlayResize();
     }
 
-    /// <summary>resize 重挂挂在哪个窗口上（null = 没挂）。LayoutEditorOverlayToWindow
-    /// 是一次性量测：浮层开着拖窗口边框 / 跨屏 DPI 变化都不会重算，尺寸会 stale。
-    /// 浮层打开时挂、收起或页面卸载时摘，不留悬挂引用。</summary>
+    /// <summary>浮层移回页面原容器并收起（收起表单、页面卸载都走这里）。</summary>
+    private void RestoreEditorOverlayToPage()
+    {
+        EditorOverlay.Visibility = Visibility.Collapsed;
+        if (EditorOverlay.Parent is not Panel host) return;
+        if (_overlayPageHost is null) return;
+        // 先确认落点再摘除：避免「已从宿主层摘掉却没处可放」的孤儿态。
+        host.Children.Remove(EditorOverlay);
+        var idx = Math.Clamp(_overlayPageIndex, 0, _overlayPageHost.Children.Count);
+        _overlayPageHost.Children.Insert(idx, EditorOverlay);
+        _overlayPageHost = null;
+    }
+
+    private void UpdateEditorCardMaxHeight()
+    {
+        if (Window.GetWindow(this) is { } w)
+        {
+            EditorCard.MaxHeight = Math.Min(800, w.ActualHeight - 104);
+        }
+    }
+
+    /// <summary>resize 重挂挂在哪个窗口上（null = 没挂）。宿主层尺寸自动跟窗，
+    /// 这里只补卡片 MaxHeight 一个按窗口收的量。浮层打开时挂、收起或页面
+    /// 卸载时摘，不留悬挂引用。</summary>
     private Window? _overlayResizeWindow;
 
     private void AttachOverlayResize()
@@ -778,8 +805,7 @@ public partial class IptvPage : Page
 
     private void OnOverlayWindowResized(object sender, SizeChangedEventArgs e)
     {
-        // 量测补平重跑一遍：resize 后浮层照旧盖满整窗、居中基准跟窗。
-        LayoutEditorOverlayToWindow();
+        UpdateEditorCardMaxHeight();
     }
 
     private void OnAutoRefreshChanged(object sender, RoutedEventArgs e)

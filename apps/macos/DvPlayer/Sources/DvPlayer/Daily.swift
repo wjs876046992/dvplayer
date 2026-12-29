@@ -833,11 +833,22 @@ final class DailyStore: ObservableObject {
 
         matchTask = Task { [weak self] in
             guard let self else { return }
+            // 无范围 `core.search` 会搜到 hub 内已挂载隐私源：候选必须剔除隐私源；
+            // 读取隐私存储失败时本轮直接不匹配，故障关闭。
+            let privateIds: Set<String>? = await Task.detached(priority: .utility) {
+                guard let map = try? PrivacySourceStore().load() else { return nil }
+                return Set(map.keys)
+            }.value
+            guard let privateIds else {
+                self.matching = false
+                return
+            }
             var current = self.feed?.items ?? []
             for index in current.indices {
                 if Task.isCancelled { break }
                 if current[index].matchedItemId != nil || current[index].subscribed == true { continue }
-                if let matched = try? await Self.match(current[index], core: core) {
+                if let matched = try? await Self.match(current[index], core: core,
+                                                       privateSourceIds: privateIds) {
                     current[index].matchedItemId = matched.id
                     current[index].matchedTitle = matched.title
                     // 逐条发布，页面上海报一个个亮起来，不用等全部匹配完。
@@ -850,13 +861,15 @@ final class DailyStore: ObservableObject {
         }
     }
 
-    private static func match(_ item: DailyItem, core: Core) async throws -> MediaItem? {
+    private static func match(_ item: DailyItem, core: Core,
+                              privateSourceIds: Set<String>) async throws -> MediaItem? {
         let result = try await core.search(item.title)
         let key = DailyItem.normalize(item.title)
         guard !key.isEmpty else { return nil }
 
         let wantsSeries = item.isSeries
         let pool = result.items.filter { candidate in
+            if privateSourceIds.contains(candidate.sourceId) { return false }
             let kind = candidate.kind.lowercased()
             if wantsSeries {
                 return kind == "series" || kind == "tv" || kind == "folder"

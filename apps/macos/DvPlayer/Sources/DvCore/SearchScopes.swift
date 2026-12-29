@@ -121,9 +121,11 @@ public enum SearchScopes {
 
     /// 把设置里的范围翻成 Discover 参数。失效的范围（源 / 库 / 聚合被删）
     /// 退到全部；但「关闭跨源」时最多只查当前源，聚合与全部都不再跨源。
-    public static func resolve(_ settings: AppSettings) -> SearchScopePlan {
+    /// `allowedSourceIds` 非空传入时只把这些源视为可配置范围（如常规面只传非隐私源）。
+    public static func resolve(_ settings: AppSettings,
+                               allowedSourceIds: Set<String>? = nil) -> SearchScopePlan {
         let scope = settings.searchScope
-        let configured = Set(settings.sources.map(\.id))
+        let configured = allowedSourceIds ?? Set(settings.sources.map(\.id))
         switch scope.kind {
         case SearchScopeKinds.source:
             if let sourceId = scope.sourceId, !sourceId.isEmpty, configured.contains(sourceId) {
@@ -177,7 +179,7 @@ public enum SearchScopes {
                                       configured: Set<String>? = nil) -> String? {
         let ids = configured ?? Set(settings.sources.map(\.id))
         if let last = settings.lastSourceId, !last.isEmpty, ids.contains(last) { return last }
-        return settings.sources.first?.id
+        return settings.sources.first { ids.contains($0.id) }?.id
     }
 
     public static func sourceName(_ settings: AppSettings, _ id: String?) -> String {

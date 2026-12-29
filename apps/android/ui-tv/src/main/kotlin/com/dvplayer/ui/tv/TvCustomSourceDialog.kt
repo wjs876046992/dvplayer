@@ -218,7 +218,7 @@ private fun TvCustomToggleRow(
             }
         }
         Spacer(Modifier.width(8.dp))
-        TvSwitch(on, onChange)
+        TvSwitch(on, onChange = onChange)
     }
 }
 
@@ -455,6 +455,8 @@ private fun TvCustomImportDialog(onDismiss: () -> Unit) {
     var connectNote by remember { mutableStateOf<String?>(null) }
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var previewVersion by remember { mutableIntStateOf(0) }
+    var privacyOn by remember { mutableStateOf(false) }
+    var privacyPassword by remember { mutableStateOf("") }
 
     var editing by remember { mutableStateOf<TvCustomInputRequest?>(null) }
     var httpConfirm by remember { mutableStateOf<String?>(null) }
@@ -566,6 +568,16 @@ private fun TvCustomImportDialog(onDismiss: () -> Unit) {
         if (failure != null) {
             error = "保存源失败：${failure.message ?: "请重试"}"
             return
+        }
+        if (privacyOn) {
+            scope.launch {
+                val prResult = repo.savePrivateSource(config, privacyPassword)
+                if (prResult.exceptionOrNull() != null) {
+                    error = "隐私服务器设置失败：${prResult.exceptionOrNull()?.message ?: "请重试"}"
+                    saved = false
+                    return@launch
+                }
+            }
         }
         saved = true
         error = null
@@ -877,6 +889,30 @@ private fun TvCustomImportDialog(onDismiss: () -> Unit) {
                 },
             )
             TvCustomError(error)
+            TvCustomSection("隐私服务器")
+            TvCustomToggleRow(
+                title = "隐私服务器",
+                hint = "开启后从常规列表隐藏，需长按标题进入",
+                on = privacyOn,
+                onChange = { privacyOn = it; if (!it) privacyPassword = "" },
+            )
+            if (privacyOn) {
+                TvCustomRow(
+                    label = "隐私密码",
+                    value = privacyPassword,
+                    placeholder = "留空表示无需密码",
+                    onClick = {
+                        editing = TvCustomInputRequest(
+                            title = "隐私访问密码（留空免密）",
+                            initial = privacyPassword,
+                            secret = true,
+                            symbols = true,
+                            chinese = true,
+                            onSave = { if (it.length <= 256) privacyPassword = it },
+                        )
+                    },
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvFormButton(
@@ -937,6 +973,8 @@ private fun TvCustomManageDialog(config: SourceConfig, onDismiss: () -> Unit) {
     var confirmLabel by remember { mutableStateOf("确认") }
     var refreshConfirm by remember { mutableStateOf<CustomRefreshResult?>(null) }
     var replaceConfirm by remember { mutableStateOf<TvPendingReplace?>(null) }
+    var privacyOn by remember(config.id) { mutableStateOf(repo.isPrivateSource(config.id)) }
+    var privacyPassword by remember { mutableStateOf("") }
 
     val connError = repo.connections[config.id]?.error
 
@@ -1326,6 +1364,76 @@ private fun TvCustomManageDialog(config: SourceConfig, onDismiss: () -> Unit) {
                     onClick = { saveSettings() },
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+
+            TvCustomSection("隐私服务器")
+            if (privacyOn) {
+                TvCustomRow(label = "状态", value = "已设为隐私服务器")
+            }
+            TvCustomToggleRow(
+                title = "隐私服务器",
+                hint = if (privacyOn) "关闭后取消隐藏" else "开启后从常规列表隐藏",
+                on = privacyOn,
+                onChange = {
+                    if (it) {
+                        privacyOn = true
+                    } else {
+                        scope.launch {
+                            busy = true
+                            val ok = repo.unhidePrivateSource(config.id)
+                            busy = false
+                            if (ok) { privacyOn = false; privacyPassword = ""; message = "已取消隐藏" }
+                            else { error = "取消隐藏失败" }
+                        }
+                    }
+                },
+            )
+            if (privacyOn) {
+                TvCustomRow(
+                    label = "隐私密码",
+                    value = privacyPassword,
+                    placeholder = "留空表示无需密码",
+                    onClick = {
+                        editing = TvCustomInputRequest(
+                            title = "隐私访问密码（留空免密）",
+                            initial = privacyPassword,
+                            secret = true,
+                            symbols = true,
+                            chinese = true,
+                            onSave = { if (it.length <= 256) privacyPassword = it },
+                        )
+                    },
+                )
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvFormButton(
+                        text = "设置隐私密码",
+                        enabled = !busy && privacyPassword.isNotEmpty(),
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                val ok = repo.updatePrivatePassword(config.id, privacyPassword)
+                                busy = false
+                                if (ok) message = "隐私密码已设置"
+                                else error = "设置失败"
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TvFormButton(
+                        text = "清除隐私密码",
+                        enabled = !busy,
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                val ok = repo.clearPrivatePassword(config.id)
+                                busy = false
+                                if (ok) { privacyPassword = ""; message = "隐私密码已清除" }
+                                else error = "清除失败"
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
 
             TvCustomSection("网络")

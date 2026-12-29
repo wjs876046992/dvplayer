@@ -21,6 +21,8 @@ struct CloudAccountHomeView: View {
     let onOpenBrowser: (CatalogNode) -> Void
     let onOpenLibrary: (Int64, String) -> Void
     let onManageLibrary: (Int64, String) -> Void
+    /// 允许参与 catalog 查询的云源列表；nil 时由客户端默认非隐私云源。
+    var catalogSources: [SourceConfig]? = nil
 
     @State private var home: CatalogHome?
     @State private var loading = false
@@ -87,7 +89,8 @@ struct CloudAccountHomeView: View {
         }
         .sheet(item: $creating) { request in
             CatalogCreateSheet(initialRoot: request.root, selectedRoots: [request.root],
-                               autoScrape: request.scrape) { id, title in
+                               autoScrape: request.scrape,
+                               catalogSources: catalogSources) { id, title in
                 creating = nil
                 onOpenLibrary(id, title)
             }
@@ -96,7 +99,7 @@ struct CloudAccountHomeView: View {
         .sheet(isPresented: $manageShortcuts, onDismiss: {
             Task { await load() }
         }) {
-            CatalogShortcutSheet(sourceId: source.id)
+            CatalogShortcutSheet(sourceId: source.id, catalogSources: catalogSources)
                 .environmentObject(state)
         }
     }
@@ -341,7 +344,7 @@ struct CloudAccountHomeView: View {
         errorText = nil
         defer { loading = false }
         do {
-            let data = try await MacCatalogClient.home(state: state)
+            let data = try await MacCatalogClient.home(state: state, sourcesOverride: catalogSources)
             guard !Task.isCancelled else { return }
             home = data
         } catch {
@@ -356,6 +359,7 @@ struct CatalogShortcutSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let sourceId: String
+    var catalogSources: [SourceConfig]? = nil
     @State private var shortcuts: [CatalogShortcut] = []
     @State private var names: [Int64: String] = [:]
     @State private var editingId: Int64?
@@ -400,7 +404,8 @@ struct CatalogShortcutSheet: View {
         .background(Theme.surface)
         .task { await reload() }
         .sheet(item: $picker) { request in
-            CatalogDirectoryPicker(request: request).environmentObject(state)
+            CatalogDirectoryPicker(request: request, catalogSources: catalogSources)
+                .environmentObject(state)
         }
     }
 
@@ -498,7 +503,8 @@ struct CatalogShortcutSheet: View {
         defer { busy = false }
         do {
             try await MacCatalogClient.shortcut(state: state, id: id, action: action,
-                                                name: name, node: node)
+                                                name: name, node: node,
+                                                sourcesOverride: catalogSources)
             await reload()
         } catch {
             errorText = error.localizedDescription
@@ -509,7 +515,7 @@ struct CatalogShortcutSheet: View {
         loading = true
         defer { loading = false }
         do {
-            let home = try await MacCatalogClient.home(state: state)
+            let home = try await MacCatalogClient.home(state: state, sourcesOverride: catalogSources)
             shortcuts = home.shortcuts.filter { $0.node.source == sourceId }
             names = Dictionary(uniqueKeysWithValues: shortcuts.map { ($0.id, $0.name) })
             errorText = nil

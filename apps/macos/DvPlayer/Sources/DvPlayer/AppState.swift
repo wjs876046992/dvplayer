@@ -15,6 +15,13 @@ struct AddSourceRequest: Identifiable {
     let kind: String
 }
 
+/// 隐私入口根 overlay 的当前卡片（同一时刻只显示一张）。
+enum PrivateOverlayState: Equatable, Sendable {
+    case list
+    case password(sourceId: String, forManage: Bool)
+    case manage(sourceId: String)
+}
+
 /// 进程级状态：配置、连接、当前页。正式项目会用依赖注入，这里先保持简单。
 @MainActor
 final class AppState: ObservableObject {
@@ -46,9 +53,15 @@ final class AppState: ObservableObject {
         didSet {
             if scope != oldValue {
                 settings.lastSourceId = scope
-                settings.save()
+                saveSettings()
             }
         }
+    }
+
+    @discardableResult
+    func saveSettings() -> Bool {
+        if let settingsSaveOverride { return settingsSaveOverride(settings) }
+        return settings.save()
     }
 
     /// 顶栏全局搜索的词。搜索页直接绑它；在别的页敲字会切到搜索页。
@@ -106,28 +119,37 @@ final class AppState: ObservableObject {
     /// 首页是不是「全部源」跨源模式。
     var isAllScope: Bool { scope == Self.scopeAll }
 
-    /// 当前 scope 的显示名（源胶囊）。
+    /// 库页面实际使用的范围：隐私会话优先于普通 scope。
+    var effectiveScope: String { privateScopeId ?? scope }
+
+    /// 有效 scope 是否仍是「全部源」。
+    var isEffectiveAllScope: Bool { effectiveScope == Self.scopeAll }
+
+    /// 当前 scope 的显示名（源胶囊）。隐私会话只显示通用文案，绝不暴露隐藏源名称。
     var scopeName: String {
-        isAllScope ? "全部源"
-            : (settings.sources.first { $0.id == scope }?.name
-               ?? connections.first { $0.id == scope }?.name ?? "媒体库")
+        if privateScopeId != nil { return "隐私媒体库" }
+        if isEffectiveAllScope { return "全部源" }
+        if isPrivateSource(scope) { return "媒体库" }
+        return settings.sources.first { $0.id == scope }?.name
+            ?? connections.first { $0.id == scope }?.name ?? "媒体库"
     }
 
-    /// scope 对应的连接状态：全部源 = 有一个连上（含只读离线索引）就算绿。
+    /// scope 对应的连接状态：全部源 = 非隐私源有一个连上（含只读离线索引）就算绿。
     var scopeConnected: Bool? {
-        if isAllScope {
-            guard !connections.isEmpty else { return nil }
-            return connections.contains(where: \.usable)
+        let target = effectiveScope
+        if target == Self.scopeAll {
+            guard !normalConnections.isEmpty else { return nil }
+            return normalConnections.contains(where: \.usable)
         }
-        guard let connection = connections.first(where: { $0.id == scope }) else { return nil }
-        if pendingConnections.contains(scope) { return nil }
+        guard let connection = connections.first(where: { $0.id == target }) else { return nil }
+        if pendingConnections.contains(target) { return nil }
         return connection.usable
     }
 
     /// 当前 scope 是否只能浏览本机索引（网盘离线）。
     var scopeOfflineIndex: Bool {
-        guard !isAllScope else { return false }
-        return connections.first { $0.id == scope }?.offlineIndex == true
+        guard effectiveScope != Self.scopeAll else { return false }
+        return connections.first { $0.id == effectiveScope }?.offlineIndex == true
     }
 
     @Published var page: Page = AppState.initialPage() {
@@ -136,12 +158,78 @@ final class AppState: ObservableObject {
         // 它们的存储不在页面里，页面销毁不会替它们清，留着会让新页面的
         // 顶栏一直藏着。
         didSet {
+            // 离开库首页（顶栏搜索、侧栏非首页项、管理页等）统一结束隐私会话。
+            if page != .home {
+                privateScopeId = nil
+            }
             if page != oldValue {
                 detailItemId = nil
                 homeDetailId = nil
                 dailyDetailItem = nil
             }
         }
+    }
+
+    // MARK: - 隐私记录与内存会话状态（全部不进 AppSettings / settings.json）
+
+    private let privacyStore: PrivacySourceStore
+    private let settingsSaveOverride: ((AppSettings) -> Bool)?
+
+    /// 最近一次确认落盘成功的隐私记录快照；只有存储写成功才更新。
+    @Published var privacySnapshot: [String: PrivacySourceRecord] = [:]
+    /// 存储整体读取是否健康。false 时常规列表/聚合保守隐藏所有源，直到重新加载成功。
+    @Published var privacyStoreHealthy: Bool = true
+    /// 纯内存的隐私库 scope 覆盖：不写 `lastSourceId`，详情进出不清理。
+    @Published var privateScopeId: String? = nil
+    /// 纯内存记录：本进程成功解锁挂载过、或原本已挂载后被设为隐私的源 id。
+    /// 用于全量 hub 重建时保留路由与播放，绝不充当免密凭证。
+    var unlockedPrivateIds: Set<String> = []
+    /// 正在后台解锁挂载的源 id；非 nil 时忽略重复进入与长按。
+    @Published var unlockingPrivateSourceId: String? = nil
+    /// 隐私校验 / 记录读写进行中（单飞防重入）。
+    @Published var privateBusy: Bool = false
+    @Published var privateOverlay: PrivateOverlayState? = nil
+    @Published var privateOverlayError: String? = nil
+
+    /// 非隐私源配置列表（常规列表 / 搜索 / 计数统一入口）。
+    var normalSources: [SourceConfig] {
+        PrivacyFilterRules.normalConfigs(settings.sources, records: privacySnapshot,
+                                         storeHealthy: privacyStoreHealthy)
+    }
+
+    /// 隐私记录键与当前配置的交集（长按静默判定与隐藏列表行）。
+    var liveHiddenSources: [SourceConfig] {
+        PrivacyFilterRules.liveHiddenConfigs(settings.sources, records: privacySnapshot)
+    }
+
+    var privateSourceIdSet: Set<String> { Set(privacySnapshot.keys) }
+
+    var normalSourceIdSet: Set<String> { Set(normalSources.map(\.id)) }
+
+    var normalConnections: [SourceConnection] {
+        let ids = normalSourceIdSet
+        return connections.filter { ids.contains($0.id) }
+    }
+
+    var normalLibraries: [MediaLibrary] {
+        let ids = normalSourceIdSet
+        return libraries.filter { ids.contains($0.sourceId) }
+    }
+
+    var normalRecords: [PlayRecord] {
+        let ids = normalSourceIdSet
+        return records.filter { ids.contains($0.sourceId) }
+    }
+
+    var normalFavorites: [MediaItem] {
+        let ids = normalSourceIdSet
+        return PrivacyFilterRules.filterItems(favorites, privateSourceIds: privateSourceIdSet)
+            .filter { ids.contains($0.sourceId) }
+    }
+
+    /// 该源是否有隐私记录（含受保护损坏哨兵）。不依赖它是否已挂载在主 hub。
+    func isPrivateSource(_ id: String) -> Bool {
+        privacySnapshot[id] != nil
     }
 
     /// 进入设置页时想直接落在的分组（`SettingsSection.rawValue`，如「about」）。
@@ -175,20 +263,39 @@ final class AppState: ObservableObject {
         page = normalized == "iptv" ? .iptv : .sources
     }
 
-    init() {
-        var loaded = AppSettings.load()
-        settings = loaded
-        var scope = loaded.lastSourceId ?? Self.scopeAll
-        if scope != Self.scopeAll, !loaded.sources.contains(where: { $0.id == scope }) {
-            scope = Self.scopeAll
+    init(settings initialSettings: AppSettings? = nil,
+         privacyStore: PrivacySourceStore? = nil,
+         settingsSave: ((AppSettings) -> Bool)? = nil) {
+        let store = privacyStore ?? PrivacySourceStore()
+        self.privacyStore = store
+        self.settingsSaveOverride = settingsSave
+        var loaded = initialSettings ?? AppSettings.load()
+        self.settings = loaded
+        self.privacySnapshot = [:]
+        self.privacyStoreHealthy = true
+        self.searchText = ""
+        self.railOpen = loaded.railPinned
+        var initialScope = loaded.lastSourceId ?? Self.scopeAll
+        self.scope = initialScope
+        // 同步加载本地隐私记录；冷启动读取失败时保守隐藏所有常规源且绝不回写空表覆盖。
+        if let loadedMap = try? store.load() {
+            self.privacySnapshot = loadedMap
+        } else {
+            self.privacySnapshot = [:]
+            self.privacyStoreHealthy = false
         }
-        self.scope = scope
+        if initialScope != Self.scopeAll,
+           (!loaded.sources.contains(where: { $0.id == initialScope })
+            || isPrivateSource(initialScope)) {
+            initialScope = Self.scopeAll
+            self.scope = initialScope
+            self.settings.lastSourceId = initialScope
+            loaded.lastSourceId = initialScope
+        }
         // 顶栏搜索框不接上次的词：历史里已经有了，重启别带回来。
         // 内存里清空；会话内切页续搜照旧（搜索页会现写这个字段）。
         loaded.searchKeyword = nil
-        searchText = ""
-        railOpen = loaded.railPinned
-        // 截图巡检：`DVPLAYER_RAIL=0|1` 强制收起 / 展开，别动本机记住的状态。
+        self.settings = loaded
         switch ProcessInfo.processInfo.environment["DVPLAYER_RAIL"] {
         case "0", "closed": railOpen = false
         case "1", "open": railOpen = true
@@ -271,6 +378,7 @@ final class AppState: ObservableObject {
     /// 每轮 [refresh] 用核心带失败清单的口径整体替换：源恢复（有库返回）后
     /// 对应条目自然消失；删源时 [removeSource] 清掉对应条目。
     @Published var libraryErrors: [String: String] = [:]
+
     @Published var records: [PlayRecord] = []
     @Published var favorites: [MediaItem] = []
     /// 启动时读出来的首页落盘快照（nil = 没有缓存 / 第一次启动）：
@@ -307,7 +415,7 @@ final class AppState: ObservableObject {
 
     var isConnected: Bool { core != nil }
 
-    var hasSources: Bool { !settings.sources.isEmpty }
+    var hasSources: Bool { !normalSources.isEmpty }
 
     func libraries(of sourceId: String) -> [MediaLibrary] {
         libraries.filter { $0.sourceId == sourceId }
@@ -353,15 +461,31 @@ final class AppState: ObservableObject {
 
     /// 切到某个 scope 的首页：源胶囊、导航栏服务器列表、菜单都走这一条。
     /// 「全部源」(scopeAll) 也算——它就是跨源首页。
+    /// 普通入口遇隐私源 id 拒绝并回落 `scopeAll`；普通非隐私源清掉隐私会话。
     func openSource(_ id: String) {
+        if id != Self.scopeAll && (isPrivateSource(id) || !privacyStoreHealthy) {
+            privateScopeId = nil
+            if scope != Self.scopeAll { scope = Self.scopeAll }
+            page = .home
+            return
+        }
+        privateScopeId = nil
         scope = id
+        page = .home
+    }
+
+    /// 侧栏「首页」动作：即使当前已在首页（`page` 不变），也显式退出隐私会话。
+    func openHome() {
+        privateScopeId = nil
         page = .home
     }
 
     /// 让首页直接打开某个网盘媒体库（服务器页 / 快捷入口 / 同步回调用）。
     func openCatalogLibrary(id: Int64, title: String? = nil, sourceId: String? = nil) {
         pendingCatalogLibrary = CatalogLibraryRequest(libraryId: id, title: title)
-        if let sourceId, settings.sources.contains(where: { $0.id == sourceId }) {
+        if let sourceId, settings.sources.contains(where: { $0.id == sourceId }),
+           !isPrivateSource(sourceId) {
+            privateScopeId = nil
             scope = sourceId
         }
         page = .home
@@ -407,9 +531,12 @@ final class AppState: ObservableObject {
         // 回来替换成新鲜数据并写回快照（见 HomeDiskCache）。
         if let snapshot = HomeDiskCache.load(from: HomeDiskCache.defaultFileURL()) {
             homeSnapshot = snapshot
-            libraries = snapshot.libraries.filter(HomeLibraries.isHomeCategory)
-            records = snapshot.records
-            favorites = snapshot.favorites
+            let allowedIds = normalSourceIdSet
+            libraries = snapshot.libraries.filter {
+                HomeLibraries.isHomeCategory($0) && allowedIds.contains($0.sourceId)
+            }
+            records = snapshot.records.filter { allowedIds.contains($0.sourceId) }
+            favorites = snapshot.favorites.filter { allowedIds.contains($0.sourceId) }
         }
 
         guard hasSources else {
@@ -424,7 +551,7 @@ final class AppState: ObservableObject {
         // 放在连接之前——另一个源很慢时，不用等它连完才能点到这个源。
         if let wanted = ProcessInfo.processInfo.environment["DVPLAYER_SOURCE"],
            !wanted.isEmpty,
-           let match = settings.sources.first(where: { $0.id == wanted || $0.name == wanted }) {
+           let match = normalSources.first(where: { $0.id == wanted || $0.name == wanted }) {
             scope = match.id
             page = .home
         }
@@ -586,12 +713,18 @@ final class AppState: ObservableObject {
         connectGeneration += 1
         let generation = connectGeneration
 
-        guard !settings.sources.isEmpty else {
+        // 挂载集合 = 非隐私源 ∪ 仍处于隐私状态的已解锁源；其余隐私源留到解锁时增量挂载。
+        let mountConfigs = PrivacyFilterRules.mountCandidates(
+            allConfigs: settings.sources, unlockedPrivateIds: unlockedPrivateIds,
+            records: privacySnapshot)
+
+        guard !mountConfigs.isEmpty else {
             connections = []
             core = nil
             coreError = nil
             libraryErrors = [:]
-            page = .sources
+            if privateScopeId == nil { page = .sources }
+
             return
         }
 
@@ -610,7 +743,7 @@ final class AppState: ObservableObject {
         core = nil
         guard let hub = Core() else {
             coreError = "无法加载共享核心 dvplayer_media"
-            connections = settings.sources.map {
+            connections = mountConfigs.map {
                 SourceConnection(id: $0.id, name: $0.name, kind: $0.kind,
                                  ok: false, error: "共享核心未加载")
             }
@@ -620,8 +753,8 @@ final class AppState: ObservableObject {
         // 每个源先以「正在连接」出现在列表里：谁先连完谁先变状态，
         // 不用等最慢的那个（以前是全部完成才一次性写结果）。
         // 网盘凭据从 Keychain 注入；settings.json 里只有非机密配置。
-        let configs = settings.sources.map(cloudConfigWithCredential)
-        VersionCache.shared.bind(settings.sources)
+        let configs = mountConfigs.map(cloudConfigWithCredential)
+        VersionCache.shared.bind(normalSources)
         pendingConnections = Set(configs.map(\.id))
         connections = configs.map {
             SourceConnection(id: $0.id, name: $0.name, kind: $0.kind,
@@ -739,7 +872,10 @@ final class AppState: ObservableObject {
 
         guard current.contains(where: \.usable) else {
             core = nil
-            coreError = current.map { "\($0.name)：\($0.error ?? "连接失败")" }
+            // 连接错误文案可能带源名：常规错误只列非隐私源的名字。
+            let normalFailed = current.filter { !isPrivateSource($0.id) }
+            coreError = (normalFailed.isEmpty ? current : normalFailed)
+                .map { normalFailed.isEmpty ? "媒体源连接失败" : "\($0.name)：\($0.error ?? "连接失败")" }
                 .joined(separator: "；")
             return
         }
@@ -977,13 +1113,18 @@ final class AppState: ObservableObject {
     private func mergeHomeSnapshot(libraries: [MediaLibrary]?,
                                    records: [PlayRecord]?,
                                    favorites: [MediaItem]?) {
-        guard libraries != nil || records != nil || favorites != nil else { return }
+        guard privacyStoreHealthy else { return }
+        let allowed = normalSourceIdSet
+        let cleanLibraries = libraries?.filter {
+            HomeLibraries.isHomeCategory($0) && allowed.contains($0.sourceId)
+        }
+        let cleanRecords = records?.filter { allowed.contains($0.sourceId) }
+        let cleanFavorites = favorites?.filter { allowed.contains($0.sourceId) }
+        guard cleanLibraries != nil || cleanRecords != nil || cleanFavorites != nil else { return }
         let snapshot = HomeDiskCache.merging(homeSnapshot ?? HomeSnapshot(),
-                                             libraries: libraries.map {
-                                                 $0.filter(HomeLibraries.isHomeCategory)
-                                             },
-                                             records: records,
-                                             favorites: favorites,
+                                             libraries: cleanLibraries,
+                                             records: cleanRecords,
+                                             favorites: cleanFavorites,
                                              sections: nil)
         homeSnapshot = snapshot
         saveHomeSnapshot(snapshot)
@@ -991,13 +1132,16 @@ final class AppState: ObservableObject {
 
     /// 首页各库第一页铺好后调用：sections 并进快照落盘（后台写，不卡界面）。
     /// 按 libraryId 合并：单源范围只铺了这一个源的行，其它源的缓存保留。
+    /// 隐私源库行绝不写入磁盘首页缓存。
     func noteHomeSectionsLoaded(_ sections: [LibrarySection]) {
-        guard !sections.isEmpty else { return }
+        let allowed = normalSourceIdSet
+        let normalSections = sections.filter { allowed.contains($0.library.sourceId) }
+        guard privacyStoreHealthy, !normalSections.isEmpty else { return }
         var snapshot = homeSnapshot ?? HomeSnapshot()
         snapshot.sections = HomeDiskCache.mergedSections(
             snapshot.sections,
-            incoming: sections,
-            liveIds: Set(libraries.filter(HomeLibraries.isHomeCategory).map(\.id)))
+            incoming: normalSections,
+            liveIds: Set(normalLibraries.filter(HomeLibraries.isHomeCategory).map(\.id)))
         snapshot.savedAt = Date()
         homeSnapshot = snapshot
         saveHomeSnapshot(snapshot)
@@ -1033,13 +1177,9 @@ final class AppState: ObservableObject {
         return copy
     }
 
-    /// 保存源配置。网盘凭据进 Keychain；Keychain 写不进去就整体失败
-    /// （返回 false，什么都不落盘）——存了个没凭据的网盘源只会让用户
-    /// 看到一个「已登录」却用不了的源。
-    @discardableResult
-    func saveSource(_ incoming: SourceConfig, collage: LibraryCollageOptions? = nil) async -> Bool {
-        var config = incoming
-        // 本地 / 文件协议 / STRM / 网盘 / 自定义源一定要有 data_dir，否则进度只活在内存里。
+    /// 连接与保存共用的基础配置准备：注入云凭据并为本地/挂载/网盘/自定义源补 dataDir。
+    private func baseConfigForMount(_ incoming: SourceConfig) -> SourceConfig {
+        var config = cloudConfigWithCredential(incoming)
         let cloud = ["p115", "quark"].contains(config.kind)
         let custom = config.kind == "custom"
         if (config.kind == "local" || config.kind == "strm" ||
@@ -1047,6 +1187,16 @@ final class AppState: ObservableObject {
            (config.dataDir ?? "").isEmpty {
             config.dataDir = AppSettings.directory.path
         }
+        return config
+    }
+
+    /// 保存源配置。网盘凭据进 Keychain；Keychain 写不进去就整体失败
+    /// （返回 false，什么都不落盘）——存了个没凭据的网盘源只会让用户
+    /// 看到一个「已登录」却用不了的源。
+    @discardableResult
+    func saveSource(_ incoming: SourceConfig, collage: LibraryCollageOptions? = nil) async -> Bool {
+        let cloud = ["p115", "quark"].contains(incoming.kind)
+        var config = baseConfigForMount(incoming)
         // 网盘凭据进本机安全存储，普通配置里不留凭据；自定义源由核心内置密钥处理。
         if cloud, let credential = config.credential, !credential.isEmpty {
             guard CloudCredentialStore.save(sourceId: config.id, credential: credential) else {
@@ -1073,7 +1223,7 @@ final class AppState: ObservableObject {
 
         settings.lastSourceId = config.id
         if let collage { settings.libraryCollages[config.id] = collage }
-        settings.save()
+        saveSettings()
         await LibraryCoverStore.shared.invalidate(sourceID: config.id)
         SyncAutoRunner.scheduleLocalChange(state: self)
 
@@ -1095,14 +1245,26 @@ final class AppState: ObservableObject {
         settings.sources.removeAll { $0.id == id }
         settings.libraryCollages[id] = nil
         settings.homeLibraries.removeValue(forKey: id)
+        if privateScopeId == id { privateScopeId = nil }
+        unlockedPrivateIds.remove(id)
         // 删源顺手清掉它的库列表失败原因：旧 hub 句柄重建前界面不该再显示它。
         libraryErrors = libraryErrors.filter { $0.key != id }
+
         await LibraryCoverStore.shared.invalidate(sourceID: id)
-        if settings.lastSourceId == id {
-            settings.lastSourceId = settings.sources.first?.id
+        if settings.lastSourceId == id || (settings.lastSourceId.map { isPrivateSource($0) } ?? false) {
+            settings.lastSourceId = normalSources.first?.id ?? Self.scopeAll
         }
-        settings.save()
+        if scope == id { scope = Self.scopeAll }
+        saveSettings()
         SyncAutoRunner.scheduleLocalChange(state: self)
+        // 只有用户确认删除源才清理对应隐私记录；失败也不误删其它记录。
+        if privacySnapshot[id] != nil {
+            _ = await persistPrivacyMutation { map in
+                var copy = map
+                copy.removeValue(forKey: id)
+                return copy
+            }
+        }
         await connectAll()
     }
 
@@ -1124,6 +1286,544 @@ final class AppState: ObservableObject {
             guard !Task.isCancelled else { return }
             await MainActor.run { self?.toast = nil }
         }
+    }
+}
+
+// MARK: - 隐私记录、隐私会话与增量挂载
+
+extension AppState {
+    /// 长按源列表页标题：无存活隐藏源或已有隐私流程打开时完全静默。
+    func openPrivateList() {
+        guard privateOverlay == nil, unlockingPrivateSourceId == nil, !privateBusy else { return }
+        guard !liveHiddenSources.isEmpty else { return }
+        privateOverlayError = nil
+        privateOverlay = .list
+    }
+
+    func closePrivateOverlays() {
+        privateOverlay = nil
+        privateOverlayError = nil
+    }
+
+    /// 任一整窗弹层活跃：背景要「锁住」——弹层子窗口压不住下层的
+    /// tracking area（hover 会穿透触发），视觉态（hover 高亮 / 编辑删除钮）
+    /// 在弹层期间一律不写，等弹层关了再响应。
+    var overlayActive: Bool {
+        privateOverlay != nil || serverForm != nil || addPickerOpen ||
+            customSheet != nil || confirm != nil || updatePrompt != nil
+    }
+
+    /// 密码卡 / 管理卡的返回与背景点击：只回到隐藏列表，不退出整个列表。
+    func backToPrivateList() {
+        guard unlockingPrivateSourceId == nil else { return }
+        privateOverlayError = nil
+        privateOverlay = liveHiddenSources.isEmpty ? nil : .list
+    }
+
+    /// 仅供隐私入口在验证并挂载成功后调用：只设内存 `privateScopeId` 与首页 `page`，
+    /// 绝不写 `lastSourceId` / 持久当前源指针。
+    func beginPrivateSession(sourceId: String) {
+        guard isPrivateSource(sourceId) else { return }
+        privateOverlay = nil
+        privateOverlayError = nil
+        detailItemId = nil
+        homeDetailId = nil
+        dailyDetailItem = nil
+        if scope == sourceId || isPrivateSource(scope) {
+            if scope != Self.scopeAll { scope = Self.scopeAll }
+            else { settings.lastSourceId = Self.scopeAll }
+        }
+        if page != .home { page = .home }
+        privateScopeId = sourceId
+    }
+
+    /// 退出内存隐私会话（隐私根返回 / Esc）：落到普通源列表，普通返回不会重进隐私库。
+    func exitPrivateSession(toSources: Bool = true) {
+        privateScopeId = nil
+        if toSources { page = .sources }
+    }
+
+    // MARK: 选择隐藏源与密码提交
+
+    func selectPrivateSource(_ id: String) {
+        Task { await selectPrivateSourceFlow(id) }
+    }
+
+    func selectPrivateSourceFlow(_ id: String) async {
+        guard !privateBusy, unlockingPrivateSourceId == nil else { return }
+        guard liveHiddenSources.contains(where: { $0.id == id }) else { return }
+        privateBusy = true
+        defer { privateBusy = false }
+        privateOverlayError = nil
+
+        guard let fresh = await loadConfirmedPrivacyMap(), let record = fresh[id] else {
+            if privacyStoreHealthy && liveHiddenSources.isEmpty {
+                closePrivateOverlays()
+            } else {
+                privateOverlay = liveHiddenSources.isEmpty ? nil : .list
+                if privateOverlay != nil {
+                    privateOverlayError = privacyStoreHealthy ? "隐私记录已变更" : "隐私记录读取失败"
+                }
+            }
+            return
+        }
+
+        if record.canEnterWithoutPassword {
+            await mountAndEnterPrivateSource(id)
+        } else {
+            // hasPassword 为真或记录字段损坏：每次选中都弹密码框，绝不因已挂载而跳过。
+            privateOverlay = .password(sourceId: id, forManage: false)
+        }
+    }
+
+    func submitPrivatePassword(_ password: String) {
+        Task { await submitPrivatePasswordFlow(password) }
+    }
+
+    func submitPrivatePasswordFlow(_ password: String) async {
+        guard case .password(let id, let forManage) = privateOverlay else { return }
+        guard !privateBusy, unlockingPrivateSourceId == nil else { return }
+        privateBusy = true
+        defer { privateBusy = false }
+        privateOverlayError = nil
+
+        guard password.count <= PrivacyPassword.maxPasswordLength else {
+            privateOverlayError = "密码错误"
+            return
+        }
+        // 每次提交重读最新记录而非弹窗快照；读失败故障关闭留在原弹窗。
+        guard let fresh = await loadConfirmedPrivacyMap() else {
+            privateOverlayError = "隐私记录读取失败"
+            return
+        }
+        guard let record = fresh[id], privacySnapshot[id] != nil else {
+            if liveHiddenSources.isEmpty {
+                closePrivateOverlays()
+            } else {
+                privateOverlay = .list
+                privateOverlayError = "隐私记录已变更"
+            }
+            return
+        }
+
+        let verified = await Task.detached(priority: .userInitiated) {
+            record.verify(password: password)
+        }.value
+        guard verified else {
+            // 内联提示并留在原弹窗供重试，不锁定也不清数据。
+            privateOverlayError = "密码错误"
+            return
+        }
+
+        if forManage {
+            privateOverlay = .manage(sourceId: id)
+        } else {
+            await mountAndEnterPrivateSource(id)
+        }
+    }
+
+    // MARK: 隐私管理（只操作 PrivacySourceStore 与内存快照，不调 saveSource/connectAll）
+
+    func beginManagePrivateSource(_ id: String) {
+        Task { await beginManagePrivateSourceFlow(id) }
+    }
+
+    func beginManagePrivateSourceFlow(_ id: String) async {
+        guard privateOverlay == .list, !privateBusy, unlockingPrivateSourceId == nil else { return }
+        privateBusy = true
+        defer { privateBusy = false }
+        privateOverlayError = nil
+
+        guard let fresh = await loadConfirmedPrivacyMap(), let record = fresh[id] else {
+            if liveHiddenSources.isEmpty {
+                closePrivateOverlays()
+            } else {
+                privateOverlay = .list
+                privateOverlayError = "隐私记录读取失败或已变更"
+            }
+            return
+        }
+        if record.canEnterWithoutPassword {
+            privateOverlay = .manage(sourceId: id)
+        } else {
+            privateOverlay = .password(sourceId: id, forManage: true)
+        }
+    }
+
+    /// 保存新隐私密码（只接受非空密码；留空由界面禁用，绝不当作改密码）。
+    /// 后台计算哈希与写盘；存储写失败时返回 false 且 `privacySnapshot` 保持旧值。
+    @discardableResult
+    func setPrivatePassword(_ newPassword: String, for id: String) async -> Bool {
+        guard !newPassword.isEmpty,
+              newPassword.count <= PrivacyPassword.maxPasswordLength,
+              !privateBusy, unlockingPrivateSourceId == nil else { return false }
+        privateBusy = true
+        defer { privateBusy = false }
+        privateOverlayError = nil
+
+        let record: PrivacySourceRecord? = await Task.detached(priority: .userInitiated) {
+            PrivacySourceRecord.make(password: newPassword)
+        }.value
+        guard let record else {
+            privateOverlayError = "隐私密码无效"
+            return false
+        }
+        guard let fresh = await loadConfirmedPrivacyMap(), fresh[id] != nil else {
+            if privacyStoreHealthy { privateOverlayError = "隐私记录已变更" }
+            return false
+        }
+        var next = fresh
+        next[id] = record
+        let store = privacyStore
+        let wrote = await Task.detached(priority: .userInitiated) {
+            store.save(next)
+        }.value
+        guard wrote else {
+            privateOverlayError = "保存失败，请检查本机存储权限"
+            return false
+        }
+        privacySnapshot = next
+        privacyStoreHealthy = true
+        return true
+    }
+
+    /// 显式清除隐私密码：写免密记录但仍保留隐私标记（源继续隐藏，下次免密直进）。
+    @discardableResult
+    func clearPrivatePassword(for id: String) async -> Bool {
+        guard !privateBusy, unlockingPrivateSourceId == nil else { return false }
+        privateBusy = true
+        defer { privateBusy = false }
+        privateOverlayError = nil
+
+        guard let fresh = await loadConfirmedPrivacyMap(), fresh[id] != nil else {
+            if privacyStoreHealthy { privateOverlayError = "隐私记录已变更" }
+            return false
+        }
+        var next = fresh
+        next[id] = .passwordless()
+        let store = privacyStore
+        let wrote = await Task.detached(priority: .userInitiated) {
+            store.save(next)
+        }.value
+        guard wrote else {
+            privateOverlayError = "保存失败，请检查本机存储权限"
+            return false
+        }
+        privacySnapshot = next
+        privacyStoreHealthy = true
+        return true
+    }
+
+    func confirmClearPrivatePassword(for id: String) {
+        askConfirm(
+            title: "清除隐私密码",
+            message: "清除后该服务器仍会保持隐藏，下次从隐私入口选择时无需密码直接进入。",
+            confirmTitle: "清除",
+            danger: false
+        ) {
+            Task { @MainActor [weak self] in
+                _ = await self?.clearPrivatePassword(for: id)
+            }
+        }
+    }
+
+    /// 取消隐藏：删除隐私记录（存储写成功才更新快照）并增量挂载进当前主 hub，
+    /// 不建隐私会话、不调 `connectAll`、不触发全量 hub 重建。
+    @discardableResult
+    func unhidePrivateSource(_ id: String) async -> Bool {
+        guard !privateBusy, unlockingPrivateSourceId == nil else { return false }
+        privateBusy = true
+        defer { privateBusy = false }
+        privateOverlayError = nil
+
+        guard let fresh = await loadConfirmedPrivacyMap(), fresh[id] != nil else {
+            if privacyStoreHealthy { privateOverlayError = "隐私记录已变更" }
+            return false
+        }
+        var next = fresh
+        next.removeValue(forKey: id)
+        let store = privacyStore
+        let wrote = await Task.detached(priority: .userInitiated) {
+            store.save(next)
+        }.value
+        guard wrote else {
+            privateOverlayError = "取消隐藏失败，请检查本机存储权限"
+            return false
+        }
+        privacySnapshot = next
+        privacyStoreHealthy = true
+        unlockedPrivateIds.remove(id)
+        if privateScopeId == id { privateScopeId = nil }
+
+        // 源已在普通列表立即可见；同步把它增量挂进主 hub，失败只影响连接状态不影响可见性。
+        _ = await mountSourceIncrementally(id, forceAdd: true)
+        if liveHiddenSources.isEmpty {
+            closePrivateOverlays()
+        } else {
+            privateOverlay = .list
+        }
+        return true
+    }
+
+    /// 手动恢复路径：重新加载隐私记录，成功才恢复健康标记与新快照。
+    func reloadPrivacyStore() async {
+        _ = await loadConfirmedPrivacyMap()
+    }
+
+    // MARK: 表单联合事务保存
+
+    /// 表单保存源配置与隐私开关的事务：
+    /// 先写隐私记录（失败则不动源配置），再写源配置与云凭据；源配置保存失败则回滚隐私记录。
+    /// 新设为隐藏时不写 `lastSourceId`、把指向该 id 的 `scope`/`lastSourceId` 重置为 `scopeAll`，
+    /// 不做全量重连（避免打断正在进行的播放），已挂载源加入内存 `unlockedPrivateIds` 保路由。
+    @discardableResult
+    func saveSourceWithPrivacy(_ incoming: SourceConfig,
+                               collage: LibraryCollageOptions? = nil,
+                               makePrivate: Bool,
+                               privacyPassword: String) async -> Bool {
+        guard makePrivate else {
+            return await saveSource(incoming, collage: collage)
+        }
+        guard privacyPassword.count <= PrivacyPassword.maxPasswordLength else {
+            showToast("隐私密码不能超过 256 个字符")
+            return false
+        }
+
+        let newRecord: PrivacySourceRecord? = privacyPassword.isEmpty
+            ? .passwordless()
+            : await Task.detached(priority: .userInitiated) {
+                PrivacySourceRecord.make(password: privacyPassword)
+            }.value
+        guard let newRecord else {
+            showToast("隐私密码设置失败")
+            return false
+        }
+        guard let baseMap = await loadConfirmedPrivacyMap() else {
+            showToast("隐私记录读取失败，未保存服务器")
+            return false
+        }
+        var nextMap = baseMap
+        nextMap[incoming.id] = newRecord
+
+        let store = privacyStore
+        let privacyWritten = await Task.detached(priority: .userInitiated) {
+            store.save(nextMap)
+        }.value
+        guard privacyWritten else {
+            showToast("隐私设置写入失败，未保存服务器")
+            return false
+        }
+        privacySnapshot = nextMap
+        privacyStoreHealthy = true
+
+        // 第二步：保存源配置。失败时把隐私表回滚到写前快照。
+        let prepared = baseConfigForMount(incoming)
+        let cloud = ["p115", "quark"].contains(prepared.kind)
+        if cloud, let credential = prepared.credential, !credential.isEmpty,
+           !CloudCredentialStore.save(sourceId: prepared.id, credential: credential) {
+            _ = await Task.detached(priority: .userInitiated) { store.save(baseMap) }.value
+            privacySnapshot = baseMap
+            showToast("凭据写入本机存储失败，请检查权限后重试")
+            return false
+        }
+
+        var config = prepared
+        config.credential = nil
+        let oldSources = settings.sources
+        let oldLastSource = settings.lastSourceId
+        let oldScope = scope
+        let oldCollage = settings.libraryCollages[config.id]
+        let wasMountedInHub = connections.contains(where: { $0.id == config.id })
+
+        if let index = settings.sources.firstIndex(where: { $0.id == config.id }) {
+            settings.sources[index] = config
+        } else {
+            settings.sources.append(config)
+        }
+        if let collage { settings.libraryCollages[config.id] = collage }
+        if settings.lastSourceId == config.id { settings.lastSourceId = Self.scopeAll }
+        if privateScopeId == config.id { privateScopeId = nil }
+        if detailItemId.map({ PrivacyFilterRules.sourceIdPrefix(of: $0) == config.id }) == true {
+            detailItemId = nil
+        }
+        if scope == config.id { scope = Self.scopeAll }
+
+        let savedOK = saveSettings()
+        guard savedOK else {
+            settings.sources = oldSources
+            settings.lastSourceId = oldLastSource
+            if let oldCollage {
+                settings.libraryCollages[config.id] = oldCollage
+            } else {
+                settings.libraryCollages[config.id] = nil
+            }
+            if scope != oldScope { scope = oldScope }
+            saveSettings()
+            let store2 = privacyStore
+            let rolledBack = await Task.detached(priority: .userInitiated) {
+                store2.save(baseMap)
+            }.value
+            privacySnapshot = rolledBack ? baseMap : nextMap
+            showToast("服务器配置保存失败，隐私设置已回滚")
+            return false
+        }
+
+        // 原本已挂载进主 hub 的可见源被设为隐藏：记入内存集合以在全量重建时保留路由与播放，
+        // 但不把它当作免密凭证。增量隐藏不重建 hub、不改持久当前源。
+        if wasMountedInHub {
+            unlockedPrivateIds.insert(config.id)
+        }
+        await LibraryCoverStore.shared.invalidate(sourceID: config.id)
+        SyncAutoRunner.scheduleLocalChange(state: self)
+        return true
+    }
+
+    // MARK: 同步应用的删除差集清理（只删被移除 id，不动其余记录）
+
+    /// 只在同步成功解码并应用源列表替换后调用：按 `oldIds - nextIds` 清理隐私记录，
+    /// 若会话指向的源已被移除则清掉会话。纯排序 / 同 id 覆盖保存差集为空，不写存储。
+    func cleanUpPrivacyAfterSyncRemoval(oldSourceIds: Set<String>,
+                                        nextSources: [SourceConfig]) async {
+        let nextIds = Set(nextSources.map(\.id))
+        let removed = oldSourceIds.subtracting(nextIds)
+        if let sessionId = privateScopeId, !nextIds.contains(sessionId) {
+            privateScopeId = nil
+        }
+        let affected = removed.filter { privacySnapshot[$0] != nil }
+        guard !affected.isEmpty else { return }
+        _ = await persistPrivacyMutation { map in
+            var copy = map
+            for id in affected { copy.removeValue(forKey: id) }
+            return copy
+        }
+    }
+
+    // MARK: - 内部存储与挂载辅助
+
+    private func loadConfirmedPrivacyMap() async -> [String: PrivacySourceRecord]? {
+        let store = privacyStore
+        let loaded: [String: PrivacySourceRecord]? = await Task.detached(priority: .userInitiated) {
+            try? store.load()
+        }.value
+        guard let loaded else {
+            privacyStoreHealthy = false
+            return nil
+        }
+        privacySnapshot = loaded
+        privacyStoreHealthy = true
+        return loaded
+    }
+
+    private func persistPrivacyMutation(
+        _ transform: @escaping ([String: PrivacySourceRecord]) -> [String: PrivacySourceRecord]
+    ) async -> Bool {
+        let store = privacyStore
+        let outcome: ([String: PrivacySourceRecord], Bool)? = await Task.detached(
+            priority: .userInitiated
+        ) { () -> ([String: PrivacySourceRecord], Bool)? in
+            guard let current = try? store.load() else { return nil }
+            let next = transform(current)
+            guard store.save(next) else { return (next, false) }
+            return (next, true)
+        }.value
+        guard let outcome else {
+            privacyStoreHealthy = false
+            return false
+        }
+        guard outcome.1 else { return false }
+        privacySnapshot = outcome.0
+        privacyStoreHealthy = true
+        return true
+    }
+
+    private func mountAndEnterPrivateSource(_ id: String) async {
+        unlockingPrivateSourceId = id
+        defer { unlockingPrivateSourceId = nil }
+        let result = await mountSourceIncrementally(id, forceAdd: false)
+        if result.ok {
+            beginPrivateSession(sourceId: id)
+        } else {
+            if liveHiddenSources.isEmpty {
+                closePrivateOverlays()
+            } else {
+                privateOverlay = .list
+                privateOverlayError = result.error ?? "连接失败，请稍后重试"
+            }
+        }
+    }
+
+    /// 单源增量挂载：复用凭据注入、`dataDir` 默认化与 `MountSources.prepare`，
+    /// 调 `Core.addMany([单源])`（不用 `Core.add`），把连接结果 upsert 进 `connections`、
+    /// 把该源的库去重合并进 `libraries` 并刷新该源记录供库内继续观看使用。
+    @discardableResult
+    func mountSourceIncrementally(_ id: String,
+                                  forceAdd: Bool = false) async -> (ok: Bool, error: String?) {
+        let hub: Core
+        if let existing = core {
+            hub = existing
+        } else {
+            guard let created = Core() else {
+                return (false, "核心组件不可用，请稍后重试")
+            }
+            core = created
+            hub = created
+        }
+
+        // 已解锁挂载且在线的源直接复用会话，避免重复登录轮换 token。
+        if !forceAdd, unlockedPrivateIds.contains(id),
+           let existing = connections.first(where: { $0.id == id }), existing.ok {
+            if let allLibs = try? await hub.libraries() {
+                mergeMountedLibraries(allLibs.filter { $0.sourceId == id })
+            }
+            await mergeRecordsForMountedSource(from: hub, sourceId: id)
+            librariesLoaded = true
+            return (true, nil)
+        }
+
+        guard let raw = settings.sources.first(where: { $0.id == id }) else {
+            return (false, "服务器配置已不存在")
+        }
+        do {
+            let prepared = baseConfigForMount(raw)
+            let effective = try await MountSources.prepare(prepared)
+            let results = try await hub.addMany([effective])
+            guard let connection = results.first(where: { $0.id == id }) ?? results.first else {
+                return (false, "连接失败，请稍后重试")
+            }
+            let allLibraries = (try? await hub.libraries()) ?? []
+            let ownLibraries = allLibraries.filter { $0.sourceId == id }
+            applyConnection(connection)
+            mergeMountedLibraries(ownLibraries)
+            librariesLoaded = true
+
+            guard PrivacyFilterRules.canEnterAfterMount(
+                connection: connection, librariesForSource: ownLibraries) else {
+                return (false, "连接失败，请检查网络或登录信息")
+            }
+            unlockedPrivateIds.insert(id)
+            await mergeRecordsForMountedSource(from: hub, sourceId: id)
+            return (true, nil)
+        } catch {
+            return (false, "连接失败，请稍后重试")
+        }
+    }
+
+    private func mergeMountedLibraries(_ own: [MediaLibrary]) {
+        guard !own.isEmpty else { return }
+        let existingIds = Set(libraries.map(\.id))
+        var merged = libraries.map { old -> MediaLibrary in
+            own.first(where: { $0.id == old.id }) ?? old
+        }
+        for library in own where !existingIds.contains(library.id) {
+            merged.append(library)
+        }
+        libraries = merged
+    }
+
+    private func mergeRecordsForMountedSource(from hub: Core, sourceId: String) async {
+        guard let allRecords = try? await hub.records() else { return }
+        let own = allRecords.filter { $0.sourceId == sourceId }
+        records = records.filter { $0.sourceId != sourceId } + own
     }
 }
 

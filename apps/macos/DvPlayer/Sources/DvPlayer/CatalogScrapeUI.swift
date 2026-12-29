@@ -9,6 +9,7 @@ struct CatalogScrapeModeSheet: View {
     let libraryId: Int64
     let libraryName: String
     let node: CatalogNode?
+    var catalogSources: [SourceConfig]? = nil
     let onDone: () -> Void
 
     @State private var preferences: CatalogPreferences?
@@ -89,11 +90,13 @@ struct CatalogScrapeModeSheet: View {
         .frame(width: 620, height: 560)
         .background(Theme.surface)
         .task {
-            preferences = try? await MacCatalogClient.preferences(state: state, id: libraryId)
+            preferences = try? await MacCatalogClient.preferences(
+                state: state, id: libraryId, sourcesOverride: catalogSources)
         }
         .sheet(isPresented: $showPrefs) {
-            CatalogScrapePreferencesSheet(libraryId: libraryId) {
-                preferences = try? await MacCatalogClient.preferences(state: state, id: libraryId)
+            CatalogScrapePreferencesSheet(libraryId: libraryId, catalogSources: catalogSources) {
+                preferences = try? await MacCatalogClient.preferences(
+                    state: state, id: libraryId, sourcesOverride: catalogSources)
             }
             .environmentObject(state)
         }
@@ -131,7 +134,8 @@ struct CatalogScrapeModeSheet: View {
         errorText = nil
         defer { busy = false }
         do {
-            _ = try await MacCatalogClient.scrape(state: state, id: libraryId, node: node, mode: mode)
+            _ = try await MacCatalogClient.scrape(state: state, id: libraryId, node: node,
+                                                mode: mode, sourcesOverride: catalogSources)
             onDone()
             dismiss()
         } catch {
@@ -148,6 +152,7 @@ struct CatalogScrapePreferencesSheet: View {
 
     let libraryId: Int64?
     let onSaved: () async -> Void
+    var catalogSources: [SourceConfig]? = nil
 
     @State private var prefs = ScrapePreferences()
     @State private var inherit = true
@@ -157,9 +162,11 @@ struct CatalogScrapePreferencesSheet: View {
     @State private var busy = false
     @State private var errorText: String?
 
-    init(libraryId: Int64?, onSaved: @escaping () async -> Void = {}) {
+    init(libraryId: Int64?, catalogSources: [SourceConfig]? = nil,
+         onSaved: @escaping () async -> Void = {}) {
         self.libraryId = libraryId
         self.onSaved = onSaved
+        self.catalogSources = catalogSources
     }
 
     var body: some View {
@@ -328,7 +335,8 @@ struct CatalogScrapePreferencesSheet: View {
     private func load() async {
         if let id = libraryId {
             do {
-                let data = try await MacCatalogClient.preferences(state: state, id: id)
+                let data = try await MacCatalogClient.preferences(
+                    state: state, id: id, sourcesOverride: catalogSources)
                 prefs = data.prefs
                 inherit = data.inherit
                 online = data.online
@@ -351,7 +359,8 @@ struct CatalogScrapePreferencesSheet: View {
         if let id = libraryId {
             do {
                 _ = try await MacCatalogClient.savePreferences(
-                    state: state, id: id, online: online, inherit: inherit, prefs: prefs)
+                    state: state, id: id, online: online, inherit: inherit, prefs: prefs,
+                    sourcesOverride: catalogSources)
             } catch {
                 errorText = error.localizedDescription
                 return

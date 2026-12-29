@@ -47,8 +47,11 @@ internal sealed class CloudExplorer : DockPanel
     private bool Selecting => _cancelSelection.Visibility == Visibility.Visible;
     private int _generation;
 
-    public CloudExplorer(JsonElement node, Action back, Action<long> open)
+    private readonly Func<object, Task<JsonElement>> _call;
+
+    public CloudExplorer(JsonElement node, Action back, Action<long> open, Func<object, Task<JsonElement>>? catalogCall = null)
     {
+        _call = catalogCall ?? (q => CloudCatalog.Call(q));
         _back = back;
         _open = open;
         _path.Add(new Level(node));
@@ -70,7 +73,7 @@ internal sealed class CloudExplorer : DockPanel
         _createSelection = ActionButton("创建媒体库", () =>
         {
             var roots = _selection.Values.ToArray();
-            return roots.Length == 0 ? Task.CompletedTask : CloudLibraryView.Create(this, roots[0], _open, roots);
+            return roots.Length == 0 ? Task.CompletedTask : CloudLibraryView.Create(this, roots[0], _open, roots, catalogCall: _call);
         }, true);
         _createSelection.Padding = new Thickness(13, 6, 13, 6);
         _createSelection.FontSize = 12.5;
@@ -208,7 +211,7 @@ internal sealed class CloudExplorer : DockPanel
     {
         try
         {
-            var home = await Call(new { op = "home" });
+            var home = await _call(new { op = "home" });
             if (!IsLoaded) return;
             var source = Current.Node.Text("source");
             _pinned.Clear();
@@ -274,7 +277,7 @@ internal sealed class CloudExplorer : DockPanel
         _status.Text = "正在读取目录…";
         try
         {
-            var page = await Call(new { op = "page", node = level.Node, cursor, limit = 100, sort, descending });
+            var page = await _call(new { op = "page", node = level.Node, cursor, limit = 100, sort, descending });
             if (generation != _generation) return;
             if (refresh) level.Pages.RemoveRange(1, level.Pages.Count - 1);
             else if (previous) level.Pages.RemoveAt(level.Pages.Count - 1);
@@ -562,7 +565,7 @@ internal sealed class CloudExplorer : DockPanel
     {
         try
         {
-            var home = await Call(new { op = "home" });
+            var home = await _call(new { op = "home" });
             if (!IsLoaded) return;
             var menu = Popup();
             if (toolbar)
@@ -583,32 +586,32 @@ internal sealed class CloudExplorer : DockPanel
                 MenuCommand(menu, "选择文件夹", StartSelection, "\uE762");
             var pin = home.Rows("shortcuts").FirstOrDefault(s => Same(s.GetProperty("node"), node));
             if (pin.ValueKind == JsonValueKind.Undefined)
-                MenuCommand(menu, "固定到首页", async () => { await Call(new { op = "pin", node }); await RefreshMarks(); }, "\uE718");
+                MenuCommand(menu, "固定到首页", async () => { await _call(new { op = "pin", node }); await RefreshMarks(); }, "\uE718");
             else
-                MenuCommand(menu, "取消固定", async () => { await Call(new { op = "shortcut", id = pin.Id(), action = "remove" }); await RefreshMarks(); }, "\uE77A");
+                MenuCommand(menu, "取消固定", async () => { await _call(new { op = "shortcut", id = pin.Id(), action = "remove" }); await RefreshMarks(); }, "\uE77A");
             Divide(menu);
             var bound = home.Rows("libraries").Where(lib => lib.Rows("roots").Any(n => Same(n, node))).ToArray();
             if (bound.Length == 0)
-                MenuCommand(menu, "刮削此目录 · 先建库", () => CloudLibraryView.Create(this, node, _open, scrape: true), "\uEB9F");
+                MenuCommand(menu, "刮削此目录 · 先建库", () => CloudLibraryView.Create(this, node, _open, scrape: true, catalogCall: _call), "\uEB9F");
             foreach (var lib in bound)
                 MenuCommand(menu, bound.Length == 1 ? "刮削此目录" : "刮削此目录 · " + lib.Text("name"), async () =>
                 {
-                    if (await CloudLibraryView.Scrape(this, lib.Id(), node)) _open(lib.Id());
+                    if (await CloudLibraryView.Scrape(this, lib.Id(), node, catalogCall: _call)) _open(lib.Id());
                 }, "\uEB9F");
-            MenuCommand(menu, "创建媒体库", () => CloudLibraryView.Create(this, node, _open), "\uE710");
+            MenuCommand(menu, "创建媒体库", () => CloudLibraryView.Create(this, node, _open, catalogCall: _call), "\uE710");
             foreach (var lib in home.Rows("libraries"))
             {
                 if (lib.Rows("roots").Any(n => Same(n, node)))
                 {
                     MenuCommand(menu, "打开媒体库 · " + lib.Text("name"), () => { _open(lib.Id()); return Task.CompletedTask; }, null);
-                    MenuCommand(menu, "扫描此目录 · " + lib.Text("name"), async () => { await Call(new { op = "scan", id = lib.Id(), node }); _open(lib.Id()); }, "\uE72C");
+                    MenuCommand(menu, "扫描此目录 · " + lib.Text("name"), async () => { await _call(new { op = "scan", id = lib.Id(), node }); _open(lib.Id()); }, "\uE72C");
                 }
                 else
                 {
                     MenuCommand(menu, "添加到 · " + lib.Text("name"), async () =>
                     {
-                        await Call(new { op = "bind", id = lib.Id(), node });
-                        await Call(new { op = "scan", id = lib.Id(), node });
+                        await _call(new { op = "bind", id = lib.Id(), node });
+                        await _call(new { op = "scan", id = lib.Id(), node });
                         _open(lib.Id());
                     }, null);
                 }

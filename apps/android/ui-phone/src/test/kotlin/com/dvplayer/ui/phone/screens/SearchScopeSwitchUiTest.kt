@@ -12,6 +12,7 @@ import com.dvplayer.core.DiscoveryResult
 import com.dvplayer.core.MediaItem
 import com.dvplayer.core.SearchMeta
 import com.dvplayer.core.SourceConfig
+import com.dvplayer.core.SourceConnection
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.SearchPrefs
 import com.dvplayer.design.DvTheme
@@ -32,8 +33,8 @@ import org.robolectric.annotation.GraphicsMode
  * 搜索范围切换的回归：范围 chip 与实际发出的 discover 参数必须严格一致。
  *
  * 覆盖的契约：
- * - 选单源 → 切回「所有媒体库」：必须重新发起 sources / libraries 都为空的
- *   全量搜索，chip 同步回到「范围：所有媒体库」；
+ * - 选单源 → 切回「所有媒体库」：必须重新发起携带显式非隐私已挂载源列表的
+ *   全量搜索（sources 与 libraries 不同时为空），chip 同步回到「范围：所有媒体库」；
  * - 单源在飞时切范围：旧范围的迟到结果不得覆盖新范围的结果（世代号口径）；
  * - 全部范围下单源失败：部分结果照常展示，失败源只出自己的行内提示；
  * - 全部范围零命中且单源失败：主消息仍是「没有找到」，失败源行内提示，
@@ -56,6 +57,9 @@ class SearchScopeSwitchUiTest {
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("dv_sources", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("dv_search_scope", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("dv_private_sources", Context.MODE_PRIVATE).edit().clear().commit()
         searchPrefs = SearchPrefs(context)
     }
 
@@ -79,7 +83,7 @@ class SearchScopeSwitchUiTest {
             descending: Boolean,
             cursor: String?,
         ): DiscoveryResult {
-            gate.record("q=$query|sources=$sources|libs=$libraries")
+            gate.record("q=$query|sources=${sources.sorted()}|libs=${libraries.sorted()}")
             hold?.await()
             error?.let { throw it }
             return result
@@ -87,6 +91,7 @@ class SearchScopeSwitchUiTest {
 
         fun seed(id: String, name: String) {
             addSource(SourceConfig(id = id, name = name, kind = "plex", base = "http://127.0.0.1:8096"))
+            connections[id] = SourceConnection(id, name, "plex", ok = true)
         }
     }
 
@@ -132,11 +137,11 @@ class SearchScopeSwitchUiTest {
         }
         render(repo)
 
-        // 初始即全部范围：敲词后第一轮 discover 必须不带任何源限定。
+        // 初始即全部范围：敲词后第一轮 discover 带全部非隐私已挂载源 id。
         typeAndSearch("沙丘")
         assertTrue(
-            "全部范围的首轮搜索应不带源限定",
-            repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[]|libs=[]" }),
+            "全部范围的首轮搜索应带非隐私已挂载源列表",
+            repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[s-hongguo, s-other]|libs=[]" }),
         )
 
         // 选单源：discover 带且只带该源。
@@ -150,8 +155,8 @@ class SearchScopeSwitchUiTest {
         compose.onNodeWithText("范围：红果").assertExists()
         pickScope("所有媒体库")
         assertTrue(
-            "切回全部后必须重新发起 sources/libraries 皆空的全量搜索",
-            repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[]|libs=[]" }),
+            "切回全部后必须重新发起非隐私源全量搜索",
+            repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[s-hongguo, s-other]|libs=[]" }),
         )
         // chip 显示与实际 scope 严格一致。
         compose.onNodeWithText("范围：所有媒体库").assertExists()
@@ -165,7 +170,7 @@ class SearchScopeSwitchUiTest {
         }
         render(repo)
         typeAndSearch("沙丘")
-        assertTrue(repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[]|libs=[]" }))
+        assertTrue(repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[s-hongguo, s-other]|libs=[]" }))
 
         // 单源搜索挂起在飞：旧请求的响应故意晚到。
         val hold = CompletableDeferred<Unit>()
@@ -186,7 +191,7 @@ class SearchScopeSwitchUiTest {
         pickScope("所有媒体库")
         compose.mainClock.advanceTimeBy(350)
         compose.waitForIdle()
-        assertTrue(repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[]|libs=[]" }))
+        assertTrue(repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[s-hongguo, s-other]|libs=[]" }))
 
         // 放旧请求进来：它的迟到结果不得顶掉新范围的结果。
         hold.complete(Unit)
@@ -221,7 +226,7 @@ class SearchScopeSwitchUiTest {
         typeAndSearch("沙丘")
         assertTrue(
             "切回全部后再输入关键词必须发起全量搜索",
-            repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[]|libs=[]" }),
+            repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[s-hongguo, s-other]|libs=[]" }),
         )
     }
 
@@ -250,7 +255,7 @@ class SearchScopeSwitchUiTest {
         }
         render(repo)
         typeAndSearch("zzzqqq")
-        assertTrue(repo.gate.awaitPayload(compose, { it == "q=zzzqqq|sources=[]|libs=[]" }))
+        assertTrue(repo.gate.awaitPayload(compose, { it == "q=zzzqqq|sources=[s-hongguo, s-other]|libs=[]" }))
 
         // 主消息仍是搜索结论（搜遍了全部没找到），失败源只作行内提示；
         // 若失败顶替主消息（旧行为），「没有找到」断言失败。
@@ -271,7 +276,7 @@ class SearchScopeSwitchUiTest {
         }
         render(repo)
         typeAndSearch("沙丘")
-        assertTrue(repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[]|libs=[]" }))
+        assertTrue(repo.gate.awaitPayload(compose, { it == "q=沙丘|sources=[s-hongguo, s-other]|libs=[]" }))
 
         // 部分结果照常上屏，失败源的行内提示同屏但不掩盖结果。
         compose.onNodeWithText("1 个结果").assertExists()

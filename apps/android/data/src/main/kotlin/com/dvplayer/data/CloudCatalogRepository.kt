@@ -52,7 +52,17 @@ class CloudCatalogRepository(
     private val configs: () -> List<SourceConfig>,
     private val scrapePrefs: ScrapePrefs,
     private val onLocalChange: () -> Unit,
+    private val privateIds: () -> Set<String> = { emptySet() },
+    /** 非空时本实例为仅放行单个指定源 id 的作用域视图。 */
+    private val scopeSourceId: String? = null,
 ) {
+    private class GatewayBox {
+        @Volatile
+        var callback: ((String) -> String)? = null
+    }
+
+    private var gatewayBox: GatewayBox = GatewayBox()
+
     private val appContext = context.applicationContext
     private val json = Json {
         ignoreUnknownKeys = true
@@ -62,14 +72,37 @@ class CloudCatalogRepository(
     private val directory: String get() = appContext.filesDir.absolutePath
 
     /** 仅用于把 op 写进 query 构造；测试可替换成假核心转发。 */
-    @Volatile
-    var gateway: ((String) -> String)? = null
+    var gateway: ((String) -> String)?
+        get() = gatewayBox.callback
+        set(value) { gatewayBox.callback = value }
+
+    /**
+     * 显式作用域视图：所有请求（home / profile / page / list 等）的 `sources`
+     * 只携带 [sourceId] 一个网盘源，复用同一套凭据与刮削字段注入。
+     * 权限随视图引用存活，退出私有页面丢弃该引用即失效，不影响默认视图。
+     */
+    fun scopedForSource(sourceId: String): CloudCatalogRepository = CloudCatalogRepository(
+        context = appContext,
+        configs = configs,
+        scrapePrefs = scrapePrefs,
+        onLocalChange = onLocalChange,
+        privateIds = privateIds,
+        scopeSourceId = sourceId,
+    ).also { it.gatewayBox = this.gatewayBox }
+
+    private fun allowedCloudConfigs(): List<SourceConfig> {
+        val cloudConfigs = configs().filter { it.kind == "p115" || it.kind == "quark" }
+        return if (scopeSourceId != null) {
+            cloudConfigs.filter { it.id == scopeSourceId }
+        } else {
+            cloudConfigs.filter { it.id !in privateIds() }
+        }
+    }
 
     private fun request(query: JsonObject): CatalogRequest {
         val discover = DiscoverPrefs(appContext)
-        val sources = configs()
-            .filter { it.kind == "p115" || it.kind == "quark" }
-            .map {
+        val selected = allowedCloudConfigs()
+        val sources = selected.map {
                 CatalogSource(
                     id = it.id,
                     kind = it.kind,
@@ -144,8 +177,7 @@ class CloudCatalogRepository(
         refresh: Boolean = false,
         onResult: (sourceId: String, result: Result<CatalogProfile>) -> Unit,
     ): Unit = coroutineScope {
-        configs()
-            .filter { it.kind == "p115" || it.kind == "quark" }
+        allowedCloudConfigs()
             .forEach { cfg ->
                 async {
                     val result = runCatchingNoCancellation { profile(cfg.id, refresh) }

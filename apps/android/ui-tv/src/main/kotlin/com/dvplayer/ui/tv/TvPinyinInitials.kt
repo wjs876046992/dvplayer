@@ -105,13 +105,18 @@ internal fun mergeSearchResults(
 }
 
 /**
- * 首字母索引的缓存键：搜索范围签名（排序后的 sources + libraries + 跨源开关）。
- * 同范围同键；范围一变即换键，旧缓存自然失效。
+ * 首字母索引的缓存键：搜索范围签名（排序后的 sources + libraries + 跨源开关）
+ * 加隐私隐藏源签名（排序后的 privateSourceIds）。同范围但隐藏源集合不同即换键，
+ * 避免「全部」范围复用到隐藏源可见时建好的旧索引；范围或隐私状态一变即换键。
  */
-internal fun initialIndexKey(plan: SearchScopePlan): String =
+internal fun initialIndexKey(
+    plan: SearchScopePlan,
+    privateSourceIds: Set<String> = emptySet(),
+): String =
     "s=${plan.sources.sorted().joinToString(",")}" +
         "|l=${plan.libraries.sorted().joinToString(",")}" +
-        "|x=${plan.crossSource}"
+        "|x=${plan.crossSource}" +
+        "|p=${privateSourceIds.sorted().joinToString(",")}"
 
 /**
  * 首字母索引的进程级缓存：范围签名→范围内条目（带标题，供本地过滤）。

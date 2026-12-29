@@ -356,9 +356,11 @@
     <Setter Property="CaretBrush" Value="{DynamicResource TextBrush}" />
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}" />
-    <!-- 与全局 Input 同档（整框约 34px）。PasswordBox 没有 Text 属性，
-         占位提示机制不在这里做（当前也没有实例用这个样式）；凭据输入
-         统一走 SecretBox。 -->
+    <!-- 与全局 Input 同档（整框约 34px）。PART_ContentHost 不挂 Margin：
+         PasswordBox 的 MeasureOverride 自己会把 Padding 加进内容尺寸并内缩，
+         模板再挂一次 Margin 会双重计数、整框凭空高出十几 px（与同页
+         SecretBox / 全局 Input 一高一低）。占位提示机制不在这里做；
+         凭据回显输入统一走 SecretBox。 -->
     <Setter Property="Padding" Value="10,7" />
     <Setter Property="FontSize" Value="{StaticResource TokenTypeControl}" />
     <Setter Property="Template">
@@ -367,7 +369,7 @@
           <Border x:Name="Bd" Background="{TemplateBinding Background}"
                   BorderBrush="{TemplateBinding BorderBrush}"
                   BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="9">
-            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" />
+            <ScrollViewer x:Name="PART_ContentHost" />
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsKeyboardFocused" Value="True">

@@ -12,7 +12,7 @@ public sealed partial class MediaCore
         var ptr = currentOnly ? dv_hub_current_versions(_handle, itemId) : dv_hub_item_sources(_handle, itemId);
         var result = Read(ptr, root => root.Deserialize<List<ItemSourceDto>>(Json) ?? new());
         if (!currentOnly && result.Ok && result.Data is { Count: > 0 } rows &&
-            AppServices.Instance.Connections.Any(c => c.Kind is "plex" or "emby" or "jellyfin" or "fnos"))
+            AppServices.Instance.NormalConnections.Any(c => c.Kind is "plex" or "emby" or "jellyfin" or "fnos"))
         {
             var detail = ItemDetail(itemId);
             if (detail.Ok && detail.Data is { Kind: "movie" } movie)

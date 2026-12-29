@@ -35,7 +35,8 @@ enum ScopeCatalog {
         var out: [ScopeLibrary] = []
         guard let core = state.core else { return out }
         guard let rows = try? await core.libraries() else { return out }
-        for library in rows where library.category != "cloud" {
+        let normalIds = state.normalSourceIdSet
+        for library in rows where library.category != "cloud" && normalIds.contains(library.sourceId) {
             out.append(ScopeLibrary(sourceId: library.sourceId,
                                     sourceName: sourceName(state, library.sourceId),
                                     libraryId: library.id,
@@ -48,14 +49,17 @@ enum ScopeCatalog {
     static func cloudEntries(state: AppState) async -> (libraries: [ScopeLibrary], shortcuts: [ScopeShortcut]) {
         var libraries: [ScopeLibrary] = []
         var shortcuts: [ScopeShortcut] = []
-        let hasCloud = state.settings.sources.contains { $0.kind == "p115" || $0.kind == "quark" }
-        guard hasCloud else { return ([], []) }
-        guard let home = try? await MacCatalogClient.home(state: state) else { return ([], []) }
+        let cloudSources = state.normalSources.filter { $0.kind == "p115" || $0.kind == "quark" }
+        guard !cloudSources.isEmpty else { return ([], []) }
+        let cloudIds = Set(cloudSources.map(\.id))
+        guard let home = try? await MacCatalogClient.home(
+            state: state, sourcesOverride: cloudSources) else { return ([], []) }
         for library in home.libraries {
             let title = state.settings.catalogAlias(for: library.id) ?? library.name
             let reference = "catalog:\(library.id)"
             for root in library.roots {
                 let owner = root.source
+                guard cloudIds.contains(owner) else { continue }
                 if libraries.contains(where: { $0.libraryId == reference && $0.sourceId == owner }) { continue }
                 libraries.append(ScopeLibrary(sourceId: owner,
                                               sourceName: sourceName(state, owner),

@@ -1,6 +1,7 @@
 package com.dvplayer.data
 
 import com.dvplayer.core.ItemSource
+import com.dvplayer.data.privacy.PrivacyRules
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -158,11 +159,14 @@ class VersionPrefsStore(private val file: File) {
         currentItemId: String?,
         resumeItemId: String?,
         explicitPick: ItemSource? = null,
+        privateSourceIds: Set<String> = emptySet(),
     ): VersionPick {
         require(rows.isNotEmpty()) { "rows empty" }
-        val available = rows.filter { it.available }
+        val filteredRows = if (privateSourceIds.isEmpty()) rows else rows.filter { it.sourceId !in privateSourceIds }
+        require(filteredRows.isNotEmpty()) { "rows contain only private sources" }
+        val available = filteredRows.filter { it.available }
         if (available.isEmpty()) {
-            return VersionPick(rows.first(), VersionReason.Automatic, ask = false)
+            return VersionPick(filteredRows.first(), VersionReason.Automatic, ask = false)
         }
         fun find(id: String?): ItemSource? =
             if (id.isNullOrBlank()) null else available.firstOrNull { it.itemId == id }
@@ -193,8 +197,9 @@ class VersionPrefsStore(private val file: File) {
                 reason = VersionReason.Current
             }
         }
-        if (row == null && mode == VersionMode.PreferSource && !preferredSourceId.isNullOrBlank()) {
-            available.firstOrNull { it.sourceId == preferredSourceId }?.let {
+        val preferredId = PrivacyRules.effectivePreferredSourceId(preferredSourceId, privateSourceIds)
+        if (row == null && mode == VersionMode.PreferSource && !preferredId.isNullOrBlank()) {
+            available.firstOrNull { it.sourceId == preferredId }?.let {
                 row = it
                 reason = VersionReason.Preferred
             }

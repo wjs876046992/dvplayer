@@ -173,7 +173,7 @@ fun HomeScreen(
     var catalogLibraries by remember { mutableStateOf<List<CatalogLibrary>?>(null) }
     var catalogLoading by remember { mutableStateOf(false) }
     var catalogError by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(repo.ready, repo.catalogRevision, repo.configs.size) {
+    LaunchedEffect(repo.ready, repo.catalogRevision, repo.sourcesRevision) {
         if (!repo.ready) {
             catalogLibraries = null
             return@LaunchedEffect
@@ -196,12 +196,14 @@ fun HomeScreen(
     // 读取即跟踪，connect 完成 / 源增删后自动重算；源数量个位数，代价可忽略。
     val hubLibraries = run {
         val connected = repo.connections.filterValues { it.ok }.keys.toList()
+            .filter { !repo.isPrivateSource(it) }
         val scope = if (activeSourceId != null) {
             connected.filter { it == activeSourceId }
         } else {
             connected
         }
-        scope.flatMap { repo.libraryOf(it) }.filter { it.category != "cloud" }
+        scope.flatMap { repo.libraryOf(it) }
+            .filter { it.category != "cloud" && !repo.isPrivateSource(it.sourceId) }
     }
     // 封面卡行 / 管理弹层共用的合并条目：两条管线按偏好条目顺序排成一份
     // （无配置时服务器库在前、网盘库在后），排序 / 改名 / 隐藏对两管线
@@ -229,7 +231,7 @@ fun HomeScreen(
     // - 聚合行等 feed 首轮发布（rows 非空整块淡入），不拿 ready 当条件
     //   （load 每轮都会发布，失败也发空行），不卡占位；错误态期间不组合
     //   （两行「暂无内容」占位与错误文案矛盾）。
-    val noSourceGuide = repo.ready && repo.configs.isEmpty()
+    val noSourceGuide = repo.ready && repo.normalConfigs.isEmpty()
     val homeLoading = !noSourceGuide && (feed.loading || feed.rows.isEmpty())
     val homeError = !noSourceGuide && !homeLoading &&
         feed.loadAllFailed && slides.isEmpty()

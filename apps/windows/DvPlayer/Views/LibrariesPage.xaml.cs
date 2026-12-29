@@ -239,8 +239,15 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     /// <summary>上次成功加载的第一页条数：刷新时按它替换，第一页变短不留旧尾巴。</summary>
     private int _firstPageCount;
 
-    public LibrariesPage()
+    private readonly string? _scopeOverride;
+
+    public LibrariesPage() : this(null)
     {
+    }
+
+    public LibrariesPage(string? privateScopeId)
+    {
+        _scopeOverride = privateScopeId;
         // 页面实例留在 journal 里：从详情页 GoBack 回来时沿用同一个实例，
         // 库网格的分类 / 排序 / 风格 / 分页和滚动位置都还在，不用重新选一遍。
         KeepAlive = true;
@@ -358,11 +365,12 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         ThemeService.Changed += OnThemeChanged;
 
         Trace("OnLoaded");
+        var (effectiveId, _) = EffectivePageScope();
         var lastSource = AppServices.Instance.Settings.Sources
-            .FirstOrDefault(s => s.Id == AppServices.Instance.Settings.LastSourceId);
+            .FirstOrDefault(s => s.Id == effectiveId);
         var cloudHome = lastSource is { Kind: "p115" or "quark" };
-        if (!_initialScopeOpened)
-            OpenSourceHome(AppServices.Instance.Settings.LastSourceId);
+        if (!_initialScopeOpened || _homeScopeId != (effectiveId ?? MainWindow.ScopeAll))
+            OpenSourceHome(effectiveId);
         if (CatalogHost.Content != null) return;
         // 网盘账号首页由 RouteSourceHomeAsync 按范围刷新；其他入口补全局自建库区。
         if (!cloudHome || lastSource is null)
@@ -414,9 +422,10 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     /// 这时只比源状态会把「还不能读」误记成「已经按这个状态拉过」，
     /// 随后 Core 就绪的那次事件指纹相同就被跳过，首页永远停在「正在读取…」。
     /// </summary>
-    private static string ConnectionSignature() =>
+    private string ConnectionSignature() =>
         (AppServices.Instance.IsConnected ? "core" : "nocore") + "|" +
-        LibraryCollagePolicy.Fingerprint(AppServices.Instance.Settings.LastSourceId,
+        (EffectivePageScope().IsPrivateSession ? "priv:" : "norm:") +
+        LibraryCollagePolicy.Fingerprint(EffectivePageScope().SourceId,
             System.Text.Json.JsonSerializer.Serialize(AppServices.Instance.Settings.Sources),
             System.Text.Json.JsonSerializer.Serialize(AppServices.Instance.Settings.LibraryCollages),
             AppServices.Instance.Settings.LibraryShuffle.ToString()) + "|" +
@@ -548,7 +557,7 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             // Hero 的 XAML 默认文案是「正在读取…」。连不上时如果不动它，
             // 整页看起来像一直在读（冷启动还没连完、自动连接关掉时尤其明显）。
             var connections = services.Connections;
-            var noSources = services.Settings.Sources.Count == 0;
+            var noSources = services.NormalSources.Count == 0;
             var connecting = connections.Any(c => c.Connecting);
             var allFailed = !noSources && !connecting && connections.Count > 0 &&
                             connections.All(c => !c.Ok);
@@ -593,15 +602,20 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         }
 
         var core = services.Core!;
-        var sourceId = services.Settings.LastSourceId;
-        var sourceOk = sourceId is not null &&
-                       services.Connections.Any(c => c.Id == sourceId && c.Ok);
+        // 存活内存隐私会话匹配 _scopeOverride 时才按该源过滤；否则一律按非隐私常规规则过滤，
+        // 保证 KeepAlive 的旧隐私页面在会话结束后被返回命中也绝不显示私有内容。
+        var (effectiveSourceId, isPrivateSession) = EffectivePageScope();
+        var sourceId = effectiveSourceId;
+        if (_homeScopeId != (sourceId ?? MainWindow.ScopeAll)) EnsureHomeScope(sourceId);
+        var sourceOk = sourceId is not null && (isPrivateSession
+            ? services.Connections.Any(c => c.Id == sourceId && (c.Ok || c.OfflineIndex))
+            : services.Connections.Any(c => c.Id == sourceId && c.Ok));
 
         var sourceName = services.Connections.FirstOrDefault(c => c.Id == sourceId)?.Name
                          ?? services.Settings.Sources.FirstOrDefault(s => s.Id == sourceId)?.Name;
         _sourceTitle = sourceId == MainWindow.ScopeAll ? "全部源"
                        : sourceName
-                       ?? services.Connections.FirstOrDefault(c => c.Ok)?.Name
+                       ?? services.NormalConnections.FirstOrDefault(c => c.Ok)?.Name
                        ?? "媒体库";
         var customSourceId = sourceOk && sourceId is not null &&
                              sourceId != MainWindow.ScopeAll &&
@@ -750,11 +764,11 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             .GroupBy(f => f.SourceId)
             .ToDictionary(g => g.Key, g => g.First().Error);
 
-        _libraries = librariesResult.Data.Where(l => l.Category != "cloud").ToList();
-        if (sourceOk)
-        {
-            _libraries = _libraries.Where(l => l.SourceId == sourceId).ToList();
-        }
+        _libraries = isPrivateSession
+            ? librariesResult.Data.Where(l => l.Category != "cloud" && l.SourceId == sourceId).ToList()
+            : PrivacySourceRules.FilterLibraries(
+                librariesResult.Data.Where(l => l.Category != "cloud"), services.Settings.PrivacySources)
+                .Where(l => !sourceOk || l.SourceId == sourceId).ToList();
         SetCloudHomeChrome(scopedCloud);
 
         RefreshResolvedLibraries();
@@ -1020,7 +1034,11 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         Trace("首屏海报下载完成");
 
         var snapshotRecords = recordsResult.Ok && recordsResult.Data is not null
-            ? (sourceOk ? recordsResult.Data.Where(r => r.SourceId == sourceId).ToList() : recordsResult.Data)
+            ? recordsResult.Data
+                .Where(r => isPrivateSession
+                    ? r.SourceId == sourceId
+                    : (!services.IsPrivateSource(r.SourceId) && (!sourceOk || r.SourceId == sourceId)))
+                .ToList()
             : null;
         WriteSnapshot(sourceId, snapshots, _heroPool, snapshotRecords);
     }
@@ -1798,8 +1816,11 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
 
     private void ApplyRecords(IReadOnlyList<PlayRecordDto> records, string? sourceId, bool sourceOk)
     {
+        var (effectiveId, isPrivateSession) = EffectivePageScope();
         var continuing = records
-            .Where(r => !sourceOk || r.SourceId == sourceId)
+            .Where(r => isPrivateSession
+                ? r.SourceId == effectiveId
+                : (!AppServices.Instance.IsPrivateSource(r.SourceId) && (!sourceOk || r.SourceId == sourceId)))
             .Where(HeroResumeMatch.IsUnfinished)
             .OrderByDescending(r => r.LastPlayed ?? 0)
             .Take(12)
@@ -1849,13 +1870,19 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         {
             return;
         }
+        var (effId, priv) = EffectivePageScope();
+        bool KeepSource(string? sid) => priv
+            ? sid == effId
+            : !AppServices.Instance.IsPrivateSource(sid);
         var allSource = string.IsNullOrEmpty(expectedSource) || expectedSource == MainWindow.ScopeAll;
         var pages = snapshot.Pages
             .Where(p => p.Library.Category is not ("cloud" or "hidden") &&
+                        KeepSource(p.Library.SourceId) &&
                         (allSource || p.Library.SourceId == expectedSource))
             .ToList();
         var heroes = snapshot.Heroes
-            .Where(hero => allSource || LibrarySourceOf(hero.Id) == expectedSource)
+            .Where(hero => KeepSource(LibrarySourceOf(hero.Id)) &&
+                           (allSource || LibrarySourceOf(hero.Id) == expectedSource))
             .ToList();
 
         if (pages.Count == 0)
@@ -1973,11 +2000,17 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     {
         try
         {
+            var (effId, priv) = EffectivePageScope();
+            bool KeepSource(string? sid) => priv
+                ? sid == effId
+                : !AppServices.Instance.IsPrivateSource(sid);
+            var cleanRecords = (records?.ToList() ?? ReadSnapshot(sourceId)?.Records ?? new List<PlayRecordDto>())
+                .Where(r => KeepSource(r.SourceId)).ToList();
             var snapshot = new HomeSnapshot
             {
                 SourceId = sourceId ?? "",
-                Pages = pages.ToList(),
-                Records = records?.ToList() ?? ReadSnapshot(sourceId)?.Records ?? new List<PlayRecordDto>(),
+                Pages = pages.Where(p => KeepSource(p.Library.SourceId)).ToList(),
+                Records = cleanRecords,
                 SavedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 HeroFormat = HomeSnapshot.HeroFormatCurrent,
             };
@@ -1986,6 +2019,7 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
             // 位置对应 MediaDetailDto：Id, Title, Kind, OriginalTitle, Overview,
             // PosterPath, BackdropPath, ...（海报卡要 PosterPath，底图要 BackdropPath）。
             snapshot.Heroes = heroes
+                .Where(h => KeepSource(LibrarySourceOf(h.Id)))
                 .Select(h => new MediaDetailDto(
                     h.Id, h.Title, h.Kind, h.OriginalTitle, h.Overview,
                     h.PosterPath, h.BackdropPath,
@@ -3108,7 +3142,7 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
 
         // 「恢复默认」只作用于当前源：全部源视图下置灰（看得到、点不了），
         // 杜绝意外的多源批量重置。
-        var isAllScope = AppServices.Instance.Settings.LastSourceId == MainWindow.ScopeAll;
+        var isAllScope = EffectivePageScope().SourceId == MainWindow.ScopeAll;
         ResetLibrariesButton.IsEnabled = !isAllScope;
         ResetLibrariesButton.ToolTip = isAllScope
             ? "请切换到单个源视图后操作"
@@ -3346,7 +3380,9 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
     {
         // 双保险：按钮在全部源视图已置灰，这里再挡一道——恢复默认只作用于
         // 当前源，「全部源」视图下没有单一的当前源，不允许批量重置。
-        if (AppServices.Instance.Settings.LastSourceId == MainWindow.ScopeAll)
+        var resetTargetId = EffectivePageScope().SourceId;
+        if (resetTargetId is null || resetTargetId == MainWindow.ScopeAll ||
+            AppServices.Instance.IsPrivateSource(resetTargetId) && !EffectivePageScope().IsPrivateSession)
         {
             return;
         }
@@ -3362,7 +3398,7 @@ public partial class LibrariesPage : Page, ITopBarScrollAware
         // 空源兜底（当前源连上但一个库都没有）时 _libraries 会保留全部源的库，
         // 遍历会把所有源的配置一起删掉，与「其他源不受影响」矛盾。
         var settings = AppServices.Instance.Settings;
-        if (settings.LastSourceId is string sourceId)
+        if (resetTargetId is string sourceId)
         {
             settings.HomeLibraries.Remove(sourceId);
         }

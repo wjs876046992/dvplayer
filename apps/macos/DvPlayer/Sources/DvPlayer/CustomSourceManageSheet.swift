@@ -43,6 +43,8 @@ struct CustomSourceManageSheet: View {
     @State private var replaceDragTargeted = false
 
     @State private var maxInputBytes = CustomSourceFileGuard.fallbackMaxBytes
+    @State private var privacyOn = false
+    @State private var privacyPassword = ""
 
     // MARK: 派生
 
@@ -145,6 +147,8 @@ struct CustomSourceManageSheet: View {
 
             nameSection
 
+            privacySection
+
             if let manifest {
                 versionSection(manifest)
                 if !manifest.settingsFields.isEmpty || manifest.permissions.http {
@@ -189,6 +193,81 @@ struct CustomSourceManageSheet: View {
                           || currentName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                           || currentName.trimmingCharacters(in: .whitespacesAndNewlines) == config.name)
             }
+        }
+    }
+
+    private var privacySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CustomSectionHeader(
+                title: "隐私服务器",
+                detail: privacyOn ? "已设为隐私服务器，从常规列表隐藏" : "开启后从常规列表隐藏，需长按标题进入")
+            if privacyOn {
+                Text("已设为隐私服务器")
+                    .font(.system(size: Tokens.caption))
+                    .foregroundStyle(Theme.muted)
+            }
+            Toggle("隐私服务器", isOn: Binding(
+                get: { privacyOn },
+                set: { newValue in
+                    if newValue {
+                        privacyOn = true
+                    } else {
+                        Task {
+                            busyLabel = "正在取消隐藏…"
+                            let ok = await state.unhidePrivateSource(config.id)
+                            busyLabel = nil
+                            if ok {
+                                privacyOn = false
+                                privacyPassword = ""
+                                noticeMessage = "已取消隐藏"
+                            } else {
+                                errorMessage = "取消隐藏失败"
+                            }
+                        }
+                    }
+                }
+            ))
+            .disabled(busyLabel != nil)
+            if privacyOn {
+                VStack(alignment: .leading, spacing: 6) {
+                    InputField(placeholder: "隐私访问密码（留空免密）", text: $privacyPassword)
+                        .disabled(busyLabel != nil)
+                    HStack(spacing: 8) {
+                        Button("设置隐私密码") {
+                            Task {
+                                busyLabel = "正在设置…"
+                                let ok = await state.setPrivatePassword(privacyPassword, for: config.id)
+                                busyLabel = nil
+                                if ok {
+                                    noticeMessage = privacyPassword.isEmpty ? "隐私密码已清除" : "隐私密码已设置"
+                                } else {
+                                    errorMessage = "设置失败"
+                                }
+                            }
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(busyLabel != nil || privacyPassword.isEmpty)
+                        Button("清除隐私密码") {
+                            Task {
+                                busyLabel = "正在清除…"
+                                let ok = await state.clearPrivatePassword(for: config.id)
+                                busyLabel = nil
+                                if ok {
+                                    privacyPassword = ""
+                                    noticeMessage = "隐私密码已清除，下次免密进入"
+                                } else {
+                                    errorMessage = "清除失败"
+                                }
+                            }
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(busyLabel != nil)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            privacyOn = state.isPrivateSource(config.id)
         }
     }
 

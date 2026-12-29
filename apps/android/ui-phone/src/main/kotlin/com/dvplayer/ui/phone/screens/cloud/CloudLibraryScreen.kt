@@ -53,6 +53,7 @@ import com.dvplayer.core.CatalogNode
 import com.dvplayer.core.CatalogScanStatus
 import com.dvplayer.core.MediaItem
 import com.dvplayer.core.MediaLibrary
+import com.dvplayer.data.CloudCatalogRepository
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.design.DvGlyph
@@ -95,6 +96,10 @@ fun CloudLibraryScreen(
     onBack: () -> Unit,
     onOpenDetail: (String) -> Unit,
     onOpenFolder: (CatalogNode) -> Unit = {},
+    /** 网盘查询视图：默认非隐私聚合视图；隐私会话传仅放行该源的 scoped 视图。 */
+    catalog: CloudCatalogRepository = repo.catalog,
+    /** 私有云会话归属源 id；普通会话为 null。 */
+    privateSourceId: String? = null,
 ) {
     val p = DvTheme.palette
     val context = LocalContext.current
@@ -158,7 +163,7 @@ fun CloudLibraryScreen(
         // 修订记发请求时的快照：响应在飞期间目录变化，这份内容不能冒充
         // 「已取到最新修订」（与 CloudFolderScreen.fetchPage 同一约定）。
         val revisionAtRequest = repo.catalogRevision
-        runCatchingNoCancellation { repo.catalog.home() }
+        runCatchingNoCancellation { catalog.home() }
             .onSuccess { home ->
                 val found = home.libraries.firstOrNull { it.id == libraryId }
                 if (found == null) state.metaError = "媒体库不可用，请检查来源账号"
@@ -236,7 +241,7 @@ fun CloudLibraryScreen(
         state.listError = null
         if (offset == 0) state.listPage = state.listPage.copy(items = emptyList(), more = false)
         val result = runCatchingNoCancellation {
-            repo.catalog.list(
+            catalog.list(
                 id = libraryId,
                 kind = if (resetGroup == null) state.typeFilter else "all",
                 status = if (resetGroup == null) state.statusFilter else "all",
@@ -264,7 +269,7 @@ fun CloudLibraryScreen(
                 scope.launch {
                     var changed = false
                     stubs.forEach { row ->
-                        runCatchingNoCancellation { repo.catalog.readWork(libraryId, row.asset) }
+                        runCatchingNoCancellation { catalog.readWork(libraryId, row.asset) }
                             .onSuccess { changed = true }
                     }
                     if (changed) state.listRevision++
@@ -288,7 +293,7 @@ fun CloudLibraryScreen(
         var lastKey = ""
         var wasRunning = false
         while (true) {
-            val next = runCatchingNoCancellation { repo.catalog.status(libraryId) }.getOrNull()
+            val next = runCatchingNoCancellation { catalog.status(libraryId) }.getOrNull()
             if (next != null) {
                 state.scanStatus = next
                 state.scanError = null
@@ -368,14 +373,14 @@ fun CloudLibraryScreen(
                         onToggleManager = { state.manager = !state.manager },
                         onScan = {
                             scope.launch {
-                                runCatchingNoCancellation { repo.catalog.scan(libraryId) }
+                                runCatchingNoCancellation { catalog.scan(libraryId) }
                                     .onFailure { state.scanError = it.message }
                                     .onSuccess { state.scanError = null }
                             }
                         },
                         onCancel = {
                             scope.launch {
-                                runCatchingNoCancellation { repo.catalog.cancel(libraryId) }
+                                runCatchingNoCancellation { catalog.cancel(libraryId) }
                                     .onSuccess { state.scanStatus = it }
                                     .onFailure { state.scanError = it.message }
                             }
@@ -512,13 +517,13 @@ fun CloudLibraryScreen(
                         onToggleManager = { state.manager = !state.manager },
                         onScan = {
                             scope.launch {
-                                runCatchingNoCancellation { repo.catalog.scan(libraryId) }
+                                runCatchingNoCancellation { catalog.scan(libraryId) }
                                     .onFailure { state.scanError = it.message }
                             }
                         },
                         onCancel = {
                             scope.launch {
-                                runCatchingNoCancellation { repo.catalog.cancel(libraryId) }
+                                runCatchingNoCancellation { catalog.cancel(libraryId) }
                                     .onSuccess { state.scanStatus = it }
                                     .onFailure { state.scanError = it.message }
                             }
@@ -586,6 +591,7 @@ fun CloudLibraryScreen(
     if (scrapeDialog) {
         CloudScrapeModeDialog(
             repo = repo,
+            catalog = catalog,
             libraryId = libraryId,
             onDismiss = { scrapeDialog = false },
             onStarted = { scrapeDialog = false; state.listRevision++; state.contentRevision++ },
@@ -594,6 +600,7 @@ fun CloudLibraryScreen(
     if (scrapePrefsDialog) {
         CloudLibraryScrapePrefsDialog(
             repo = repo,
+            catalog = catalog,
             libraryId = libraryId,
             onDismiss = { scrapePrefsDialog = false },
             onSaved = {
@@ -628,7 +635,7 @@ fun CloudLibraryScreen(
                     if (roots.size > 1) {
                         CloudButton("解绑", onClick = {
                             scope.launch {
-                                runCatchingNoCancellation { repo.catalog.unbind(libraryId, node) }
+                                runCatchingNoCancellation { catalog.unbind(libraryId, node) }
                                     .onSuccess {
                                         reloadMeta()
                                         state.contentRevision++
@@ -654,12 +661,12 @@ fun CloudLibraryScreen(
             })
             CloudButton("重新扫描", glyph = DvGlyph.Refresh, onClick = {
                 moreDialog = false
-                scope.launch { runCatchingNoCancellation { repo.catalog.scan(libraryId) } }
+                scope.launch { runCatchingNoCancellation { catalog.scan(libraryId) } }
             })
             CloudButton("刮削设置", glyph = DvGlyph.Settings, onClick = { moreDialog = false; scrapePrefsDialog = true })
             CloudButton("停止当前任务", onClick = {
                 moreDialog = false
-                scope.launch { runCatchingNoCancellation { repo.catalog.cancel(libraryId) }.onSuccess { state.scanStatus = it } }
+                scope.launch { runCatchingNoCancellation { catalog.cancel(libraryId) }.onSuccess { state.scanStatus = it } }
             })
             CloudButton("移除媒体库（不删网盘文件）", glyph = DvGlyph.Trash, onClick = {
                 moreDialog = false
@@ -708,7 +715,7 @@ fun CloudLibraryScreen(
                 TextButton(onClick = {
                     removeConfirm = false
                     scope.launch {
-                        runCatchingNoCancellation { repo.catalog.remove(libraryId) }
+                        runCatchingNoCancellation { catalog.remove(libraryId) }
                             .onSuccess { onBack() }
                             .onFailure { DvToasts.show(it.message ?: "移除失败") }
                     }
@@ -720,13 +727,15 @@ fun CloudLibraryScreen(
     if (addRootPicker) {
         CloudDirectoryPickerDialog(
             repo = repo,
+            catalog = catalog,
+            privateSourceId = privateSourceId,
             title = "添加来源目录",
             onPick = { node ->
                 addRootPicker = false
                 scope.launch {
                     runCatchingNoCancellation {
-                        repo.catalog.bind(libraryId, node)
-                        repo.catalog.scan(libraryId, node)
+                        catalog.bind(libraryId, node)
+                        catalog.scan(libraryId, node)
                     }.onSuccess {
                         reloadMeta()
                         state.contentRevision++
@@ -740,6 +749,7 @@ fun CloudLibraryScreen(
     matchDialog?.let { (row, postersOnly, _) ->
         CloudMatchDialog(
             repo = repo,
+            catalog = catalog,
             libraryId = libraryId,
             row = row,
             postersOnly = postersOnly,
@@ -755,6 +765,7 @@ fun CloudLibraryScreen(
     localFixRow?.let { row ->
         CloudLocalFixDialog(
             repo = repo,
+            catalog = catalog,
             libraryId = libraryId,
             row = row,
             onDismiss = { localFixRow = null },

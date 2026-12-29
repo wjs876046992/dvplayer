@@ -67,7 +67,7 @@ fun seedDiscoverCache(
 fun clearTvTestState(context: Context) {
     File(context.applicationContext.filesDir, "discover_daily.json").delete()
     // dv_search_scope：搜索范围选择的落盘处，不清会跨用例带上前一个用例选的范围。
-    listOf("dv_sources", "dv_search", "dv_search_scope", "dv_tv_source", "dv_discover", "dv_tv_keyboard", "dv_tv_home").forEach { name ->
+    listOf("dv_sources", "dv_search", "dv_search_scope", "dv_tv_source", "dv_discover", "dv_tv_keyboard", "dv_tv_home", "dv_private_sources").forEach { name ->
         context.applicationContext
             .getSharedPreferences(name, Context.MODE_PRIVATE)
             .edit().clear().commit()

@@ -330,7 +330,14 @@ struct SyncSettingsCard: View {
             }
             _ = SyncCatalog.maintainIfDue(settings: updated, selected: categoriesSnapshot)
             await MainActor.run {
+                let oldIds = Set(currentSettings.sources.map(\.id))
                 state.settings = updated
+                if applied.sourcesChanged {
+                    Task { @MainActor in
+                        await state.cleanUpPrivacyAfterSyncRemoval(oldSourceIds: oldIds,
+                                                                  nextSources: updated.sources)
+                    }
+                }
                 busy = false
                 if applied.sourcesChanged {
                     Task { await state.connectAll() }
@@ -1102,8 +1109,13 @@ enum SyncAutoRunner {
             }
             _ = SyncCatalog.maintainIfDue(settings: updated, selected: categories)
             await MainActor.run {
+                let oldIds = Set(currentSettings.sources.map(\.id))
                 state.settings = updated
                 if applied.sourcesChanged {
+                    Task { @MainActor in
+                        await state.cleanUpPrivacyAfterSyncRemoval(oldSourceIds: oldIds,
+                                                                  nextSources: updated.sources)
+                    }
                     Task { await state.connectAll() }
                 }
                 if applied.tmdbChanged {

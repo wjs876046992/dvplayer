@@ -37,8 +37,12 @@ internal sealed class CatalogBrowseView : DockPanel
     private bool _scanInitialized;
     private string _scanKey = "";
 
-    public CatalogBrowseView(long id, Action back, Action<long> manage, Action<string> openDetail, string? title = null)
+    private readonly Func<object, Task<JsonElement>> _call;
+
+    public CatalogBrowseView(long id, Action back, Action<long> manage, Action<string> openDetail, string? title = null,
+        Func<object, Task<JsonElement>>? catalogCall = null)
     {
+        _call = catalogCall ?? (q => CloudCatalog.Call(q));
         _id = id;
         if (!string.IsNullOrWhiteSpace(title)) _title.Text = title;
         _back = back;
@@ -101,7 +105,7 @@ internal sealed class CatalogBrowseView : DockPanel
     {
         try
         {
-            var info = await Call(new { op = "status", id = _id });
+            var info = await _call(new { op = "status", id = _id });
             if (!IsLoaded) return;
             var running = info.GetProperty("running").GetBoolean();
             var message = info.Text("message");

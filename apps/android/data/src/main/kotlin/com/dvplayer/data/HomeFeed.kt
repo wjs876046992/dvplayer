@@ -178,6 +178,7 @@ class HomeFeed(
             // 当前源（TV 手动切源）非空时只留它；id 不在配置里（被删）退回全部。
             val active = resolveActive()
             val sources = repo.connections.filterValues { it.ok }.keys.toList()
+                .filter { !repo.isPrivateSource(it) }
                 .let { all -> if (active != null) all.filter { it == active } else all }
             // bySource 被并发 launch 写、又被 publish 读：linkedMapOf 非线程安全，
             // 但交错合并依赖插入顺序，不能换 ConcurrentHashMap（会丢顺序）。当前调用方
@@ -262,6 +263,7 @@ class HomeFeed(
     private suspend fun loadResume(): List<HomeCard> {
         val active = resolveActive()
         return runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
+            .filter { !repo.isPrivateSource(it.sourceId) }
             .filter { active == null || it.sourceId == active }
             .filter {
                 it.positionSeconds > 0 &&
@@ -288,9 +290,9 @@ class HomeFeed(
             }
     }
 
-    /** 当前源 id；配置里已不存在（源被删）时退回 null = 全部源。 */
+    /** 当前源 id；不存在或属于隐私源时退回 null = 全部非隐私源。 */
     private fun resolveActive(): String? =
-        activeSource()?.takeIf { id -> repo.configs.any { it.id == id } }
+        activeSource()?.takeIf { id -> repo.normalConfigs.any { it.id == id } }
 
     private fun recentCard(item: MediaItem) = HomeCard(
         itemId = item.id,

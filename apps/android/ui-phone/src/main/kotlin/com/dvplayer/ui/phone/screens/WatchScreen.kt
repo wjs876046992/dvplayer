@@ -92,12 +92,13 @@ fun WatchScreen(
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
 
-    LaunchedEffect(revision, resumeTick) {
+    LaunchedEffect(revision, resumeTick, repo.privacyRevision) {
         records = runCatchingNoCancellation { repo.records() }.getOrDefault(emptyList())
+            .filterNot { repo.isPrivateSource(it.sourceId) }
         favorites = runCatchingNoCancellation { repo.favorites() }.getOrNull()?.items.orEmpty()
+            .filterNot { repo.isPrivateSource(it.sourceId) }
         loaded = true
     }
-
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.padding(horizontal = DvSpace.Gutter)) {
             Text(

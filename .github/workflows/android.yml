@@ -71,7 +71,9 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '17'
+          # 单元测试里会渲染 DvScaffold（依赖 com.kyant.backdrop，Java 21 字节码），
+          # 测试 JVM 用 JDK 17 会报 UnsupportedClassVersionError；打包作业仍用 17。
+          java-version: '21'
 
       - uses: android-actions/setup-android@v4
 

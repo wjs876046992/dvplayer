@@ -60,7 +60,20 @@ struct SearchPage: View {
         [GridItem(.adaptive(minimum: 160, maximum: 240), spacing: 16, alignment: .top)]
     }
 
-    private var plan: SearchScopePlan { SearchScopes.resolve(state.settings) }
+    /// 常规搜索范围解析输入：源列表与上次源回退都只使用非隐私源。
+    private var normalScopeSettings: AppSettings {
+        var copy = state.settings
+        copy.sources = state.normalSources
+        if let last = copy.lastSourceId, state.isPrivateSource(last) {
+            copy.lastSourceId = state.normalSources.first?.id
+        }
+        return copy
+    }
+
+    private var plan: SearchScopePlan {
+        SearchScopes.resolve(normalScopeSettings,
+                             allowedSourceIds: state.normalSourceIdSet)
+    }
 
     private var selection: SearchScopeSelection { state.settings.searchScope }
 
@@ -210,7 +223,7 @@ struct SearchPage: View {
                         selectScope(SearchScopeSelection())
                     }
                 }
-                ForEach(state.settings.sources) { source in
+                ForEach(state.normalSources) { source in
                     sourceChip(source)
                 }
                 if selection.kind == SearchScopeKinds.library {
@@ -508,13 +521,34 @@ struct SearchPage: View {
         state.settings.save()
     }
 
+    /// 把范围计划收敛成安全的普通 discover 参数；返回 nil 表示本地短路空页不调 hub。
+    private func resolvedDiscoverPlan(for currentPlan: SearchScopePlan) async -> NormalDiscoverPlan? {
+        guard let core = state.core else { return nil }
+        // hub 当前真实挂载的源 id（不含仅配置未挂载的 id，避免误报部分来源未连接）。
+        let mountedIds = (try? await core.sources())?.map(\.id)
+            ?? state.connections.filter(\.usable).map(\.id)
+        var libraryOwners = Dictionary(state.libraries.map { ($0.id, $0.sourceId) },
+                                       uniquingKeysWith: { first, _ in first })
+        for item in scopeLibraries {
+            libraryOwners[item.libraryId] = item.sourceId
+        }
+        let normalized = PrivacyFilterRules.buildNormalDiscoverPlan(
+            plan: currentPlan,
+            isGlobalAll: currentPlan.crossSource && currentPlan.sources.isEmpty && currentPlan.libraries.isEmpty && !currentPlan.empty,
+            nonPrivateSourceIds: state.normalSourceIdSet,
+            mountedSourceIds: mountedIds,
+            privateSourceIds: state.privateSourceIdSet,
+            libraryOwners: libraryOwners)
+        return normalized.localEmpty ? nil : normalized
+    }
+
     private func search(append: Bool = false) async {
         let text = keyword.trimmingCharacters(in: .whitespaces)
         saveKeyword(text)
 
         searchVersion &+= 1
         let version = searchVersion
-        let currentPlan = SearchScopes.resolve(state.settings)
+        let currentPlan = plan
         let isAllScope = state.settings.searchScope.kind == SearchScopeKinds.all
 
         if !append {
@@ -550,19 +584,31 @@ struct SearchPage: View {
                 loadingMore = false
             }
         }
+        guard let discoverPlan = await resolvedDiscoverPlan(for: currentPlan) else {
+            guard version == searchVersion else { return }
+            results = []
+            discoveryErrors = []
+            nextCursor = nil
+            more = false
+            errorText = nil
+            searched = true
+            return
+        }
         let requestCursor = append ? nextCursor : nil
         let offset = append && requestCursor == nil ? results.count : 0
         let limit = max(1, state.settings.pageSize)
         do {
             let data = try await core.discover(
-                query: text, sources: currentPlan.sources, libraries: currentPlan.libraries,
+                query: text, sources: discoverPlan.sources, libraries: discoverPlan.libraries,
                 offset: offset, limit: limit, cursor: requestCursor)
             guard version == searchVersion else { return }
+            let cleanItems = PrivacyFilterRules.filterItems(
+                data.items, privateSourceIds: state.privateSourceIdSet)
             if append {
                 let existing = Set(results.map(\.id))
-                results.append(contentsOf: data.items.filter { !existing.contains($0.id) })
+                results.append(contentsOf: cleanItems.filter { !existing.contains($0.id) })
             } else {
-                results = data.items
+                results = cleanItems
                 if !text.isEmpty { remember(text) }
             }
             discoveryErrors = data.errors
@@ -597,15 +643,18 @@ struct SearchPage: View {
             for _ in 0..<30 {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 guard !Task.isCancelled, version == searchVersion, let core = state.core else { return }
-                let currentPlan = SearchScopes.resolve(state.settings)
+                let currentPlan = plan
+                guard let discoverPlan = await resolvedDiscoverPlan(for: currentPlan) else { return }
                 let limit = max(1, state.settings.pageSize)
                 do {
                     let data = try await core.discover(
-                        query: query, sources: currentPlan.sources, libraries: currentPlan.libraries,
+                        query: query, sources: discoverPlan.sources, libraries: discoverPlan.libraries,
                         offset: 0, limit: limit, cursor: nil)
                     guard !Task.isCancelled, version == searchVersion else { return }
-                    if !data.items.isEmpty {
-                        results = data.items
+                    let cleanItems = PrivacyFilterRules.filterItems(
+                        data.items, privateSourceIds: state.privateSourceIdSet)
+                    if !cleanItems.isEmpty {
+                        results = cleanItems
                     }
                     discoveryErrors = data.errors
                     nextCursor = data.nextCursor
@@ -688,7 +737,7 @@ private struct ScopeAggregateEditor: View {
                     Text("只引用本机已存在的源与库，不复制数据，也不能嵌套聚合。")
                         .font(.system(size: Tokens.caption))
                         .foregroundStyle(Theme.faint)
-                    ForEach(state.settings.sources) { source in
+                    ForEach(state.normalSources) { source in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(source.name)
                                 .font(.system(size: Tokens.caption, weight: .semibold))
@@ -1079,8 +1128,8 @@ struct SettingsPage: View {
 
     /// 服务器卡摘要，与 Windows「服务器」卡同一口径。
     private var sourceSummaryText: String {
-        let total = state.settings.sources.count
-        let ok = state.connections.filter(\.ok).count
+        let total = state.normalSources.count
+        let ok = state.normalConnections.filter(\.ok).count
         if total == 0 {
             return "还没有配置媒体源"
         }

@@ -139,7 +139,8 @@ internal fun SettingsSourcesPage(
             // repo.configs 是用户拖出来的扁平顺序（repository 不再统一排序，
             // 媒体库列表的自定义排序依赖它）；这里没有排序控件，
             // 照 #34 之前 repository 排序的口径按名称显示。
-            val sources = remember(repo.configs) { repo.configs.sortedBy { it.name } }
+            val normal = repo.normalConfigs
+            val sources = remember(normal) { normal.sortedBy { it.name } }
             CardBox {
                 sources.forEachIndexed { index, cfg ->
                     if (index > 0) SettingDivider()

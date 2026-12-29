@@ -190,6 +190,23 @@ class TvPinyinInitialsTest {
     }
 
     @Test
+    fun `缓存键包含隐私隐藏源且顺序无关`() {
+        val plan = SearchScopePlan()
+        val visible = initialIndexKey(plan)
+        val hiddenS = initialIndexKey(plan, setOf("s2"))
+        assertFalse("隐藏源集合不同则键不同", visible == hiddenS)
+        assertEquals(
+            "隐藏源集合顺序无关",
+            initialIndexKey(plan, setOf("b", "a")),
+            initialIndexKey(plan, setOf("a", "b")),
+        )
+        assertFalse(
+            "隐藏源集合内容不同则键不同",
+            initialIndexKey(plan, setOf("a")) == initialIndexKey(plan, setOf("b")),
+        )
+    }
+
+    @Test
     fun `缓存读写与清空`() {
         TvInitialIndexCache.clear()
         assertNull(TvInitialIndexCache.get("k1"))

@@ -20,6 +20,7 @@ struct CatalogCreateSheet: View {
     let selectedRoots: [CatalogNode]
     let autoScrape: Bool
     let onCreated: (Int64, String) -> Void
+    var catalogSources: [SourceConfig]? = nil
 
     @State private var name: String
     @State private var modeIndex = 0
@@ -41,11 +42,13 @@ struct CatalogCreateSheet: View {
     private static let modeLabels = ["自动识别", "电影", "电视剧", "动漫", "家庭视频（不联网）"]
 
     init(initialRoot: CatalogNode, selectedRoots: [CatalogNode], autoScrape: Bool,
+         catalogSources: [SourceConfig]? = nil,
          onCreated: @escaping (Int64, String) -> Void) {
         self.initialRoot = initialRoot
         self.selectedRoots = selectedRoots
         self.autoScrape = autoScrape
         self.onCreated = onCreated
+        self.catalogSources = catalogSources
         let initial = selectedRoots.isEmpty ? [initialRoot] : selectedRoots
         _roots = State(initialValue: initial)
         _name = State(initialValue: initialRoot.name)
@@ -146,7 +149,8 @@ struct CatalogCreateSheet: View {
         .frame(width: 640, height: 620)
         .background(Theme.surface)
         .sheet(item: $directoryPicker) { request in
-            CatalogDirectoryPicker(request: request).environmentObject(state)
+            CatalogDirectoryPicker(request: request, catalogSources: catalogSources)
+                .environmentObject(state)
         }
     }
 
@@ -284,7 +288,8 @@ struct CatalogCreateSheet: View {
         Task {
             do {
                 let page = try await MacCatalogClient.page(
-                    state: state, node: initialRoot, cursor: cursor, limit: 100, sort: "name")
+                    state: state, node: initialRoot, cursor: cursor, limit: 100, sort: "name",
+                    sourcesOverride: catalogSources)
                 let folders = page.nodes.filter { $0.kind == "folder" }
                 if reset { rules = [] }
                 for folder in folders
@@ -343,13 +348,14 @@ struct CatalogCreateSheet: View {
                     : overrides
                 let result = try await MacCatalogClient.create(
                     state: state, name: libraryName, mode: mode, roots: group,
-                    online: allow, rules: rulesForGroup)
+                    online: allow, rules: rulesForGroup, sourcesOverride: catalogSources)
                 guard let id = result.id else { throw ApiError("创建媒体库失败") }
                 if firstId == nil {
                     firstId = id
                     firstName = libraryName
                 }
-                _ = try await MacCatalogClient.scan(state: state, id: id, initial: true)
+                _ = try await MacCatalogClient.scan(state: state, id: id, initial: true,
+                                                  sourcesOverride: catalogSources)
             }
             if let firstId {
                 onCreated(firstId, firstName ?? chosenName)

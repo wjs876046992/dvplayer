@@ -31,6 +31,11 @@ import com.dvplayer.core.SourceConfig
 import com.dvplayer.core.SourceConnection
 import com.dvplayer.core.SourceCounts
 import com.dvplayer.core.config.SourceStore
+import com.dvplayer.core.privacy.PrivacySourceRecord
+import com.dvplayer.data.privacy.NormalDiscoverPlan
+import com.dvplayer.data.privacy.PrivacyLoadResult
+import com.dvplayer.data.privacy.PrivacyRules
+import com.dvplayer.data.privacy.PrivacySourceStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -87,10 +92,16 @@ import androidx.compose.runtime.setValue
  * 跑不起来，测试替身要能直接模拟它们的起止（TV 首页 feed 的重拉接线
  * 盯这两个状态决定重连结束后再拉一轮）。
  */
-open class DvRepository(context: Context) {
+open class DvRepository(
+    context: Context,
+    privacyStore: PrivacySourceStore? = null,
+) {
 
     private val appContext = context.applicationContext
     private val store = SourceStore(appContext)
+
+    /** 设备本地独立隐私记录存储（`dv_private_sources`），不随源配置同步。 */
+    val privacyStore: PrivacySourceStore = privacyStore ?: PrivacySourceStore(appContext)
     internal val androidContext: Context get() = appContext
     val libraryCollagePrefs = LibraryCollagePrefs(appContext)
     val scrapePrefs = ScrapePrefs(appContext)
@@ -123,6 +134,7 @@ open class DvRepository(context: Context) {
             configs = { configs },
             scrapePrefs = scrapePrefs,
             onLocalChange = { notifyLocalCatalogChange() },
+            privateIds = { effectivePrivateIds() },
         )
     }
 
@@ -304,6 +316,271 @@ open class DvRepository(context: Context) {
     var sourcesRevision by mutableIntStateOf(0)
         private set
 
+
+    /**
+     * 可观察的不可变隐私记录快照（key = 源 id）。只有持久化写入成功后才替换；
+     * 同步驱动 `privacyRevision` 与 `sourcesRevision` 让源列表 / TV 首页自动刷新。
+     */
+    var privacyRecords by mutableStateOf<Map<String, PrivacySourceRecord>>(emptyMap())
+        private set
+
+    /** [privacyRecords] 的别名视图，读取同样被 Compose 快照跟踪。 */
+    val privacyState: Map<String, PrivacySourceRecord> get() = privacyRecords
+
+    /** 隐私记录每次成功写入/重新加载后递增的单调修订号。 */
+    var privacyRevision by mutableIntStateOf(0)
+        private set
+
+    /** 隐私存储最近一次读取是否健康；冷启动读取失败时为 false 并对常规列表保守隐藏全部源。 */
+    var privacyStoreHealthy by mutableStateOf(true)
+        private set
+
+    /**
+     * 纯内存的本进程已解锁隐私源 id（绝不落盘）。含义仅用于主 hub 全量重建时重挂路由，
+     * 不代表免密：选中时是否弹密码框永远看最新存储记录。
+     */
+    var unlockedPrivateIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    private val privateMountLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    init {
+        reloadPrivacyRecords()
+    }
+
+    /**
+     * 重新从 [privacyStore] 加载隐私记录：成功则原子替换内存快照并复位 [privacyStoreHealthy]；
+     * 底层读取失败置 [privacyStoreHealthy] = false、保留上一份已确认内存快照、绝不写回存储。
+     */
+    open fun reloadPrivacyRecords(): Boolean {
+        return when (val result = privacyStore.loadAll()) {
+            is PrivacyLoadResult.Loaded -> {
+                privacyRecords = result.records.toMap()
+                privacyStoreHealthy = true
+                privacyRevision++
+                sourcesRevision++
+                true
+            }
+            PrivacyLoadResult.Failed -> {
+                privacyStoreHealthy = false
+                false
+            }
+        }
+    }
+
+    /** 常规面对应的隐私源集合：存储不健康时保守视为全部已配置源。 */
+    internal fun effectivePrivateIds(): Set<String> {
+        if (!privacyStoreHealthy) return configs.map { it.id }.toSet()
+        val customIds = configs.filter { !PrivacyRules.supportsPrivacyKind(it.kind) }.mapTo(HashSet()) { it.id }
+        return privacyRecords.keys - customIds
+    }
+
+    /** 常规列表、切换器、计数、表单编辑只读的源配置（剔除隐私源；存储故障时为空）。 */
+    val normalConfigs: List<SourceConfig>
+        get() = PrivacyRules.normalConfigs(configs, effectivePrivateIds())
+
+    /** 长按隐藏列表用的存活隐藏源：隐私键 ∩ 当前配置，按配置顺序，排除孤儿键与自定义源。 */
+    val liveHiddenConfigs: List<SourceConfig>
+        get() = if (!privacyStoreHealthy) emptyList()
+        else PrivacyRules.liveHiddenConfigs(configs, privacyRecords.keys)
+
+    /** 常规面是否把某源视为隐私隐藏：存储不健康期间对所有源返回 true。 */
+    open fun isPrivateSource(id: String): Boolean {
+        if (!privacyStoreHealthy) return true
+        val kind = configs.firstOrNull { it.id == id }?.kind
+        if (kind != null && !PrivacyRules.supportsPrivacyKind(kind)) return false
+        return id in privacyRecords
+    }
+
+    /** 每次选择/提交时读取存储中的最新单条记录，不依赖打开弹窗时的内存快照。 */
+    open fun latestPrivacyRecord(sourceId: String): PrivacySourceRecord? = privacyStore.get(sourceId)
+
+    /** 后台线程校验隐私密码；每次重读最新存储记录，记录缺失/损坏或密码错误均返回 false。 */
+    open suspend fun verifyPrivatePassword(sourceId: String, password: String): Boolean =
+        withContext(Dispatchers.Default) {
+            val record = privacyStore.get(sourceId) ?: return@withContext false
+            record.verify(password)
+        }
+
+    /**
+     * 表单“开启隐私服务器”的事务保存：
+     * 1. 先算盐哈希（后台线程）并 `.commit()` 写隐私记录，失败则完全不碰源配置；
+     * 2. 再保存源配置（[addSource]）；若抛异常立即回滚隐私记录到写前值并刷新内存状态；
+     * 3. 若源已在主 hub 挂载（或离线可用），把 id 加入内存 [unlockedPrivateIds] 保证全量重建不断路由，
+     *    不发额外重连、不触发全量 hub 重建。
+     *
+     * [privacyPassword] 为本次设置的隐私密码（空字符串 = 免密直进，不套用登录密码语义）。
+     * 自定义脚本源（`kind == "custom"`）直接拒绝。
+     */
+    open suspend fun savePrivateSource(config: SourceConfig, privacyPassword: String): Result<Unit> {
+        if (!PrivacyRules.supportsPrivacyKind(config.kind)) {
+            return Result.failure(IllegalArgumentException("自定义脚本源不支持隐私服务器"))
+        }
+        if (privacyPassword.length > PrivacySourceRecord.MAX_PASSWORD_LENGTH) {
+            return Result.failure(IllegalArgumentException("隐私密码超过长度上限"))
+        }
+        val record = withContext(Dispatchers.Default) {
+            if (privacyPassword.isEmpty()) PrivacySourceRecord.passwordless()
+            else PrivacySourceRecord.passwordProtected(privacyPassword)
+        }
+        val previousRecord = runCatching { privacyStore.get(config.id) }.getOrNull()
+        return withContext(Dispatchers.IO) {
+            fun rollback(error: Throwable): Result<Unit> {
+                runCatching {
+                    privacyStore.restore(mapOf(config.id to previousRecord))
+                }
+                configs = runCatching { store.load() }.getOrDefault(configs)
+                reloadPrivacyRecords()
+                return Result.failure(error)
+            }
+            if (!privacyStore.save(config.id, record)) {
+                return@withContext Result.failure(IllegalStateException("隐私设置写入失败"))
+            }
+            try {
+                if (!savePrivateSourceConfig(config)) {
+                    return@withContext rollback(IllegalStateException("源配置写入失败"))
+                }
+                val mounted = sourceUsable(connections[config.id])
+                if (mounted) unlockedPrivateIds = unlockedPrivateIds + config.id
+                reloadPrivacyRecords()
+                Result.success(Unit)
+            } catch (error: Exception) {
+                rollback(error)
+            }
+        }
+    }
+
+    /**
+     * `savePrivateSource` 的源配置写入步骤：默认委托 [addSource]（内部走同步
+     * commit 的 [SourceStore.upsertSync]，失败抛错），保留子类覆写 `addSource`
+     * 的既有测试注入口；返回 false 表示写入未成功。
+     */
+    internal open fun savePrivateSourceConfig(config: SourceConfig): Boolean {
+        addSource(config)
+        return true
+    }
+
+    /** 管理面板改密码：仅允许非空且 ≤256 字符的新密码，源保持隐藏，不动主 hub 与源配置。 */
+    open suspend fun updatePrivatePassword(sourceId: String, newPassword: String): Boolean {
+        if (newPassword.isEmpty() || newPassword.length > PrivacySourceRecord.MAX_PASSWORD_LENGTH) return false
+        if (privacyStore.get(sourceId) == null) return false
+        val record = withContext(Dispatchers.Default) { PrivacySourceRecord.passwordProtected(newPassword) }
+        return withContext(Dispatchers.IO) {
+            if (!privacyStore.save(sourceId, record)) false else reloadPrivacyRecords()
+        }
+    }
+
+    /** 管理面板清除隐私密码：写显式免密记录，源保持隐藏，下次选中免密直进。 */
+    open suspend fun clearPrivatePassword(sourceId: String): Boolean {
+        if (privacyStore.get(sourceId) == null) return false
+        return withContext(Dispatchers.IO) {
+            if (!privacyStore.save(sourceId, PrivacySourceRecord.passwordless())) false else reloadPrivacyRecords()
+        }
+    }
+
+    /**
+     * 管理面板取消隐藏：先删除隐私记录并立即更新可观察普通列表（不调全量重连、不置 hubDirty），
+     * 再把该源增量挂载进当前主 hub（若已在内存解锁挂载则复用会话）。返回隐私记录是否删除成功。
+     */
+    open suspend fun unhidePrivateSource(sourceId: String): Boolean {
+        val config = configs.firstOrNull { it.id == sourceId }
+            ?: withContext(Dispatchers.IO) { runCatching { store.load() }.getOrDefault(emptyList()) }.firstOrNull { it.id == sourceId }
+        val removed = withContext(Dispatchers.IO) { privacyStore.remove(sourceId) }
+        if (!removed) return false
+        unlockedPrivateIds = unlockedPrivateIds - sourceId
+        reloadPrivacyRecords()
+        if (config != null && PrivacyRules.supportsPrivacyKind(config.kind)) {
+            mountPrivateConfig(config, trackUnlocked = false)
+        }
+        return true
+    }
+
+    /**
+     * 验证通过后（或免密直进）把隐藏源增量挂载进主 hub 并返回连接结果（[SourceConnection]）。
+     * 返回值为 `null` 表示主 hub 不可用；`ok == true`（或 `offlineIndex == true` 且有可用库）表示可进入，
+     * 否则调用方留在隐藏列表用 [SourceConnection.error] 展示连接失败。
+     *
+     * 按源 id 用协程互斥锁单飞：并发重复调用在锁内串行后复用首次挂载结果，不重复网络登录。
+     */
+    open suspend fun unlockPrivateSource(config: SourceConfig): SourceConnection? {
+        val mutex = privateMountLocks.getOrPut(config.id) { Mutex() }
+        return mutex.withLock {
+            mountPrivateConfig(config, trackUnlocked = true)
+        }
+    }
+
+    private suspend fun mountPrivateConfig(config: SourceConfig, trackUnlocked: Boolean): SourceConnection? {
+        val existing = connections[config.id]
+        if (trackUnlocked && config.id in unlockedPrivateIds && existing != null && existing.ok) {
+            return existing
+        }
+        val pair = withContext(Dispatchers.IO) { addPreparedToHub(config) } ?: return null
+        val (conn, newLibs) = pair
+        connections[config.id] = conn
+        val merged = LinkedHashMap<String, MediaLibrary>()
+        libraries.forEach { merged[it.id] = it }
+        newLibs.forEach { merged[it.id] = it }
+        libraries = merged.values.toList()
+        if (trackUnlocked && sourceUsable(conn)) {
+            unlockedPrivateIds = unlockedPrivateIds + config.id
+        } else if (!trackUnlocked) {
+            unlockedPrivateIds = unlockedPrivateIds - config.id
+        }
+        return conn
+    }
+
+    /**
+     * 共用连接准备：补齐默认 `dataDir`，并从 [configs] 带入已注入内存的云凭据。
+     * `connect()` 批量与增量解锁挂载共用同一补齐规则。
+     */
+    internal open fun prepareConfigForHubAdd(config: SourceConfig): SourceConfig {
+        val known = configs.firstOrNull { it.id == config.id }
+        val withCred = if (config.credential.isBlank() && known != null) config.copy(credential = known.credential) else config
+        return if (withCred.dataDir.isBlank()) {
+            withCred.copy(dataDir = appContext.filesDir.absolutePath)
+        } else {
+            withCred
+        }
+    }
+
+    /**
+     * 把单个源通过 `h.addMany` 增量加入当前主 hub（返回该源连接结果与属于该源的库列表）。
+     */
+    internal open suspend fun addPreparedToHub(config: SourceConfig): Pair<SourceConnection, List<MediaLibrary>>? =
+        withContext(Dispatchers.IO) {
+            val h = ensureHub() ?: return@withContext null
+            val padded = prepareConfigForHubAdd(config)
+            val conn = runCatching { h.addMany(listOf(padded)).firstOrNull() }.fold(
+                onSuccess = { it ?: SourceConnection(config.id, config.name, config.kind, ok = false, error = "未返回连接结果") },
+                onFailure = { err -> SourceConnection(config.id, config.name, config.kind, ok = false, error = err.message ?: "连接失败") },
+            )
+            val sourceLibs = runCatching { h.libraries() }.getOrDefault(emptyList())
+                .filter { it.sourceId == config.id }
+            conn to sourceLibs
+        }
+
+    /** 常规搜索范围解析的便捷入口：configured / lastSourceId 回退只用非隐私源。 */
+    open fun resolveNormalSearchScope(lastSourceId: String? = null): SearchScopePlan {
+        val normal = normalConfigs
+        return searchScopePrefs.resolve(
+            sourceIds = normal.map { it.id }.toSet(),
+            sourceNames = normal.associate { it.id to it.name },
+            lastSourceId = lastSourceId ?: normal.firstOrNull()?.id,
+            privateSourceIds = effectivePrivateIds(),
+        )
+    }
+
+    /** 常规 `discover` 参数收敛便捷入口；UI 在 `plan.localEmpty` 为 true 时本地返回空页。 */
+    open fun buildNormalDiscoverPlan(scope: SearchScopePlan): NormalDiscoverPlan {
+        val mountedIds = connections.filterValues { sourceUsable(it) }.keys
+        return PrivacyRules.buildNormalDiscoverPlan(
+            scope = scope,
+            privateIds = effectivePrivateIds(),
+            mountedSourceIds = mountedIds,
+            libraryOwners = libraries.associate { it.id to it.sourceId },
+        )
+    }
+
     /** 第一次连接流程走完（无论成功失败）。 */
     var ready by mutableStateOf(false)
         private set
@@ -311,11 +588,13 @@ open class DvRepository(context: Context) {
     var lastError by mutableStateOf<String?>(null)
         private set
 
-    private var hubHandle: MediaHub? = null
-
-    /** 源配置被删过：下次取句柄时先丢掉旧的再重建。 */
-    private var hubDirty = false
-    private val hubLock = Mutex()
+    /**
+     * 主 hub 重建 / 挂载单飞协调器（见 [HubRebuildCoordinator]）。
+     */
+    private val hubCoordinator = HubRebuildCoordinator<MediaHub>(
+        close = { it.close() },
+        open = { withContext(Dispatchers.IO) { MediaHub.open() } },
+    )
 
     /**
      * 图片缓存按**字节**计数（32 MB）。之前只写 maxSize、没重写 [LruCache.sizeOf]，
@@ -473,72 +752,71 @@ open class DvRepository(context: Context) {
         connecting = true
         lastError = null
         try {
-            val h = ensureHub() ?: run {
+            // 常规批量建连排除“隐私且未在本进程解锁”的源；已解锁隐私源保留重挂，避免打断打开的隐私库页。
+            val mountConfigs = PrivacyRules.hubMountConfigs(loaded, effectivePrivateIds(), unlockedPrivateIds)
+            val padded = mountConfigs.map { prepareConfigForHubAdd(it) }
+            var results: List<SourceConnection> = emptyList()
+            // connect() 自己用 addManyStream 挂全部源：若本次触发 hub 重建，重建挂载门
+            // 由这次流式建连持有并只挂一次（不再由 ensureHub 先 addMany 一遍）。
+            val hub = hubCoordinator.ensureAndMount { h ->
+                results = withContext(Dispatchers.IO) {
+                    // 流式建连：每个源的结果一回来就写进 [connections]，卡片逐条
+                    // 点亮、逐条显示延迟，不等最慢的源超时才一起更新。最终状态与
+                    // addMany 一致：全部结束后剪掉不在本轮里的旧条目、补占位。
+                    val result = runCatching {
+                        if (padded.isEmpty()) {
+                            emptyList()
+                        } else {
+                            // 回调直接写 connections（SnapshotStateMap）：SnapshotStateMap 有全局锁
+                            // 保护写入、快照态可跨线程写，要的正是回调线程逐条点亮的效果。
+                            h.addManyStream(padded) { conn ->
+                                connections[conn.id] = conn
+                                Log.d(
+                                    "DvSource",
+                                    "source ${conn.name} (${conn.kind}) -> " +
+                                        (if (conn.ok) "ok" else "fail") + " in ${conn.ms} ms" +
+                                        (conn.error?.takeIf { it.isNotBlank() }?.let { ": $it" }
+                                            ?: conn.latencyMs?.let { " · 延迟 ${it}ms" }
+                                            ?: ""),
+                                )
+                                if (conn.ok) scheduleEarlyLibraries(h)
+                            }
+                        }
+                    }
+                    val list = result.getOrElse { err ->
+                        lastError = err.message ?: err.toString()
+                        emptyList()
+                    }
+                    val connAt = System.currentTimeMillis()
+                    val live = padded.mapTo(HashSet()) { it.id }
+                    val stale = connections.keys.filterNot { it in live }
+                    stale.forEach { connections.remove(it) }
+                    // 回调万一漏了某条（解码失败之类），这里按返回值兜底补齐。
+                    list.forEach { connections[it.id] = it }
+                    // 配置里有、核心没回的（配置解析失败之类）也要占位。
+                    padded.filter { cfg -> list.none { it.id == cfg.id } }.forEach { cfg ->
+                        connections[cfg.id] = SourceConnection(
+                            id = cfg.id,
+                            name = cfg.name,
+                            kind = cfg.kind,
+                            ok = false,
+                            error = "未返回连接结果",
+                        )
+                    }
+                    libraries = runCatching { h.libraries() }.getOrDefault(emptyList())
+                    val libAt = System.currentTimeMillis()
+                    Log.d(
+                        "DvSource",
+                        "connect 耗时：配置 ${cfgAt - t0}ms · 建连 ${connAt - cfgAt}ms" +
+                            " · 库 ${libAt - connAt}ms · 合计 ${libAt - t0}ms" +
+                            (list.maxByOrNull { it.ms }?.let { " · 最慢 ${it.name}(${it.kind}) ${it.ms}ms" } ?: ""),
+                    )
+                    list
+                }
+            }
+            if (hub == null) {
                 lastError = "核心未加载"
                 return
-            }
-            val padded = loaded.map {
-                if (it.dataDir.isBlank()) it.copy(dataDir = appContext.filesDir.absolutePath) else it
-            }
-            val results = withContext(Dispatchers.IO) {
-                // 流式建连：每个源的结果一回来就写进 [connections]，卡片逐条
-                // 点亮、逐条显示延迟，不等最慢的源超时才一起更新。最终状态与
-                // addMany 一致：全部结束后剪掉不在本轮里的旧条目、补占位。
-                val result = runCatching {
-                    // 回调直接写 connections（SnapshotStateMap）：有意豁免核心 KDoc
-                    // 「回调里别直接改 UI 状态」的契约——SnapshotStateMap 有全局锁
-                    // 保护写入、快照态可跨线程写，要的正是回调线程逐条点亮的效果，
-                    // 不要改回转主线程。
-                    h.addManyStream(padded) { conn ->
-                        connections[conn.id] = conn
-                        // 逐源计时日志：哪个源慢、慢在哪一眼可见（对齐桌面端
-                        // player.log 的「source X -> ok/fail in Y ms」口径），
-                        // 排查「打开慢」时不用靠总耗时猜。
-                        Log.d(
-                            "DvSource",
-                            "source ${conn.name} (${conn.kind}) -> " +
-                                (if (conn.ok) "ok" else "fail") + " in ${conn.ms} ms" +
-                                (conn.error?.takeIf { it.isNotBlank() }?.let { ": $it" }
-                                    ?: conn.latencyMs?.let { " · 延迟 ${it}ms" }
-                                    ?: ""),
-                        )
-                        // early refresh（对齐桌面端 applyConnection）：第一个源连上
-                        // 就预取一轮库列表，内容首页不必等最慢的源把整轮建连拖完。
-                        // 调度只置标志 + 起后台协程，不在建连线程里同步跑 FFI。
-                        if (conn.ok) scheduleEarlyLibraries(h)
-                    }
-                }
-                val list = result.getOrElse { err ->
-                    lastError = err.message ?: err.toString()
-                    emptyList()
-                }
-                val connAt = System.currentTimeMillis()
-                val live = padded.mapTo(HashSet()) { it.id }
-                val stale = connections.keys.filterNot { it in live }
-                stale.forEach { connections.remove(it) }
-                // 回调万一漏了某条（解码失败之类），这里按返回值兜底补齐。
-                list.forEach { connections[it.id] = it }
-                // 配置里有、核心没回的（配置解析失败之类）也要占位。
-                padded.filter { cfg -> list.none { it.id == cfg.id } }.forEach { cfg ->
-                    connections[cfg.id] = SourceConnection(
-                        id = cfg.id,
-                        name = cfg.name,
-                        kind = cfg.kind,
-                        ok = false,
-                        error = "未返回连接结果",
-                    )
-                }
-                applyLibraries(h)
-                val libAt = System.currentTimeMillis()
-                // 最慢源单列：整轮耗时约等于它（各源并发），排查「打开慢」先看它。
-                val slowest = list.maxByOrNull { it.ms }
-                Log.d(
-                    "DvSource",
-                    "connect 耗时：配置 ${cfgAt - t0}ms · 建连 ${connAt - cfgAt}ms" +
-                        " · 库 ${libAt - connAt}ms · 合计 ${libAt - t0}ms" +
-                        (slowest?.let { " · 最慢 ${it.name}(${it.kind}) ${it.ms}ms" } ?: ""),
-                )
-                list
             }
             // 多线路源自动换过线路：把真正连上的那条记下来，下次启动先试它。
             adoptActiveLines(results, attemptedBase)
@@ -727,14 +1005,17 @@ open class DvRepository(context: Context) {
         if (changed) configs = store.load()
     }
 
-    private suspend fun ensureHub(): MediaHub? = hubLock.withLock {
-        if (hubDirty) {
-            hubHandle?.close()
-            hubHandle = null
-            hubDirty = false
+    private suspend fun ensureHub(): MediaHub? = hubCoordinator.ensure { hub ->
+        withContext(Dispatchers.IO) {
+            val toMount = PrivacyRules.hubMountConfigs(configs, effectivePrivateIds(), unlockedPrivateIds)
+                .map { prepareConfigForHubAdd(it) }
+            if (toMount.isNotEmpty()) {
+                val results = runCatching { hub.addMany(toMount) }.getOrDefault(emptyList())
+                results.forEach { connections[it.id] = it }
+                val libs = runCatching { hub.libraries() }.getOrDefault(emptyList())
+                if (libs.isNotEmpty()) libraries = libs
+            }
         }
-        hubHandle?.let { return it }
-        withContext(Dispatchers.IO) { MediaHub.open() }?.also { hubHandle = it }
     }
 
     /**
@@ -758,13 +1039,36 @@ open class DvRepository(context: Context) {
 
     // ---------------------------------------------------------------- 配置
 
-    /** 同步应用后整表替换；顺序按调用方给出的列表保留，不能按名称重排。 */
+    /**
+     * 同步应用后整表替换；顺序按调用方给出的列表保留，不能按名称重排。
+     * 源配置写盘成功后按“旧 configs ids - next ids”差集清理被删源的隐私记录；
+     * 绝不按 configs 全量 retain，也绝不在同 id 覆盖编辑时清理隐私记录。
+     */
     fun replaceSources(next: List<SourceConfig>) {
+        val oldIds = configs.mapTo(HashSet()) { it.id }
         store.save(next)
         configs = store.load()
+        val removedIds = oldIds - next.map { it.id }.toSet()
+        if (removedIds.isNotEmpty() && privacyStore.remove(removedIds)) {
+            unlockedPrivateIds = unlockedPrivateIds - removedIds
+            reloadPrivacyRecords()
+        }
     }
 
-    fun addSource(config: SourceConfig, coverOptions: LibraryCollageOptions? = null) {
+    open fun addSource(config: SourceConfig, coverOptions: LibraryCollageOptions? = null) {
+        if (!persistSourceSync(config, coverOptions)) {
+            error("源配置写入失败")
+        }
+    }
+
+    /**
+     * 同步落盘源配置（`.commit()` 返回真实成败）并刷新 `configs` / `sourcesRevision`。
+     * 写盘失败返回 false 且不改内存状态；类型锁定与封面缓存刷新口径与 [addSource] 一致。
+     */
+    internal open fun persistSourceSync(
+        config: SourceConfig,
+        coverOptions: LibraryCollageOptions? = null,
+    ): Boolean {
         // 编辑已有源时类型锁定：类型决定适配器与地址含义，界面之外的调用也不能改。
         val existing = configs.firstOrNull { it.id == config.id }
         val saved = if (existing != null && existing.kind != config.kind) {
@@ -772,11 +1076,12 @@ open class DvRepository(context: Context) {
         } else {
             config
         }
-        store.upsert(saved)
+        if (!store.upsertSync(saved)) return false
         if (coverOptions != null) libraryCollagePrefs.save(saved.id, coverOptions)
         invalidateLibraryCovers(saved.id)
         configs = store.load()
         sourcesRevision++
+        return true
     }
 
     /**
@@ -810,14 +1115,24 @@ open class DvRepository(context: Context) {
         configs = list
     }
 
-    /** 拖动结束后一次落盘整份顺序；拖动期间只改界面预览，不逐次写存储。 */
+    /** 拖动结束后一次落盘整份顺序；含隐私源时等价于按可见槽位重排。 */
     fun reorderSources(ids: List<String>) {
-        if (ids.size != configs.size) return
-        val byId = configs.associateBy { it.id }
-        val ordered = ids.mapNotNull { byId[it] }
-        if (ordered.size != configs.size || ordered.map { it.id } == configs.map { it.id }) return
-        store.saveInPlace(ordered)
-        configs = ordered
+        reorderVisibleSources(ids)
+    }
+
+    /**
+     * 按可见源（非隐私）提交的拖拽顺序重排：隐私源保持原下标不动，可见顺序填回非隐私槽位。
+     * [ids] 必须是当前非隐私源 id 的完整排列，否则忽略（防半份列表或未知 id 写坏顺序）。
+     */
+    open fun reorderVisibleSources(ids: List<String>) {
+        val privateIds = effectivePrivateIds()
+        val visibleIds = configs.filter { it.id !in privateIds }.map { it.id }.toSet()
+        if (ids.size != visibleIds.size || ids.toSet() != visibleIds) return
+        val merged = PrivacyRules.mergeVisibleOrder(configs, privateIds, ids)
+        if (merged.map { it.id } == configs.map { it.id }) return
+        store.saveInPlace(merged)
+        configs = merged
+        sourcesRevision++
     }
 
     /** 读网盘安全存储里的凭据（同步云盘源保留本机凭据 / 清理已删源用）。 */
@@ -841,6 +1156,10 @@ open class DvRepository(context: Context) {
 
     fun removeSource(id: String) {
         store.remove(id)
+        if (privacyStore.remove(id)) {
+            reloadPrivacyRecords()
+        }
+        unlockedPrivateIds = unlockedPrivateIds - id
         libraryCollagePrefs.remove(id)
         homeStore.remove(id)
         invalidateLibraryCovers(id)
@@ -850,14 +1169,15 @@ open class DvRepository(context: Context) {
         libraryErrors = libraryErrors - id
         // MediaHub 没有「移除源」的接口，旧句柄里被删的源还会在 libraries() 里复活；
         // 标记一下，下次 ensureHub 丢掉句柄重建（删完紧接着 connect()）。
-        hubDirty = true
+        hubCoordinator.markDirty()
         sourcesRevision++
     }
 
     open fun libraryOf(sourceId: String): List<MediaLibrary> =
         libraries.filter { it.sourceId == sourceId }
 
-    fun connectedCount(): Int = connections.count { it.value.ok }
+    /** 常规面连接健康计数只统计非隐私已连接源。 */
+    fun connectedCount(): Int = connections.values.count { it.ok && !isPrivateSource(it.id) }
 
     // ---------------------------------------------------------------- 浏览
 
@@ -1000,40 +1320,77 @@ open class DvRepository(context: Context) {
     }
 
     /**
-     * 详情页版本列表：`currentOnly` 走 current_versions，否则走 item_sources
-     * 并补上离线 / 未连接源的已知不可用行（不预取任何播放直链）。
+     * 详情页版本列表（常规面）：`currentOnly` 走 current_versions，否则走 item_sources
+     * 并补上离线 / 未连接源的已知不可用行（不预取任何播放直链）。隐私源版本一律剔除。
      */
     open suspend fun detailVersions(itemId: String, currentOnly: Boolean): List<ItemSource> =
-        withContext(Dispatchers.IO) {
-            val h = ensureHub() ?: return@withContext emptyList()
-            if (currentOnly) {
-                return@withContext runCatching { h.currentVersions(itemId) }
-                    .getOrDefault(emptyList())
-            }
-            val rows = runCatching { h.itemSources(itemId) }.getOrDefault(emptyList()).toMutableList()
-            if (rows.isNotEmpty()) {
-                val detail = runCatching { h.detail(itemId) }.getOrNull()
-                val year = detail?.releaseDate?.take(4)?.takeIf { it.length == 4 }
-                versionCache.includeOffline(
-                    rows = rows,
-                    tmdbId = detail?.tmdbId,
-                    imdbId = detail?.imdbId,
-                    year = year,
-                    connections = connections.toMap(),
-                    configs = configs,
-                )
-            }
-            rows
-        }
+        detailVersions(itemId, currentOnly, null)
 
     /**
-     * 详情页「资源」分栏：跨源找回同一部片的条目（core `hub_item_sources`，
-     * 与桌面 DetailPage `loadSources` 同一条链路）。hub 没加载时回空列表，
-     * 调用方不渲染该分栏。
+     * 带内存隐私会话的版本查询：仅当 [privateSessionSourceId] 非空且 [itemId] 的源前缀等于它时，
+     * 额外保留该私有会话源自己的版本行（其它隐私源仍剔除）；离线合并只传非隐私（加该会话源）配置。
      */
-    open suspend fun itemSources(itemId: String): List<ItemSource> = withContext(Dispatchers.IO) {
-        val h = ensureHub() ?: return@withContext emptyList()
-        h.itemSources(itemId)
+    open suspend fun detailVersions(
+        itemId: String,
+        currentOnly: Boolean,
+        privateSessionSourceId: String?,
+    ): List<ItemSource> = withContext(Dispatchers.IO) {
+        val privateIds = effectivePrivateIds()
+        if (currentOnly) {
+            val current = runCatching { queryHubCurrentVersions(itemId) }.getOrDefault(emptyList())
+            return@withContext PrivacyRules.filterItemSources(
+                current, privateIds, itemId, privateSessionSourceId,
+            )
+        }
+        val rows = runCatching { queryHubItemSources(itemId) }.getOrDefault(emptyList())
+        val filtered = PrivacyRules.filterItemSources(
+            rows, privateIds, itemId, privateSessionSourceId,
+        ).toMutableList()
+        if (filtered.isNotEmpty()) {
+            val detail = runCatching { queryHubVersionDetail(itemId) }.getOrNull()
+            val year = detail?.releaseDate?.take(4)?.takeIf { it.length == 4 }
+            val allowedIds = if (PrivacyRules.sessionSourceAllowed(itemId, privateSessionSourceId)) {
+                privateIds - privateSessionSourceId!!
+            } else {
+                privateIds
+            }
+            versionCache.includeOffline(
+                rows = filtered,
+                tmdbId = detail?.tmdbId,
+                imdbId = detail?.imdbId,
+                year = year,
+                connections = connections.filterKeys { it !in allowedIds },
+                configs = configs.filter { it.id !in allowedIds },
+            )
+        }
+        filtered
+    }
+
+    /** 常规跨源「资源」分栏：剔除所有隐私源版本行。 */
+    open suspend fun itemSources(itemId: String): List<ItemSource> = itemSources(itemId, null)
+
+    /** 隐私会话内跨源「资源」分栏：[privateSessionSourceId] 规则同 [detailVersions]。 */
+    open suspend fun itemSources(
+        itemId: String,
+        privateSessionSourceId: String?,
+    ): List<ItemSource> = withContext(Dispatchers.IO) {
+        val rows = queryHubItemSources(itemId)
+        PrivacyRules.filterItemSources(rows, effectivePrivateIds(), itemId, privateSessionSourceId)
+    }
+
+    internal open suspend fun queryHubCurrentVersions(itemId: String): List<ItemSource> {
+        val h = ensureHub() ?: return emptyList()
+        return h.currentVersions(itemId)
+    }
+
+    internal open suspend fun queryHubItemSources(itemId: String): List<ItemSource> {
+        val h = ensureHub() ?: return emptyList()
+        return h.itemSources(itemId)
+    }
+
+    internal open suspend fun queryHubVersionDetail(itemId: String): MediaDetail? {
+        val h = ensureHub() ?: return null
+        return runCatching { h.detail(itemId) }.getOrNull()
     }
 
     open suspend fun records(): List<PlayRecord> = withContext(Dispatchers.IO) {
@@ -1318,7 +1675,7 @@ open class DvRepository(context: Context) {
     }
 
     private fun resolveImage(path: String, targetWidth: Int): ImageSource? {
-        val h = hubHandle ?: return null
+        val h = hubCoordinator.currentOrNull() ?: return null
         // 带取图宽度寻址（width <= 0 时核心按用途给默认值，与旧接口等价）：
         // 飞牛拼 `?w=`、Emby / Jellyfin 换 `maxWidth`，服务端缩放后再下载。
         return runCatching { h.imageSource(path, targetWidth) }.getOrNull()
@@ -1498,6 +1855,108 @@ open class DvRepository(context: Context) {
         }
         val type = if (scheme.startsWith("socks")) Proxy.Type.SOCKS else Proxy.Type.HTTP
         return runCatching { Proxy(type, InetSocketAddress(host, port)) }.getOrNull()
+    }
+}
+
+/**
+ * 主 hub 的重建 / 重新挂载单飞协调器。
+ *
+ * - [markDirty] 后下一次 [ensure] / [ensureAndMount] 会关闭旧句柄、重新打开并执行挂载；
+ * - 重建后的挂载在返回句柄前完成，期间并发 [ensure] 会等待同一挂载门，
+ *   不会拿到刚重建但尚未挂载的空 hub；
+ * - [ensureAndMount] 供 connect() 用：每次调用都执行传入的挂载动作（流式建连），
+ *   若恰好触发重建则在重建门内执行一次，不会先由默认挂载再被 connect 挂一遍。
+ */
+internal class HubRebuildCoordinator<T : Any>(
+    private val close: (T) -> Unit,
+    private val open: suspend () -> T?,
+) {
+    private val lock = Mutex()
+    @Volatile
+    private var handle: T? = null
+    @Volatile
+    private var dirty = false
+    private var mountGate: CompletableDeferred<Unit>? = null
+
+    /** 当前已打开的句柄（不触发打开 / 重建），供不经过 [ensure] 的读取路径用。 */
+    fun currentOrNull(): T? = handle
+
+    fun markDirty() {
+        dirty = true
+    }
+
+    /**
+     * 取得 hub；若需要重建，先执行 [mount]（默认按当前配置重挂）并等其完成，
+     * 再向所有等待者返回句柄。未重建时不执行 [mount]。
+     */
+    suspend fun ensure(mount: suspend (T) -> Unit): T? =
+        acquire(mount, alwaysMount = false)
+
+    /**
+     * connect() 路径：每次都执行 [mount]；若本次触发重建，则在重建门内执行，
+     * 其他并发 [ensure] 等待挂载完成后才拿到句柄。
+     */
+    suspend fun ensureAndMount(mount: suspend (T) -> Unit): T? =
+        acquire(mount, alwaysMount = true)
+
+    private suspend fun acquire(
+        mount: suspend (T) -> Unit,
+        alwaysMount: Boolean,
+    ): T? {
+        while (true) {
+            var waitGate: CompletableDeferred<Unit>? = null
+            var hub: T? = null
+            var gate: CompletableDeferred<Unit>? = null
+            var mountedByRebuild = false
+
+            lock.withLock {
+                val pending = mountGate
+                if (pending != null) {
+                    waitGate = pending
+                } else if (dirty) {
+                    handle?.let(close)
+                    handle = null
+                    val opened = open()
+                    if (opened != null) {
+                        dirty = false
+                        handle = opened
+                        hub = opened
+                        val newGate = CompletableDeferred<Unit>()
+                        mountGate = newGate
+                        gate = newGate
+                        mountedByRebuild = true
+                    }
+                } else {
+                    hub = handle ?: open()?.also { handle = it }
+                }
+            }
+
+            if (waitGate != null) {
+                waitGate.await()
+                continue
+            }
+
+            val current = hub ?: return null
+            if (mountedByRebuild) {
+                try {
+                    mount(current)
+                } finally {
+                    withContext(NonCancellable) {
+                        finishMount(gate!!)
+                    }
+                }
+            } else if (alwaysMount) {
+                mount(current)
+            }
+            return current
+        }
+    }
+
+    private suspend fun finishMount(gate: CompletableDeferred<Unit>) {
+        lock.withLock {
+            if (mountGate === gate) mountGate = null
+        }
+        gate.complete(Unit)
     }
 }
 

@@ -234,7 +234,7 @@ private fun SettingsHome(
 ) {
     val p = DvTheme.palette
     val context = LocalContext.current
-    val sourceCount = remember(repo.configs) { repo.configs.size }
+    val sourceCount = repo.normalConfigs.size
     // 同步摘要读实时值：SyncPrefs 是构造时一次性读 SharedPreferences 的，
     // 子页面里存的是它自己那份；主页这边不 remember 跨导航的实例，而是
     // 每次进入主页组合时新建（从「同步」子页面返回会重新走这个分支），

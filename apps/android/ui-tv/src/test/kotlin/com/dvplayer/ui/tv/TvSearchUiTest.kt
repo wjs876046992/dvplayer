@@ -14,6 +14,7 @@ import com.dvplayer.core.SourceFailure
 import com.dvplayer.data.SearchPrefs
 import com.dvplayer.design.DvTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -98,6 +99,7 @@ class TvSearchUiTest {
     fun `typing debounces and only the final word is searched`() {
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "主源")
+            markConnected("s1", "主源")
             searchResult = SearchResult(items = listOf(mediaItem("s1:m1", "沙丘")))
         }
         render(repo)
@@ -122,6 +124,7 @@ class TvSearchUiTest {
     fun `clearing the query resets results and shows history`() {
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "主源")
+            markConnected("s1", "主源")
             searchResult = SearchResult(items = listOf(mediaItem("s1:m1", "沙丘")))
         }
         render(repo)
@@ -148,6 +151,7 @@ class TvSearchUiTest {
     fun `partial source failure shows the not-responding hint`() {
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "主源")
+            markConnected("s1", "主源")
             searchResult = SearchResult(
                 items = listOf(mediaItem("s1:m1", "沙丘")),
                 failed = listOf(SourceFailure(sourceId = "s2", sourceName = "源二", error = "timeout")),
@@ -167,6 +171,8 @@ class TvSearchUiTest {
     @Test
     fun `all sources failing shows the error text`() {
         val repo = FakeDvRepo(context).apply {
+            seedSource("s1", "主源")
+            markConnected("s1", "主源")
             searchError = RuntimeException("源全部超时")
         }
         render(repo)
@@ -184,6 +190,7 @@ class TvSearchUiTest {
     fun `zero hits with one source failing keeps the not-found message`() {
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "主源")
+            markConnected("s1", "主源")
             // 全部范围零命中、恰有一个源失败：主消息必须仍是「没有找到」，
             // 失败源只出行内提示——顶替主消息会让「全部零命中」与
             // 「范围停在旧单源」在屏幕上无法区分。
@@ -202,18 +209,27 @@ class TvSearchUiTest {
         compose.onNodeWithText("有 1 个源没响应").assertExists()
     }
 
+    private fun sourcesArgOf(call: String): List<String> {
+        val segment = call.substringAfter("sources=[").substringBefore("]")
+        return if (segment.isBlank()) emptyList() else segment.split(", ")
+    }
+
     @Test
     fun `switching scope back to all re-issues the full search`() {
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "源一")
             seedSource("s2", "源二")
+            markConnected("s1", "源一")
+            markConnected("s2", "源二")
         }
         render(repo)
         type("s", "a")
         compose.mainClock.advanceTimeBy(300)
         settle()
-        // 默认全部范围：sources / libraries 都为空。
-        assertEquals(listOf("q=sa|sources=[]|libs=[]"), repo.discoverCalls.toList())
+        // 默认全部范围：收敛为非隐私已挂载源 id 集合（绝不同时传空 sources 与空 libraries）。
+        assertEquals(1, repo.discoverCalls.size)
+        assertTrue(repo.discoverCalls.single().startsWith("q=sa|"))
+        assertEquals(setOf("s1", "s2"), sourcesArgOf(repo.discoverCalls.single()).toSet())
         // 选单源：只搜该源，chip 同步。
         compose.onNodeWithText("范围：", substring = true).performClick()
         settle()
@@ -230,7 +246,9 @@ class TvSearchUiTest {
         settle()
         compose.mainClock.advanceTimeBy(300)
         settle()
-        assertEquals("q=sa|sources=[]|libs=[]", repo.discoverCalls.last())
+        assertEquals(3, repo.discoverCalls.size)
+        assertEquals("q=sa", repo.discoverCalls.last().substringBefore("|"))
+        assertEquals(setOf("s1", "s2"), sourcesArgOf(repo.discoverCalls.last()).toSet())
         compose.onNodeWithText("范围：所有媒体库").assertExists()
     }
 
@@ -267,6 +285,7 @@ class TvSearchUiTest {
     fun `search key closes keyboard and shows results`() {
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "主源")
+            markConnected("s1", "主源")
             searchResult = SearchResult(items = listOf(mediaItem("s1:m1", "沙丘")))
         }
         render(repo)
@@ -285,6 +304,7 @@ class TvSearchUiTest {
     fun `result card click routes to detail`() {
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "主源")
+            markConnected("s1", "主源")
             searchResult = SearchResult(items = listOf(mediaItem("s1:m1", "沙丘")))
         }
         var opened: String? = null
@@ -303,6 +323,7 @@ class TvSearchUiTest {
     fun `history pick searches the picked word`() {
         val repo = FakeDvRepo(context).apply {
             seedSource("s1", "主源")
+            markConnected("s1", "主源")
             searchResult = SearchResult(items = listOf(mediaItem("s1:m2", "旧词的结果")))
         }
         searchPrefs.remember("旧词")

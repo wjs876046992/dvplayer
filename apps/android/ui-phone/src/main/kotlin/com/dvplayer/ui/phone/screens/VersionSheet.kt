@@ -126,8 +126,9 @@ fun VersionPrefsSheet(
     val p = DvTheme.palette
     var mode by remember { mutableStateOf(repo.versionPrefs.mode) }
     var preferred by remember { mutableStateOf(repo.versionPrefs.preferredSourceId) }
-    val sources = remember(repo.configs) {
-        repo.configs.filter { it.kind != "local" && it.kind != "strm" }
+    val normal = repo.normalConfigs
+    val sources = remember(normal) {
+        normal.filter { it.kind != "local" && it.kind != "strm" }
     }
     fun setMode(next: VersionMode) {
         repo.versionPrefs.mode = next

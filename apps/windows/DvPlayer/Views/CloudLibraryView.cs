@@ -66,8 +66,12 @@ internal sealed class CloudLibraryView : DockPanel
         owner.Children.Add(content);
     }
 
-    internal static Task Create(FrameworkElement owner, JsonElement root, Action<long> open, JsonElement[]? selectedRoots = null, bool scrape = false, string? shotPath = null)
+    private readonly Func<object, Task<JsonElement>> _call;
+
+    internal static Task Create(FrameworkElement owner, JsonElement root, Action<long> open, JsonElement[]? selectedRoots = null, bool scrape = false, string? shotPath = null,
+        Func<object, Task<JsonElement>>? catalogCall = null)
     {
+        var _call = catalogCall ?? (q => CloudCatalog.Call(q));
         var panel = new StackPanel();
         var dialog = Dialog(owner, "创建媒体库", panel, 640);
         if (scrape)
@@ -139,7 +143,7 @@ internal sealed class CloudLibraryView : DockPanel
             {
                 if (!roots.Any(r => Same(n, r))) roots.Add(n);
                 RenderSources();
-            });
+            }, catalogCall: _call);
             return Task.CompletedTask;
         });
         add.Padding = new Thickness(12, 6, 12, 6);
@@ -161,7 +165,7 @@ internal sealed class CloudLibraryView : DockPanel
         load = ActionButton("选择子目录 / 设置识别规则", async () =>
         {
             if (cursor == null) return;
-            var page = await Call(new { op = "page", node = root, cursor, limit = 100, sort = "name" });
+            var page = await _call(new { op = "page", node = root, cursor, limit = 100, sort = "name" });
             foreach (var n in page.Rows("nodes").Where(n => n.Text("kind") == "folder"))
             {
                 var row = new Grid { Margin = new Thickness(0, 4, 0, 4) };
@@ -226,10 +230,10 @@ internal sealed class CloudLibraryView : DockPanel
             var groups = separate ? overrides.Where(r => !r.excluded).Select(r => new[] { r.node }) : new[] { roots.ToArray() };
             foreach (var group in groups)
             {
-                var result = await Call(new { op = "create", name = separate ? group[0].Text("name") : name.Text.Trim(), mode = selected,
+                var result = await _call(new { op = "create", name = separate ? group[0].Text("name") : name.Text.Trim(), mode = selected,
                     roots = group, online = allow, rules = separate ? overrides.Where(r => Same(r.node, group[0])).ToArray() : overrides.ToArray() });
                 if (first == 0) first = result.Id();
-                await Call(new { op = "scan", id = result.Id(), initial = true });
+                await _call(new { op = "scan", id = result.Id(), initial = true });
             }
             dialog.DialogResult = true;
         }, true));
@@ -247,9 +251,11 @@ internal sealed class CloudLibraryView : DockPanel
         return Task.CompletedTask;
     }
 
-    internal static async Task<bool> Scrape(FrameworkElement owner, long id, JsonElement? node = null, string? shotPath = null)
+    internal static async Task<bool> Scrape(FrameworkElement owner, long id, JsonElement? node = null, string? shotPath = null,
+        Func<object, Task<JsonElement>>? catalogCall = null)
     {
-        var config = await Call(new { op = "preferences", id });
+        var _call = catalogCall ?? (q => CloudCatalog.Call(q));
+        var config = await _call(new { op = "preferences", id });
         if (!owner.IsLoaded) return false;
         if (config.GetProperty("home").GetBoolean()) throw new InvalidOperationException("家庭视频不参与整库联网刮削。");
         var panel = new StackPanel();
@@ -279,7 +285,7 @@ internal sealed class CloudLibraryView : DockPanel
             var choice = CardButton(content, async () =>
             {
                 if (mode == "force" && !ConfirmDialog.Ask(dialog, "强制刮削", "将重新匹配未锁定的作品，保留锁定的匹配和海报。继续吗？", "继续")) return;
-                await Call(new { op = "scrape", id, node, mode });
+                await _call(new { op = "scrape", id, node, mode });
                 dialog.DialogResult = true;
             });
             choice.Padding = new Thickness(14, 10, 14, 10);
@@ -312,8 +318,10 @@ internal sealed class CloudLibraryView : DockPanel
 
     internal Task OpenScrapeForShotAsync(string path) => Scrape(this, _id, null, path);
 
-    internal static void PickDirectory(Window owner, Action<JsonElement> choose, string? onlySource = null)
+    internal static void PickDirectory(Window owner, Action<JsonElement> choose, string? onlySource = null,
+        Func<object, Task<JsonElement>>? catalogCall = null)
     {
+        var _call = catalogCall ?? (q => CloudCatalog.Call(q));
         var panel = new StackPanel();
         var dialog = Dialog(owner, "选择来源目录", panel, 600);
         var stack = new List<JsonElement>();
@@ -337,8 +345,10 @@ internal sealed class CloudLibraryView : DockPanel
             error.Text = "";
             if (stack.Count == 0)
             {
+                var activePrivate = (Application.Current?.MainWindow as MainWindow)?.privateScopeId;
                 foreach (var s in AppServices.Instance.Settings.Sources.Where(s =>
-                    (s.Kind is "p115" or "quark") && (onlySource is null || s.Id == onlySource)))
+                    (s.Kind is "p115" or "quark") && (onlySource is null || s.Id == onlySource) &&
+                    (!AppServices.Instance.IsPrivateSource(s.Id) || (catalogCall is not null && s.Id == activePrivate))))
                 {
                     var content = new StackPanel { Orientation = Orientation.Horizontal };
                     var icon = Symbol(FolderGlyph, 14);
@@ -356,7 +366,7 @@ internal sealed class CloudLibraryView : DockPanel
             }
             try
             {
-                var page = await Call(new { op = "page", node = stack[^1], cursor, limit = 100, sort = "name" });
+                var page = await _call(new { op = "page", node = stack[^1], cursor, limit = 100, sort = "name" });
                 if (generation != token) return;
                 if (cursor > 0 && entries.Children.Count > 0) entries.Children.RemoveAt(entries.Children.Count - 1);
                 foreach (var n in page.Rows("nodes").Where(n => n.Text("kind") == "folder"))
@@ -496,8 +506,9 @@ internal sealed class CloudLibraryView : DockPanel
         await Task.Delay(300);
     }
 
-    public CloudLibraryView(long id, Action back, Action<JsonElement> browse)
+    public CloudLibraryView(long id, Action back, Action<JsonElement> browse, Func<object, Task<JsonElement>>? catalogCall = null)
     {
+        _call = catalogCall ?? (q => CloudCatalog.Call(q));
         _id = id;
         _back = back;
         _browse = browse;
@@ -529,12 +540,12 @@ internal sealed class CloudLibraryView : DockPanel
         topRow.Children.Add(heading);
 
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
-        var scrape = ActionButton("刮削", async () => { if (await Scrape(this, _id)) await Update(true); }, true);
+        var scrape = ActionButton("刮削", async () => { if (await Scrape(this, _id, catalogCall: _call)) await Update(true); }, true);
         scrape.Padding = new Thickness(18, 8, 18, 8);
         scrape.Margin = new Thickness(0, 0, 6, 0);
         scrape.ToolTip = "选择刮削方式";
         toolbar.Children.Add(scrape);
-        var refresh = IconButton("\uE72C", "重新扫描", async () => { await Call(new { op = "scan", id = _id }); await Update(true); });
+        var refresh = IconButton("\uE72C", "重新扫描", async () => { await _call(new { op = "scan", id = _id }); await Update(true); });
         refresh.Margin = new Thickness(0, 0, 2, 0);
         toolbar.Children.Add(refresh);
         Button more = null!;
@@ -574,7 +585,7 @@ internal sealed class CloudLibraryView : DockPanel
         _scanIcon.Margin = new Thickness(0, 0, 5, 0);
         statusRow.Children.Add(_scanIcon);
         statusRow.Children.Add(_scanStatus);
-        _cancel = ActionButton("停止", async () => { await Call(new { op = "cancel", id = _id }); await Update(false); });
+        _cancel = ActionButton("停止", async () => { await _call(new { op = "cancel", id = _id }); await Update(false); });
         _cancel.Padding = new Thickness(9, 4, 9, 4);
         _cancel.FontSize = 12.5;
         _cancel.Margin = new Thickness(8, 0, 0, 0);
@@ -726,12 +737,12 @@ internal sealed class CloudLibraryView : DockPanel
     {
         var menu = Menu();
         MenuCommand(menu, "刮削设置", async () => { await ScrapePreferencesDialog.EditLibrary(this, _id); }, "\uE713");
-        MenuCommand(menu, "重新扫描", async () => { await Call(new { op = "scan", id = _id }); await Update(true); }, "\uE72C");
+        MenuCommand(menu, "重新扫描", async () => { await _call(new { op = "scan", id = _id }); await Update(true); }, "\uE72C");
         MenuSeparator(menu);
         MenuCommand(menu, "移除媒体库", async () =>
         {
             if (!Confirm("移除本地媒体库？网盘文件和观看记录不会被删除。", "移除")) return;
-            await Call(new { op = "remove", id = _id });
+            await _call(new { op = "remove", id = _id });
             _back();
         }, null, danger: true);
         menu.PlacementTarget = anchor;
@@ -767,7 +778,7 @@ internal sealed class CloudLibraryView : DockPanel
 
     private async Task Reload()
     {
-        var data = await Call(new { op = "home" });
+        var data = await _call(new { op = "home" });
         var lib = data.Rows("libraries").FirstOrDefault(l => l.Id() == _id);
         if (lib.ValueKind == JsonValueKind.Undefined) throw new InvalidOperationException("媒体库不可用，请检查来源账号");
         _title.Text = lib.Text("name");
@@ -812,7 +823,7 @@ internal sealed class CloudLibraryView : DockPanel
                 var unbind = ActionButton("解绑", async () =>
                 {
                     if (!Confirm("解除此目录的本地关联？不会删除网盘文件。", "解绑")) return;
-                    await Call(new { op = "unbind", id = _id, node = n });
+                    await _call(new { op = "unbind", id = _id, node = n });
                     await Reload();
                 });
                 unbind.Padding = new Thickness(10, 4, 10, 4);
@@ -842,7 +853,7 @@ internal sealed class CloudLibraryView : DockPanel
         _busy = true;
         try
         {
-            var info = await Call(new { op = "status", id = _id });
+            var info = await _call(new { op = "status", id = _id });
             var running = info.GetProperty("running").GetBoolean();
             long scraped = info.TryGetProperty("scraped", out var sv) && sv.ValueKind == JsonValueKind.Number ? sv.GetInt64() : -1;
             var message = info.Text("message");
@@ -1011,7 +1022,7 @@ internal sealed class CloudLibraryView : DockPanel
                     throw new InvalidOperationException("TMDB ID 必须是正整数");
                 number = value;
             }
-            await Call(new { op = unlock ? "unlock" : "match", id = _id,
+            await _call(new { op = unlock ? "unlock" : "match", id = _id,
                 asset = row.GetProperty("asset"), revision = row.GetProperty("revision"),
                 name = name.Text.Trim(), kind = kinds[type.SelectedIndex], tmdb = number });
             dialog.DialogResult = true;
@@ -1046,7 +1057,7 @@ internal sealed class CloudLibraryView : DockPanel
         try
         {
             if (_posters.Children.Count == 0) RenderSkeleton();
-            var result = await Call(new
+            var result = await _call(new
             {
                 op = "list", id = _id,
                 kind = _series == null ? _type : "all",
@@ -1097,7 +1108,7 @@ internal sealed class CloudLibraryView : DockPanel
             if (version != _version) return;
             try
             {
-                changed |= (await Call(new { op = "readWork", asset })).ValueKind == JsonValueKind.Object;
+                changed |= (await _call(new { op = "readWork", asset })).ValueKind == JsonValueKind.Object;
             }
             catch (Exception ex) when (ex is InvalidOperationException or IOException or JsonException)
             {
@@ -1184,7 +1195,7 @@ internal sealed class CloudLibraryView : DockPanel
         else if (_series == null && (_statusFilter != "all" || _type != "all"))
             action = ActionButton("查看全部", ResetAllFilters, true);
         else if (_series == null)
-            action = ActionButton("重新扫描", async () => { await Call(new { op = "scan", id = _id }); await Update(true); }, true);
+            action = ActionButton("重新扫描", async () => { await _call(new { op = "scan", id = _id }); await Update(true); }, true);
         if (action != null)
         {
             action.HorizontalAlignment = HorizontalAlignment.Center;

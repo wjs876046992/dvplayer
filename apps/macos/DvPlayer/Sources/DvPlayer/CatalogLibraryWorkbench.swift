@@ -12,6 +12,7 @@ struct CatalogLibraryWorkbench: View {
     let onBack: () -> Void
     let onOpenBrowser: (CatalogNode) -> Void
     let onRemoved: () -> Void
+    var catalogSources: [SourceConfig]? = nil
 
     @State private var libraryName: String
     @State private var roots: [CatalogNode] = []
@@ -64,11 +65,13 @@ struct CatalogLibraryWorkbench: View {
     ]
 
     init(libraryId: Int64, title: String,
+         catalogSources: [SourceConfig]? = nil,
          onBack: @escaping () -> Void,
          onOpenBrowser: @escaping (CatalogNode) -> Void,
          onRemoved: @escaping () -> Void) {
         self.libraryId = libraryId
         self.initialTitle = title
+        self.catalogSources = catalogSources
         self.onBack = onBack
         self.onOpenBrowser = onOpenBrowser
         self.onRemoved = onRemoved
@@ -162,21 +165,24 @@ struct CatalogLibraryWorkbench: View {
         .sheet(isPresented: $scrapeModeOpen) {
             CatalogScrapeModeSheet(libraryId: libraryId, libraryName: displayTitle,
                                    node: nil,
+                                   catalogSources: catalogSources,
                                    onDone: { scrapeModeOpen = false; Task { await reloadLibrary(resetList: false) } })
             .environmentObject(state)
         }
         .sheet(isPresented: $prefsOpen) {
-            CatalogScrapePreferencesSheet(libraryId: libraryId) {
+            CatalogScrapePreferencesSheet(libraryId: libraryId, catalogSources: catalogSources) {
                 await reloadLibrary(resetList: false)
             }
             .environmentObject(state)
         }
         .sheet(item: $directoryPicker) { request in
-            CatalogDirectoryPicker(request: request).environmentObject(state)
+            CatalogDirectoryPicker(request: request, catalogSources: catalogSources)
+                .environmentObject(state)
         }
         .sheet(item: $matchRequest) { request in
             CatalogMatchSheet(libraryId: libraryId, row: request.row,
                               postersOnly: request.postersOnly,
+                              catalogSources: catalogSources,
                               onApplied: {
                                   matchRequest = nil
                                   if request.postersOnly {
@@ -189,7 +195,8 @@ struct CatalogLibraryWorkbench: View {
             .environmentObject(state)
         }
         .sheet(item: $correctRequest) { request in
-            CatalogCorrectMatchSheet(libraryId: libraryId, row: request.row) {
+            CatalogCorrectMatchSheet(libraryId: libraryId, row: request.row,
+                                     catalogSources: catalogSources) {
                 correctRequest = nil
                 Task { await loadPage(0, resetScroll: true) }
             }
@@ -790,7 +797,7 @@ struct CatalogLibraryWorkbench: View {
 
     private func reloadLibrary(resetList: Bool) async {
         do {
-            let home = try await MacCatalogClient.home(state: state)
+            let home = try await MacCatalogClient.home(state: state, sourcesOverride: catalogSources)
             guard let library = home.libraries.first(where: { $0.id == libraryId }) else {
                 homeError = "媒体库不可用，请检查来源账号"
                 return
@@ -826,7 +833,8 @@ struct CatalogLibraryWorkbench: View {
                 state: state, id: libraryId,
                 kind: currentType, status: currentStatus,
                 search: currentSearch.trimmingCharacters(in: .whitespaces),
-                group: seriesGroup, offset: max(0, newOffset), limit: 60)
+                group: seriesGroup, offset: max(0, newOffset), limit: 60,
+                sourcesOverride: catalogSources)
             guard token == generation, !Task.isCancelled else { return }
             if let counts = result.counts { self.counts = counts }
             offset = max(0, newOffset)
@@ -851,7 +859,8 @@ struct CatalogLibraryWorkbench: View {
         for asset in assets {
             if Task.isCancelled || token != generation { return }
             do {
-                _ = try await MacCatalogClient.readWork(state: state, id: libraryId, asset: asset)
+                _ = try await MacCatalogClient.readWork(state: state, id: libraryId, asset: asset,
+                                                       sourcesOverride: catalogSources)
                 changed = true
             } catch {
                 stubPulled.remove(asset)
@@ -865,7 +874,8 @@ struct CatalogLibraryWorkbench: View {
     private func pollStatusLoop() async {
         while !Task.isCancelled {
             do {
-                let info = try await MacCatalogClient.status(state: state, id: libraryId)
+                let info = try await MacCatalogClient.status(state: state, id: libraryId,
+                                      sourcesOverride: catalogSources)
                 guard !Task.isCancelled else { return }
                 scanError = nil
                 let reload = (info.running && info.scraped != lastScraped) || (wasRunning && !info.running)
@@ -892,8 +902,10 @@ struct CatalogLibraryWorkbench: View {
 
     private func startScan() async {
         do {
-            _ = try await MacCatalogClient.scan(state: state, id: libraryId)
-            scan = try await MacCatalogClient.status(state: state, id: libraryId)
+            _ = try await MacCatalogClient.scan(state: state, id: libraryId,
+                                               sourcesOverride: catalogSources)
+            scan = try await MacCatalogClient.status(state: state, id: libraryId,
+                                      sourcesOverride: catalogSources)
             await loadPage(offset, resetScroll: false)
         } catch {
             scanError = error.localizedDescription
@@ -902,7 +914,8 @@ struct CatalogLibraryWorkbench: View {
 
     private func cancelScan() async {
         do {
-            scan = try await MacCatalogClient.cancel(state: state, id: libraryId)
+            scan = try await MacCatalogClient.cancel(state: state, id: libraryId,
+                                                    sourcesOverride: catalogSources)
         } catch {
             scanError = error.localizedDescription
         }
@@ -941,7 +954,8 @@ struct CatalogLibraryWorkbench: View {
             onPick: { node in
                 Task {
                     do {
-                        try await MacCatalogClient.bind(state: state, id: libraryId, node: node)
+                        try await MacCatalogClient.bind(state: state, id: libraryId, node: node,
+                                                       sourcesOverride: catalogSources)
                         await reloadLibrary(resetList: false)
                     } catch {
                         homeError = error.localizedDescription
@@ -952,7 +966,8 @@ struct CatalogLibraryWorkbench: View {
 
     private func unbind(_ node: CatalogNode) async {
         do {
-            try await MacCatalogClient.unbind(state: state, id: libraryId, node: node)
+            try await MacCatalogClient.unbind(state: state, id: libraryId, node: node,
+                                             sourcesOverride: catalogSources)
             pendingUnbind = nil
             await reloadLibrary(resetList: true)
         } catch {
@@ -966,7 +981,8 @@ struct CatalogLibraryWorkbench: View {
         busyRemoving = true
         defer { busyRemoving = false }
         do {
-            try await MacCatalogClient.remove(state: state, id: libraryId)
+            try await MacCatalogClient.remove(state: state, id: libraryId,
+                                             sourcesOverride: catalogSources)
             onRemoved()
         } catch {
             homeError = error.localizedDescription
@@ -997,6 +1013,7 @@ private struct CatalogCorrectMatchSheet: View {
     let libraryId: Int64
     let row: CatalogRow
     let onDone: () -> Void
+    var catalogSources: [SourceConfig]? = nil
 
     @State private var name: String
     @State private var kindIndex: Int
@@ -1007,9 +1024,12 @@ private struct CatalogCorrectMatchSheet: View {
     private static let kinds = ["movie", "tv", "home", "unknown"]
     private static let labels = ["电影", "剧集", "家庭视频", "未识别"]
 
-    init(libraryId: Int64, row: CatalogRow, onDone: @escaping () -> Void) {
+    init(libraryId: Int64, row: CatalogRow,
+         catalogSources: [SourceConfig]? = nil,
+         onDone: @escaping () -> Void) {
         self.libraryId = libraryId
         self.row = row
+        self.catalogSources = catalogSources
         self.onDone = onDone
         _name = State(initialValue: row.title)
         _kindIndex = State(initialValue: Self.kinds.firstIndex(of: row.kind) ?? 0)
@@ -1084,12 +1104,14 @@ private struct CatalogCorrectMatchSheet: View {
         do {
             if unlock {
                 try await MacCatalogClient.unlock(state: state, id: libraryId,
-                                                 asset: row.asset, revision: row.revision)
+                                                 asset: row.asset, revision: row.revision,
+                                                 sourcesOverride: catalogSources)
             } else {
                 try await MacCatalogClient.match(
                     state: state, id: libraryId, asset: row.asset, revision: row.revision,
                     name: name.trimmingCharacters(in: .whitespaces),
-                    kind: Self.kinds[kindIndex], tmdb: tmdb)
+                    kind: Self.kinds[kindIndex], tmdb: tmdb,
+                    sourcesOverride: catalogSources)
             }
             onDone()
             dismiss()
