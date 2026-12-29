@@ -55,6 +55,7 @@ import com.dvplayer.player.DisplayHdr
 import com.dvplayer.player.DisplayHdrProbe
 import com.dvplayer.player.EngineId
 import com.dvplayer.player.HdrType
+import com.dvplayer.player.Mp4RotationProbe
 import com.dvplayer.player.OutputInfo
 import com.dvplayer.player.PlaybackState
 import com.dvplayer.player.PlayerEngine
@@ -64,6 +65,7 @@ import com.dvplayer.player.TrackKind
 import android.widget.FrameLayout
 import java.io.File
 import java.util.ArrayList
+import kotlin.concurrent.thread
 
 /**
  * Media3（ExoPlayer）内核，实现 [PlayerEngine] 契约（A6）。
@@ -342,7 +344,33 @@ class Media3Player(
     private var polling = false
 
     /** 最近一次视频显示比例（含 PAR / 旋转）；还没拿到视频参数时为 null。 */
+    @Volatile
     private var videoAspect: Float? = null
+
+    /**
+     * 容器权威旋转（起播前探测 tkhd Display Matrix 得到，见 [Mp4RotationProbe]）：
+     * 90 / 270 时按它换算显示比例，不依赖解码器是否兑现 [android.media.MediaFormat.KEY_ROTATION]。
+     * null = 没探到（非 MP4 / 探测失败 / 非整 90° 旋转），维持内核自报口径。
+     */
+    @Volatile
+    private var containerRotation: Int? = null
+
+    /** 容器旋转探测带的视频轨编码宽高（tkhd 16.16 定点还原）；0 = 不可用。 */
+    @Volatile
+    private var containerCodedWidth: Int = 0
+
+    @Volatile
+    private var containerCodedHeight: Int = 0
+
+    /** 内核最近一次报的 [androidx.media3.common.VideoSize]（容器旋转晚到时重算用）。 */
+    private var lastVideoWidth: Int = 0
+    private var lastVideoHeight: Int = 0
+    private var lastVideoPar: Float = 1f
+    private var lastVideoUnappliedRotation: Int = 0
+
+    /** 网络源旋转探测要带的鉴权头（与播放链路同一套，见 [setHttpHeaders] / [setHttpCredentials]）。 */
+    @Volatile
+    private var httpProbeHeaders: List<Pair<String, String>> = emptyList()
 
     /** reload 后等轨道就绪再恢复的音轨 id。 */
     private var pendingAudioRestore: String? = null
@@ -427,12 +455,11 @@ class Media3Player(
 
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    videoAspect = media3VideoAspect(
-                        width = videoSize.width,
-                        height = videoSize.height,
-                        pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
-                        rotationDegrees = videoSize.unappliedRotationDegrees,
-                    )
+                    lastVideoWidth = videoSize.width
+                    lastVideoHeight = videoSize.height
+                    lastVideoPar = videoSize.pixelWidthHeightRatio
+                    lastVideoUnappliedRotation = videoSize.unappliedRotationDegrees
+                    recomputeVideoAspect()
                     onVideoSize?.invoke(videoSize.width, videoSize.height)
                 }
             }
@@ -511,7 +538,9 @@ class Media3Player(
             "$user:${password.orEmpty()}".toByteArray(Charsets.UTF_8),
             android.util.Base64.NO_WRAP,
         )
-        httpDataSource.setDefaultRequestProperties(mapOf("Authorization" to "Basic $token"))
+        val headers = mapOf("Authorization" to "Basic $token")
+        httpDataSource.setDefaultRequestProperties(headers)
+        httpProbeHeaders = headers.toList()
     }
 
     /**
@@ -528,6 +557,7 @@ class Media3Player(
     fun setHttpHeaders(headers: List<Pair<String, String>>) {
         if (headers.isEmpty()) return
         httpDataSource.setDefaultRequestProperties(headers.toMap())
+        httpProbeHeaders = headers
     }
 
     override fun attach(surface: Surface, width: Int, height: Int) {
@@ -588,6 +618,21 @@ class Media3Player(
         lastState = null
         lastTracks = emptyList()
         videoAspect = null
+        // 起播前探测容器旋转（tkhd Display Matrix）：与内核 / 解码器无关的权威旋转，
+        // 供方向决策用（见 [recomputeVideoAspect]）。本地文件同步读（只取 moov 前部
+        // 几 KB，与上面 Mp4Chapters 同口径）；网络源异步探，探不到 / 没赶上降级现状。
+        containerRotation = null
+        containerCodedWidth = 0
+        containerCodedHeight = 0
+        lastVideoWidth = 0
+        lastVideoHeight = 0
+        lastVideoPar = 1f
+        lastVideoUnappliedRotation = 0
+        if (url.contains("://")) {
+            probeContainerRotationAsync(url)
+        } else {
+            applyContainerRotation(Mp4RotationProbe.probe(url))
+        }
         // 起播位置前置：setMediaItem(item, startPositionMs) 让 ExoPlayer 从续播点
         // 起播（起点随源准备一并解析，首帧不会渲染续播点之前的内容），续播不再
         // 先闪 00:00 首帧再跳。与 reloadKeepingPosition 同一套机制。
@@ -598,6 +643,41 @@ class Media3Player(
         }
         player.prepare()
         player.playWhenReady = true
+    }
+
+    /** 记下容器旋转探测结果；视频尺寸已知时立刻按新旋转重算显示比例。 */
+    private fun applyContainerRotation(info: Mp4RotationProbe.Info) {
+        containerRotation = info.rotationDegrees
+        containerCodedWidth = info.codedWidth ?: 0
+        containerCodedHeight = info.codedHeight ?: 0
+        recomputeVideoAspect()
+    }
+
+    /** 网络源后台探测旋转：不阻塞 [load]，结果回来再重算显示比例。 */
+    private fun probeContainerRotationAsync(url: String) {
+        val headers = httpProbeHeaders
+        thread(name = "dv-rotation-probe", isDaemon = true) {
+            val info = runCatching { Mp4RotationProbe.probe(url, headers) }.getOrNull() ?: return@thread
+            applyContainerRotation(info)
+        }
+    }
+
+    /**
+     * 用「容器权威旋转 + 内核报的 VideoSize」重算显示比例。容器探到 90 / 270 旋转时
+     * 按容器编码宽高 + 该旋转换算（不依赖解码器是否真转了画面）；否则维持内核自报的
+     * unappliedRotationDegrees 口径。视频尺寸还没报时不动（等 [onVideoSizeChanged]）。
+     */
+    private fun recomputeVideoAspect() {
+        if (lastVideoWidth <= 0 || lastVideoHeight <= 0) return
+        val (width, height, rotation) = resolveVideoAspectInputs(
+            containerRotation = containerRotation,
+            containerCodedWidth = containerCodedWidth,
+            containerCodedHeight = containerCodedHeight,
+            reportedWidth = lastVideoWidth,
+            reportedHeight = lastVideoHeight,
+            reportedUnappliedRotation = lastVideoUnappliedRotation,
+        )
+        videoAspect = media3VideoAspect(width, height, lastVideoPar, rotation)
     }
 
     override fun play() {
@@ -937,6 +1017,42 @@ internal fun media3VideoAspect(
         (width * par) / height
     }
     return aspect.takeIf { it.isFinite() && it > 0f }
+}
+
+/**
+ * 显示比例换算的入参决策（纯函数，可单测）：容器权威旋转（[Mp4RotationProbe] 探测
+ * tkhd 得到）优先于内核自报的 unappliedRotationDegrees。
+ *
+ * 背景：部分 Android 9 设备的解码器不兑现 `KEY_ROTATION`，ExoPlayer 又误报
+ * unappliedRotationDegrees=0，竖屏旋转片源被报成横屏尺寸。容器 tkhd 的旋转与解码器
+ * 行为无关，探到 90 / 270 且容器编码宽高可用时就按「容器编码宽高 + 该旋转」换算——
+ * 不管解码器实际有没有转画面，算出的显示比例都是内容本来的方向；也避免在已旋转的
+ * VideoSize 上二次旋转。
+ *
+ * 容器没探到旋转（null）、非 90 / 270（0 / 180 不改变横竖）、或探到旋转但编码宽高
+ * 缺失时，维持内核自报口径，行为与接入前一致——编码宽高缺失时无法区分解码器是否
+ * 真旋转，叠加容器旋转会在正常旋转的设备上二次旋转，故不猜。
+ *
+ * @return (宽, 高, 旋转角) 三元组，交给 [media3VideoAspect] 换算。
+ */
+internal fun resolveVideoAspectInputs(
+    containerRotation: Int?,
+    containerCodedWidth: Int,
+    containerCodedHeight: Int,
+    reportedWidth: Int,
+    reportedHeight: Int,
+    reportedUnappliedRotation: Int,
+): Triple<Int, Int, Int> {
+    val rotation = containerRotation
+    val oddQuarterTurn = rotation != null && ((rotation % 180) + 180) % 180 == 90
+    if (oddQuarterTurn && containerCodedWidth > 0 && containerCodedHeight > 0) {
+        // 容器编码宽高可用时按它换算（与解码器是否旋转无关）。
+        return Triple(containerCodedWidth, containerCodedHeight, rotation!!)
+    }
+    // 编码宽高缺失时维持内核自报口径：无法区分解码器是否真旋转了，正常旋转的设备
+    // reported 已是旋转后尺寸、unapplied=0，再叠加容器旋转会二次旋转把竖屏误判横屏；
+    // 维持自报与接入前一致，不引入新误判面。
+    return Triple(reportedWidth, reportedHeight, reportedUnappliedRotation)
 }
 
 /**
