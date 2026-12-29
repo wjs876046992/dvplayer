@@ -119,4 +119,6 @@ Trakt 凭据同一条路：`app-phone` / `app-tv` 的 `build.gradle.kts` 在求�
 `TRAKT_CLIENT_SECRET`；运行时 `TraktAccess.initBuiltIn` 交给数据层。没配就是空值，
 安装后设置页的 Trakt 区块出 Client ID / Secret 输入框（行为同开发构建）。
 CI 打包要在仓库 Secrets 里配 `DVPLAYER_TRAKT_CLIENT_ID`（有 Secret 再配
-`DVPLAYER_TRAKT_CLIENT_SECRET`），并传成构建环境变量。
+`DVPLAYER_TRAKT_CLIENT_SECRET`）；`android.yml` 的发版 job 把这两个 Secrets 以
+`DVPLAYER_TRAKT_CLIENT_ID` / `DVPLAYER_TRAKT_CLIENT_SECRET` 环境变量传进打包
+步骤，与 `macos.yml` / `windows.yml` 同一处理。

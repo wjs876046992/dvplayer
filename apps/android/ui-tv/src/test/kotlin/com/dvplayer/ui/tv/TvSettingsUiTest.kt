@@ -239,6 +239,23 @@ class TvSettingsUiTest : TvScreenTestBase() {
         compose.onNodeWithText("取消").assertExists()
     }
 
+    // ------------------------------------------------------------ Trakt
+
+    @Test
+    fun `trakt account row without credentials guides to the credential fields`() {
+        renderSettings()
+        scrollSettingsIntoView("Trakt 账号")
+        // Robolectric 下的天然缺省：构建没带内置凭据、设置里也没填——
+        // 两行凭据输入要显示（与手机侧设置页出输入框同一条件）。
+        compose.onNodeWithText("Trakt Client ID").assertExists()
+        compose.onNodeWithText("Trakt Client Secret").assertExists()
+        // 无凭据时点账号行不发起设备码登录，提示先填凭据（与桌面端
+        // 未配置时禁用连接按钮同语义：点不出 NotConfigured 报错）。
+        compose.onNodeWithText("Trakt 账号").performClick()
+        settle()
+        compose.onNodeWithText("先填 Trakt 应用凭据（Client ID / Secret）").assertExists()
+    }
+
     // ------------------------------------------------------------ 存储权限
 
     @Test

@@ -59,6 +59,12 @@ internal fun SettingsTraktPage(onBack: () -> Unit) {
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
+    // 有没有生效凭据（构建没带、设置里也没填）：下面「无凭据输入框」的渲染
+    // 条件与「连接 Trakt」按钮的禁用判断共用这一处，避免两处口径漂移。
+    // 与桌面端同语义：没有凭据时按钮禁用（macOS .disabled(!isConfigured)、
+    // Windows IsEnabled = IsConfigured），点了也不发起设备码流程。
+    val credentialsMissing = client.credentials() == null
+
     // 登录后补一次用户名（设备码响应里没有）；失败不算错，状态行显示「已连接」即可。
     LaunchedEffect(loggedIn) {
         if (loggedIn) {
@@ -106,7 +112,9 @@ internal fun SettingsTraktPage(onBack: () -> Unit) {
     }
 
     fun startLogin() {
-        if (busy) return
+        // 无凭据时按钮已禁用；这里再挡一道，点了也不会发起设备码流程
+        // （SoftButton 的 active 只控视觉，点击回调仍会进来）。
+        if (busy || credentialsMissing) return
         busy = true
         status = null
         scope.launch {
@@ -157,7 +165,7 @@ internal fun SettingsTraktPage(onBack: () -> Unit) {
 
                     // 没有生效凭据（构建没带、设置里也没填）才出输入框；
                     // 与 macOS 同：内置了就整段不显示。
-                    if (client.credentials() == null) {
+                    if (credentialsMissing) {
                         Spacer(Modifier.height(DvSpace.RowGap))
                         Text(
                             "这个构建没有内置 Trakt 应用凭据。去 Trakt 网站建一个 API 应用"
@@ -259,7 +267,9 @@ internal fun SettingsTraktPage(onBack: () -> Unit) {
                                 SoftButton(
                                     text = "连接 Trakt",
                                     glyph = DvGlyph.Trakt,
-                                    active = !busy,
+                                    // 与桌面端同：无凭据时按钮置灰禁用（startLogin 里
+                                    // 还有一道同口径守卫，点击也不会发设备码请求）。
+                                    active = !busy && !credentialsMissing,
                                     onClick = { startLogin() },
                                 )
                             }
