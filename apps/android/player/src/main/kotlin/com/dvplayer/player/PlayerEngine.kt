@@ -20,8 +20,16 @@ interface PlayerEngine : AutoCloseable {
 
     fun detach()
 
-    /** 起播一个地址（本地路径或 URL）。 */
-    fun load(url: String)
+    /**
+     * 起播一个地址（本地路径或 URL）。
+     *
+     * [startPositionMs] 是起播位置（毫秒）：内核应直接从该位置起播，首帧不得渲染
+     * 它之前的内容——续播靠它消掉「先闪 00:00 首帧再跳到续播点」的闪烁（mpv 用
+     * `start` 选项在打开文件时定位，Media3 用 setMediaItem 的起点参数）。
+     * 0 = 从头起播。实现必须在打开流之前接受该位置；做不到时忽略即可（调用方
+     * 仍有起播后补 seek 的兜底）。
+     */
+    fun load(url: String, startPositionMs: Long = 0)
 
     fun play()
 

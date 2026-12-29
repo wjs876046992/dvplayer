@@ -84,6 +84,11 @@ class TvPlaybackSession(
     private val live: Boolean = false,
     /** 原型开关：mpv 用 vo=mediacodec_embed（MediaCodec 直出，绕开 EGL/GPU）。 */
     private val mpvEmbed: Boolean = false,
+    /**
+     * Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件 /
+     * 演示入口）。总开关与登录态由协调器内部判断（见 [TraktScrobbler]）。
+     */
+    private val traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
 ) : AutoCloseable, TvPlaybackControls {
 
     private companion object {
@@ -143,6 +148,18 @@ class TvPlaybackSession(
         discProgress.get(DiscProgressStore.mainKey(discName))?.get(0) ?: 0
     private val reportScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var refreshJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Trakt 观看记录协调器（设置带元数据时才有）：状态事件驱动，
+     * 退出时在 [requestClose] 里报 stop。自带 scope，不随 [reportScope]
+     * 取消——stop 那次上报要发得出去（与手机侧 [PlaybackSession] 同考虑）。
+     */
+    private val scrobbler = traktInfo?.let {
+        com.dvplayer.data.trakt.TraktScrobbler(
+            com.dvplayer.data.trakt.TraktClient.shared(appContext),
+            it,
+        )
+    }
 
     /**
      * 引擎命令串行队列（2026-12 ANR 复盘加）。
@@ -543,7 +560,10 @@ class TvPlaybackSession(
             startDiscPolling(engine)
         }
         engine.setListener(::onEvent)
-        engine.load(source.url)
+        // 起播位置前置：非盘源把续播点直接交给内核（mpv 的 start 选项 / Media3 的
+        // setMediaItem 起点），首帧即落在续播点，不再先闪 00:00 首帧再跳。盘源不设
+        // （盘内标题 / 菜单的 seek 语义不可靠），仍走「菜单收起后补 seek」的旧路径。
+        engine.load(source.url, if (source.disc) 0 else startPositionMs)
         engine.play()
         if (handoff != null) applyPlaybackPreferences()
         // 外挂字幕不在 track-list / MediaItem 里，跨内核重建后要重新 addSubtitle。
@@ -749,13 +769,16 @@ class TvPlaybackSession(
             started = false,
         )
         val current = source
+        // 续播点随 load 一起交给内核：非盘源作为起播位置（首帧直接落在续播点，
+        // 不闪 00:00）；盘源传 0，仍由 pendingSeek 路径（等位置回退 / 菜单收起）定位。
+        val reloadStartMs = if (source.disc) 0 else pendingSeekMs
         val canRefresh = !live &&
             !current.disc &&
             current.itemId.isNotBlank() &&
             !current.url.startsWith("file:", ignoreCase = true)
         if (!canRefresh) {
             postCommand {
-                engine.load(current.url)
+                engine.load(current.url, reloadStartMs)
                 engine.play()
                 applyPlaybackPreferences()
             }
@@ -770,7 +793,7 @@ class TvPlaybackSession(
             source = next
             postCommand {
                 if (fresh != null) applySourceHeaders(next)
-                engine.load(next.url)
+                engine.load(next.url, reloadStartMs)
                 engine.play()
                 applyPlaybackPreferences()
             }
@@ -900,7 +923,7 @@ class TvPlaybackSession(
             pendingExternalSubtitleUrl = null
             selectedExternalSubtitleUrl = null
             lastTracks = emptyList()
-            // 复位进度上报节流：重开从 0 起播，避免被上一次的节流窗口吞掉新位置。
+            // 复位进度上报节流：重开从起播位置起播，避免被上一次的节流窗口吞掉新位置。
             lastReportedMs = -1L
             // 清掉错误层：错误状态里切解码要能重新起播；回到起播加载态（与 retry 同口径）。
             _error.value = null
@@ -911,7 +934,8 @@ class TvPlaybackSession(
                 started = false,
             )
             // 重开前内核里的倍速 / 比例 / 轨道偏好要补回去，否则视觉上全丢。
-            engine.load(source.url)
+            // 续播点随 load 前置（同 retry 口径）：非盘源首帧直接落在续播点。
+            engine.load(source.url, if (source.disc) 0 else resumeMs)
             engine.play()
             applyPlaybackPreferences()
         }
@@ -1033,6 +1057,9 @@ class TvPlaybackSession(
                                 }
                             }
                         }
+                        // Trakt 收尾：与上面同一位置 / 时长口径；报不报由
+                        // 状态机裁决（没起播过 = idle，不报）。
+                        scrobbler?.stop(position, duration)
                     }
                 }
                 runCatching { engine.close() }
@@ -1101,19 +1128,41 @@ class TvPlaybackSession(
         when (event) {
             is PlayerEvent.State -> {
                 val s = event.state
-                val resumeTarget = resumeLanding(
-                    pendingMs = pendingSeekMs,
-                    positionMs = s.positionMs,
-                    durationMs = s.durationMs,
-                    // 盘内菜单显示时不消费续播：菜单段没时间轴语义，seek 落不
-                    // 进去；菜单收起（门控防抖后）下一帧事件自然落地。
-                    menuBlocked = source.disc && _discMenuActive.value,
-                )
-                if (resumeTarget != null) {
-                    engine.seekTo(resumeTarget)
-                    lastReportedMs = resumeTarget
-                    lastReportAtMs = SystemClock.elapsedRealtime()
-                    pendingSeekMs = 0
+                if (source.disc) {
+                    // 盘：内核从标题起点打开（起播位置未前置），沿用旧路径——等新
+                    // 实例位置明显回到续播点之前再 seek；盘内菜单显示时不消费（菜单
+                    // 段没时间轴语义），菜单收起后下一帧事件自然落地。
+                    val resumeTarget = resumeLanding(
+                        pendingMs = pendingSeekMs,
+                        positionMs = s.positionMs,
+                        durationMs = s.durationMs,
+                        menuBlocked = _discMenuActive.value,
+                    )
+                    if (resumeTarget != null) {
+                        engine.seekTo(resumeTarget)
+                        lastReportedMs = resumeTarget
+                        lastReportAtMs = SystemClock.elapsedRealtime()
+                        pendingSeekMs = 0
+                    }
+                } else {
+                    // 非盘：内核已按 load 的 startPositionMs 从续播点起播（首帧即
+                    // 在续播点），时长就绪即消费 pending；位置已落位就不重复 seek。
+                    when (val landing = engineStartResume(pendingSeekMs, s.positionMs, s.durationMs)) {
+                        is EngineStartResume.Seek -> {
+                            engine.seekTo(landing.targetMs)
+                            lastReportedMs = landing.targetMs
+                            lastReportAtMs = SystemClock.elapsedRealtime()
+                            pendingSeekMs = 0
+                        }
+                        EngineStartResume.Landed -> {
+                            // 引擎已落在续播点：只消费 pending（进度上报受
+                            // pendingSeekMs > 0 门控），不再 seek。
+                            lastReportedMs = pendingSeekMs
+                            lastReportAtMs = SystemClock.elapsedRealtime()
+                            pendingSeekMs = 0
+                        }
+                        EngineStartResume.Wait -> Unit
+                    }
                 }
                 // 内核时长未知期间挂起的用户 seek：时长一报出就落地（见
                 // [UserSeekGate]）。不走 resumeSeekTarget 的「片尾附近 → 从头播」
@@ -1153,6 +1202,10 @@ class TvPlaybackSession(
                     )
                 }
                 reportProgress(position, duration)
+                // Trakt 观看记录：状态机驱动（起播 5 秒报 start、暂停 / 恢复 /
+                // 收尾各自裁决，见 TraktScrobbleGate）。状态事件是轮询来的，
+                // 裁决幂等，重复驱动安全。
+                scrobbler?.onFrame(position, duration, s.paused, s.ended)
                 // 实际输出（HDR / DV 直出或降级、音频直通 / 解码）：起播后 gamma /
                 // 音轨参数就绪才会变，按 1s 节流补到界面状态。
                 refreshOutput(force = false)
@@ -1335,6 +1388,40 @@ internal fun resumeLanding(
 ): Long? {
     if (menuBlocked) return null
     return resumeSeekTarget(pendingMs, positionMs, durationMs)
+}
+
+/** 非盘源续播消费判定（引擎已按 load 的起播位置前置）。 */
+internal sealed interface EngineStartResume {
+    /** 无挂起续播点或时长未就绪：不动，等下一帧事件。 */
+    data object Wait : EngineStartResume
+
+    /** 引擎尚未落在续播点（或片尾兜底改了目标）：补一次 seek。 */
+    data class Seek(val targetMs: Long) : EngineStartResume
+
+    /** 引擎已落在续播点：只消费挂起，不再 seek。 */
+    data object Landed : EngineStartResume
+}
+
+/**
+ * 非盘源续播消费判定：起播位置已随 load 前置给内核（mpv `start` 选项 / Media3
+ * setMediaItem 起点），首帧即落在续播点。时长就绪时：
+ * - 距片尾 5s 内的续播点按已看完处理 → 从头播（与旧 [resumeSeekTarget] 口径一致）；
+ * - 上报位置已在目标附近 → [EngineStartResume.Landed]，只消费挂起不重复 seek
+ *   （重复 seek 会重建解码链，起播平白多一次缓冲顿挫）；
+ * - 位置没跟上（内核忽略了起播位置 / 时长先报出）→ [EngineStartResume.Seek] 兜底。
+ *
+ * retry 重载过渡期旧实例仍上报旧位置（≈ 挂起点），判为 Landed 提前消费挂起是
+ * 安全的：新实例已按起播位置起播，不需要再等位置回退。
+ */
+internal fun engineStartResume(
+    pendingMs: Long,
+    positionMs: Long,
+    durationMs: Long,
+): EngineStartResume {
+    if (pendingMs <= 0 || durationMs <= 0) return EngineStartResume.Wait
+    val target = if (pendingMs >= durationMs - 5_000) 0L else pendingMs
+    val landed = kotlin.math.abs(positionMs - target) <= RESUME_FRESH_MARGIN_MS
+    return if (landed) EngineStartResume.Landed else EngineStartResume.Seek(target)
 }
 
 /**

@@ -82,7 +82,7 @@ class DetailSkeletonUiTest {
                         repo = repo,
                         itemId = itemId,
                         onBack = {},
-                        onPlay = { _, _, _, _ -> },
+                        onPlay = { _, _, _, _, _ -> },
                         onOpenDetail = {},
                     )
                 }
@@ -148,7 +148,7 @@ class DetailSkeletonUiTest {
                         repo = repo,
                         itemId = "item-1",
                         onBack = {},
-                        onPlay = { _, _, _, _ -> },
+                        onPlay = { _, _, _, _, _ -> },
                         onOpenDetail = {},
                     )
                 }

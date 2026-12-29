@@ -203,6 +203,14 @@ class TvPlaybackActivity : ComponentActivity() {
         }
         ui.live = live != null
         val itemId = intent.getStringExtra("item").orEmpty()
+        // 跨源 / Trakt 续播合并意见（秒）：详情页算好的起播候选——null = 没有
+        // （按自然续播点起）；0 = 别处已看完、从头播；>0 = 起播候选（与自然
+        // 续播点取较晚，不回退）。
+        val mergedStartMs = if (intent.hasExtra("resume_ms")) {
+            intent.getLongExtra("resume_ms", -1L)
+        } else {
+            null
+        }
         // 播放页设置（HDR 直出 / 音频直通 / 自动连播）：Activity 持有一个 PlaybackPrefs
         // 实例，读与写都走它（新建实例的 mutableState 互不共享，界面不会刷新）。
         val playbackPrefs = PlaybackPrefs(applicationContext)
@@ -214,6 +222,7 @@ class TvPlaybackActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize()) {
                     TvPlaybackRoute(
                         itemId = itemId,
+                        mergedStartMs = mergedStartMs,
                         live = live,
                         ui = ui,
                         onSession = {
@@ -484,6 +493,11 @@ private sealed interface Load {
         val kernelNote: String?,
     /** 降级说明（如 `DV P5 → SDR（需代理）`）；没降级为 null。 */
     val kernelDegradation: String?,
+    /**
+     * Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件 /
+     * 核心不可用）。总开关与登录态在组装时判掉（会话创建读快照）。
+     */
+    val traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
     ) : Load
 
     data class Failed(val message: String) : Load
@@ -492,6 +506,8 @@ private sealed interface Load {
 @Composable
 private fun TvPlaybackRoute(
     itemId: String,
+    /** 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。 */
+    mergedStartMs: Long? = null,
     ui: TvPlaybackUi,
     onSession: (TvPlaybackSession) -> Unit,
     onSessionGone: (TvPlaybackSession) -> Unit,
@@ -572,7 +588,7 @@ private fun TvPlaybackRoute(
     // DisposableEffect 顺带 close 旧会话。
     val loaded by produceState<Load?>(null, currentItemId, loadAttempt) {
         value = null
-        value = withContext(Dispatchers.IO) { load(repo, context, currentItemId) }
+        value = withContext(Dispatchers.IO) { load(repo, context, currentItemId, mergedStartMs) }
     }
 
     // 打开 / 切集阶段界面就是播放屏本身（视频区空、界面内「正在加载…」加载
@@ -951,6 +967,7 @@ private fun ReadyPlayback(
             handoff = effectiveHandoff,
             forceSoftDecode = softDecode,
             mpvEmbed = embed,
+            traktInfo = load.traktInfo,
         )
     }
     localSessionRef[0] = session
@@ -1685,7 +1702,13 @@ private fun dvProfileForRoute(play: PlaySource, allowSelfSigned: Boolean): Int? 
  * 链路」日志——「转半天」类反馈从这一条就能读出慢在哪段。引擎 / DV 的定案
  * 在返回前完成（会话在 [Load.Ready] 之后才打开，起播前定案不变）。
  */
-private suspend fun load(repo: DvRepository, context: Context, itemId: String): Load {
+private suspend fun load(
+    repo: DvRepository,
+    context: Context,
+    itemId: String,
+    /** 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。 */
+    mergedStartMs: Long? = null,
+): Load {
     val startedAt = SystemClock.elapsedRealtime()
     Log.i("DvTvPlayback", "load itemId=$itemId")
     return try {
@@ -1865,7 +1888,14 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
             val durationMs = ((if (play.durationSeconds > 0) play.durationSeconds
                 else detail?.runtimeSeconds ?: 0) * 1000)
             val nearEnd = durationMs > 0 && saved >= durationMs - 5_000
-            val startMs = saved.takeIf { it >= 5_000L && !nearEnd } ?: 0L
+            val naturalStartMs = saved.takeIf { it >= 5_000L && !nearEnd } ?: 0L
+            // 跨源 / Trakt 合并意见：0 = 别处已看完、从头播；>0 = 起播候选，
+            // 与自然续播点取较晚（别处看得更多才前进，不回退本地 / 服务端进度）。
+            val startMs = when {
+                mergedStartMs == null -> naturalStartMs
+                mergedStartMs == 0L -> 0L
+                else -> maxOf(naturalStartMs, mergedStartMs * 1000)
+            }
 
             // 顶栏标题：剧集拼「剧名（第x季 第x集 集名）」（[episodeTopBarTitle]）；
             // 电影等保持原标题链——过一遍共享的 PlayerTitles：飞牛 / Emby 刮削
@@ -1897,6 +1927,29 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
                 baseTitle
             }
 
+            // Trakt 观看记录元数据：本地文件没有真实条目，不上报；剧集传
+            // 剧名 + 季 / 集号，电影传片名（与顶栏标题同一口径）。总开关与
+            // 登录态在会话创建时读快照（桌面端同语义：播放中改动不热切换）。
+            val traktClient = com.dvplayer.data.trakt.TraktClient.shared(context)
+            val traktInfo = if (detail != null &&
+                !itemId.startsWith("file:", ignoreCase = true)
+            ) {
+                com.dvplayer.data.trakt.TraktScrobbleInfo(
+                    title = (resolvedSeriesTitle ?: detail.title ?: baseTitle)
+                        .takeIf { it.isNotBlank() }.orEmpty(),
+                    year = detail.releaseDate?.take(4)?.toIntOrNull(),
+                    series = detail.kind == "episode",
+                    tmdbId = detail.tmdbId,
+                    imdbId = detail.imdbId,
+                    season = resolvedSeasonNumber,
+                    episode = curRaw?.episodeNumber ?: detail.episodeNumber,
+                    enabled = traktClient.prefs.scrobbleEnabled &&
+                        runCatching { traktClient.isLoggedIn() }.getOrDefault(false),
+                )
+            } else {
+                null
+            }
+
             Load.Ready(
                 title = title,
                 seriesTitle = resolvedSeriesTitle,
@@ -1921,6 +1974,7 @@ private suspend fun load(repo: DvRepository, context: Context, itemId: String): 
                 container = container,
                 kernelNote = kernelNote,
                 kernelDegradation = kernelDegradation,
+                traktInfo = traktInfo,
             )
         }
     } catch (err: Exception) {

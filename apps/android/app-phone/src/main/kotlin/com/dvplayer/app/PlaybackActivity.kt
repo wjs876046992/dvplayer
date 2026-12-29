@@ -241,6 +241,13 @@ class PlaybackActivity : ComponentActivity() {
         val itemId = intent.getStringExtra("item")?.takeIf { it.isNotBlank() }
         // 从头播放（详情页「从头播放」钮）：忽略续播点，从 0 起播。
         val fromStart = intent.getBooleanExtra("from_start", false)
+        // 跨源 / Trakt 续播合并意见（秒）：没有 = null（按自然续播点起）；
+        // 0 = 别处已看完、从头播；>0 = 起播候选（与自然续播点取较晚，不回退）。
+        val mergedStartMs = if (intent.hasExtra("resume_ms")) {
+            intent.getLongExtra("resume_ms", -1L)
+        } else {
+            null
+        }
         // 详情页点击播放时带过来的片名：打开阶段的播放器壳顶栏就有标题，
         // 和真正播放页同一份标题，不会先出现一个空白的「正在连接」页。
         val playTitle = intent.getStringExtra("title")?.takeIf { it.isNotBlank() }
@@ -292,6 +299,7 @@ class PlaybackActivity : ComponentActivity() {
                             RealPlayback(
                                 itemId = itemId,
                                 fromStart = fromStart,
+                                mergedStartMs = mergedStartMs,
                                 initialTitle = playTitle,
                                 panel = panel,
                                 menuOpen = menuOpen,
@@ -652,6 +660,11 @@ class PlaybackActivity : ComponentActivity() {
             /** 本会话使用的 hub；仓库长期 hub 只借用，自带 hub 由播放器关闭。 */
             val mediaHub: MediaHub? = null,
             val ownsMediaHub: Boolean = false,
+            /**
+             * Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件 /
+             * 核心不可用）。总开关与登录态在组装时判掉（会话创建读快照）。
+             */
+            val traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
         ) : Load
 
         data class Failed(val message: String) : Load
@@ -661,6 +674,8 @@ class PlaybackActivity : ComponentActivity() {
     private fun RealPlayback(
         itemId: String,
         fromStart: Boolean = false,
+        /** 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。 */
+        mergedStartMs: Long? = null,
         initialTitle: String? = null,
         panel: PlayerPanel,
         menuOpen: Boolean,
@@ -742,6 +757,8 @@ class PlaybackActivity : ComponentActivity() {
             RealPlayerScreen(
                 model = ready.model,
                 fromStart = fromStart,
+                mergedStartMs = mergedStartMs,
+                traktInfo = ready.traktInfo,
                 play = ready.play,
                 engineId = ready.engine,
                 dvProfile = ready.dvProfile,
@@ -833,6 +850,10 @@ class PlaybackActivity : ComponentActivity() {
         model: PlayerUiModel,
         // 从头播放：忽略续播点从 0 起播（详情页「从头播放」钮经 intent 传入）。
         fromStart: Boolean = false,
+        // 跨源 / Trakt 续播合并意见（秒）：null 无意见、0 从头播、>0 起播候选。
+        mergedStartMs: Long? = null,
+        /** Trakt 观看记录上报的条目元数据；null = 不上报（直播 / 本地文件）。 */
+        traktInfo: com.dvplayer.data.trakt.TraktScrobbleInfo? = null,
         play: PlaySource,
         engineId: EngineId,
         dvProfile: Int?,
@@ -886,7 +907,7 @@ class PlaybackActivity : ComponentActivity() {
         // 换设备后本地 key 对不上），也不会因为服务端上报慢半拍而回退。
         // 不能走 PlaybackController.resume：local 源首播的 durationSeconds 是 0，
         // 会被它当成「时长未知」直接放弃续播。
-        val startMs = remember(play.url, play.positionSeconds, fromStart) {
+        val startMs = remember(play.url, play.positionSeconds, fromStart, mergedStartMs) {
             val local = PlaybackMemory(context).position(play.url)
             val server = play.positionSeconds.coerceAtLeast(0) * 1000
             val saved = maxOf(local, server)
@@ -899,12 +920,23 @@ class PlaybackActivity : ComponentActivity() {
             val knownDuration = model.durationMs
             val nearEnd = knownDuration > 0 && saved >= knownDuration - 5_000
             val result = saved.takeIf { it >= RESUME_MIN_MS && !nearEnd } ?: 0L
+            // 跨源 / Trakt 合并意见：0 = 别处已看完、从头播；>0 = 起播候选，
+            // 与自然续播点取较晚（别处看得更多才前进，不回退本地 / 服务端进度）。
+            val merged = if (fromStart) {
+                0L
+            } else if (mergedStartMs == null) {
+                result
+            } else if (mergedStartMs == 0L) {
+                0L
+            } else {
+                maxOf(result, mergedStartMs * 1000)
+            }
             android.util.Log.i(
                 TAG,
                 "续播位置 local=$local server=$server duration=$knownDuration " +
-                    "nearEnd=$nearEnd -> $result",
+                    "nearEnd=$nearEnd merged=$mergedStartMs -> $merged",
             )
-            if (fromStart) 0L else result
+            merged
         }
         // 片头片尾标记：先读出来，起播位置要按片头标记调整。会话本身已经在
         // 第一次拿到时长时处理 pendingSeek，这里把目标位置交给它，避免 UI
@@ -949,6 +981,7 @@ class PlaybackActivity : ComponentActivity() {
                 notificationTitle = model.title,
                 playbackHub = mediaHub,
                 ownsPlaybackHub = ownsMediaHub,
+                traktInfo = traktInfo,
             )
         }
 
@@ -1597,6 +1630,35 @@ class PlaybackActivity : ComponentActivity() {
                 val dvT = dvDeferred.await()
                 val dvProfile = dvT.value
 
+                // Trakt 观看记录元数据：直播 / 本地文件没有真实条目，不上报；
+                // 其余按「剧名 + 季 / 集号」（剧集）或片名（电影）组装，与弹幕
+                // 匹配同一口径。总开关与登录态在会话创建时读快照（桌面端同语义：
+                // 播放中改动不热切换）。
+                val traktClient = com.dvplayer.data.trakt.TraktClient.shared(this@PlaybackActivity)
+                val traktInfo = if (detail != null &&
+                    !itemId.startsWith("file:", ignoreCase = true) &&
+                    !itemId.startsWith("live:")
+                ) {
+                    com.dvplayer.data.trakt.TraktScrobbleInfo(
+                        title = (
+                            episodeList.rootSeriesTitle
+                                ?: episodeList.seriesTitle
+                                ?: detail.title
+                                ?: play.title
+                            ).takeIf { it.isNotBlank() }.orEmpty(),
+                        year = detail.releaseDate?.take(4)?.toIntOrNull(),
+                        series = episodeList.currentEpisodeNumber != null,
+                        tmdbId = detail.tmdbId,
+                        imdbId = detail.imdbId,
+                        season = detail.seasonNumber,
+                        episode = episodeList.currentEpisodeNumber,
+                        enabled = traktClient.prefs.scrobbleEnabled &&
+                            runCatching { traktClient.isLoggedIn() }.getOrDefault(false),
+                    )
+                } else {
+                    null
+                }
+
                 // 起播链路汇总打点：各阶段耗时 + 总耗时。「转半天」类反馈从
                 // 这一条日志就能读出慢在哪段（服务器请求 / DV 探测 / 路由）。
                 android.util.Log.i(
@@ -1646,6 +1708,7 @@ class PlaybackActivity : ComponentActivity() {
                         .takeIf { it > 0 },
                     mediaHub = hub,
                     ownsMediaHub = !useRepo,
+                    traktInfo = traktInfo,
                 ).also {
                     if (!useRepo) handOff = true
                 }

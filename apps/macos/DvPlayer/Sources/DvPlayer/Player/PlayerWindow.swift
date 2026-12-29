@@ -949,7 +949,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         let screen = window.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 720)
         let pip = PipWindowController(visible: visible, videoAspect: session.videoAspect)
-        pip.onRequestClose = { [weak self] in self?.closePip(reattach: true) }
+        // 恢复到大窗：画布回主窗、主窗回前台，播放继续。
+        pip.onRequestRestore = { [weak self] in self?.closePip(reattach: true) }
+        // 关闭：真正停止播放——和主窗关闭按钮同一会话出口（停播 +
+        // 进度回写），悬浮窗随会话收尾一起关。
+        pip.onRequestStop = { [weak self] in self?.closePlayer() }
 
         // 重挂画布：先从主窗容器摘下（画布的窗口观察者随之解绑），再挂进
         // 悬浮窗（观察者重绑到悬浮窗）。GL 上下文不随重挂销毁，渲染接着走。
@@ -990,9 +994,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// 关画中画。
-    /// - Parameter reattach: `true` = 画布搬回主窗容器继续播（用户关悬浮窗 /
-    ///   进全屏）；`false` = 会话要结束了（主窗关闭 / 引擎被换），画布跟着
-    ///   悬浮窗走，不搬回。
+    /// - Parameter reattach: `true` = 画布搬回主窗容器继续播（用户点恢复
+    ///   到大窗 / 进全屏）；`false` = 会话要结束了（主窗关闭 / 引擎被换），
+    ///   画布跟着悬浮窗走，不搬回。
     func closePip(reattach: Bool) {
         guard let pip = pipController else { return }
         pipController = nil
@@ -1001,6 +1005,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
         if reattach, let video = session.mpv?.videoView,
            let container = contentContainer {
+            // 主窗要回前台了：淡出途中挂起的关闭（关闭按钮刚点下）取消掉，
+            // 别把用户刚要接着播的窗口关掉（和 cancelPendingClose 同口径）。
+            cancelPendingClose()
             // 先搬回再关悬浮窗：画布的 close 观察者先重绑回主窗，悬浮窗的
             // willClose 就不会误触 shutdownRenderContext。
             video.removeFromSuperview()

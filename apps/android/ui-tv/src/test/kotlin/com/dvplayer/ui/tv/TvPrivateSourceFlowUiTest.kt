@@ -1031,7 +1031,7 @@ class TvPrivateSourceFlowUiTest : TvScreenTestBase() {
         compose.setContent {
             CompositionLocalProvider(LocalDvRepo provides repo) {
                 DvTheme(darkTheme = true) {
-                    TvDetailScreen(itemId = "item1", onPlay = {}, onOpenDetail = {})
+                    TvDetailScreen(itemId = "item1", onPlay = { _, _ -> }, onOpenDetail = {})
                 }
             }
         }

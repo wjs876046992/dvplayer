@@ -233,8 +233,15 @@ fun PlayerScreen(
         if (panel == PlayerPanel.Episodes) onEpisodePanelOpened?.invoke()
     }
     var menuOpen by remember { mutableStateOf(initialMenuOpen) }
-    var scrubbing by remember { mutableStateOf(false) }
-    var seekPreviewMs by remember(model) { mutableStateOf(model.positionMs) }
+    // 拖拽来源：null = 没在拖。GESTURE = 视频区横滑（圆点停当前位置，只气泡显目标），
+    // BAR = 进度条自身拖动（圆点跟手）。见 [ScrubSource]。
+    var scrubSource by remember { mutableStateOf<ScrubSource?>(null) }
+    // seekPreviewMs / demoPosition 不能用 remember(model)：播放期间 model 会因
+    // reportedAspect、选集记录等到达而重键，重键生成新 State（初值 = 续播点），
+    // 而手势的 pointerInput 闭包还握着旧 State——拖动写旧、UI 读新，圆点就
+    // 「闪回」续播点。切集会经过准备壳（不同调用点），remember 天然
+    // 重置，model 键本无必要。
+    var seekPreviewMs by remember { mutableStateOf(model.positionMs) }
     var boosting by remember { mutableStateOf(false) }
     // 长按 2× 前的速度，松手恢复。
     var speedBeforeBoost by remember { mutableStateOf(1f) }
@@ -272,8 +279,10 @@ fun PlayerScreen(
     var sleepLeftSeconds by remember { mutableIntStateOf(0) }
 
     // Demo 模式下自己模拟状态；接了内核就全部用 playback 的值。
-    var demoPaused by remember(model) { mutableStateOf(model.paused) }
-    var demoPosition by remember(model) { mutableStateOf(model.positionMs) }
+    // 同 seekPreviewMs：不能用 remember(model)，避免播放 / demo 期间 model 重键
+    // 把这些内部状态错误重置。
+    var demoPaused by remember { mutableStateOf(model.paused) }
+    var demoPosition by remember { mutableStateOf(model.positionMs) }
     var pendingSeekMs by remember { mutableStateOf<Long?>(null) }
 
     val durationMs = playback?.durationMs?.takeIf { it > 0 } ?: model.durationMs
@@ -281,10 +290,14 @@ fun PlayerScreen(
     // 否则按钮显示「暂停」，点了却什么都没发生。
     val ended = playback?.ended == true
     val paused = ended || (playback?.paused ?: demoPaused)
-    val shownPosition = when {
-        scrubbing -> seekPreviewMs
-        else -> pendingSeekMs ?: playback?.positionMs ?: demoPosition
-    }
+    // 圆点位置：拖进度条跟手；视频区横滑停真实播放位置（目标只进气泡）。
+    val shownPosition = scrubShownPositionMs(
+        scrubSource = scrubSource,
+        seekPreviewMs = seekPreviewMs,
+        pendingSeekMs = pendingSeekMs,
+        enginePositionMs = playback?.positionMs,
+        demoPositionMs = demoPosition,
+    )
     // 手势的 pointerInput 只在 key 变化时才重启，闭包里读到的普通 val 会一直停在
     // 第一次触摸时的值（Compose 只比较 handler 的类，同类 lambda 不会重开）。
     // 拖动起点必须取「此刻」的位置，所以走 State：每次重组都会刷新。
@@ -399,9 +412,9 @@ fun PlayerScreen(
     }
 
     // 3 秒无操作淡出；面板 / 菜单 / 拖动 / 起播加载 / 准备中期间不淡出。
-    LaunchedEffect(chromeVisible, panel, menuOpen, locked, scrubbing, autoHide, startupLoading, preparing) {
+    LaunchedEffect(chromeVisible, panel, menuOpen, locked, scrubSource, autoHide, startupLoading, preparing) {
         if (autoHide && chromeVisible && panel == PlayerPanel.None && !menuOpen &&
-            !locked && !scrubbing && !startupLoading && !preparing
+            !locked && scrubSource == null && !startupLoading && !preparing
         ) {
             delay(3000)
             chromeVisible = false
@@ -586,7 +599,7 @@ fun PlayerScreen(
                         if (abs(totalX) > abs(totalY)) {
                             if (abs(totalX) > 8f) {
                                 mode = 1
-                                scrubbing = true
+                                scrubSource = ScrubSource.GESTURE
                                 chromeVisible = true
                             }
                         } else if (abs(totalY) > 8f) {
@@ -630,14 +643,14 @@ fun PlayerScreen(
                 onDragEnd = {
                     if (mode == 1) {
                         commitSeek(seekPreviewMs)
-                        scrubbing = false
+                        scrubSource = null
                     }
                     mode = 0
                 },
                 onDragCancel = {
                     if (mode == 1) {
                         commitSeek(seekPreviewMs)
-                        scrubbing = false
+                        scrubSource = null
                     }
                     mode = 0
                 },
@@ -779,11 +792,11 @@ fun PlayerScreen(
                 onSeeking = { ratio -> seekPreviewMs = (ratio * durationMs).toLong() },
                 onSeekStart = {
                     seekPreviewMs = shownPosition
-                    scrubbing = true
+                    scrubSource = ScrubSource.BAR
                 },
                 onSeekEnd = {
                     commitSeek(seekPreviewMs)
-                    scrubbing = false
+                    scrubSource = null
                 },
                 // 点按轨道直接跳到触点（commitSeek 自带时长未报出的保护）。
                 onTap = { ratio -> commitSeek((ratio * durationMs).toLong()) },
@@ -815,7 +828,7 @@ fun PlayerScreen(
         }
 
         // —— 覆盖层 ——
-        if (scrubbing && !inPip) {
+        if (scrubSource != null && !inPip) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 PlayerHintBubble(
                     text = "${formatTime(seekPreviewMs)} / ${formatTime(durationMs)}",
@@ -1082,7 +1095,7 @@ fun PlayerScreen(
                     // 章节列表行点按：跳到该章起点并收起面板（和选集点一集同一交互）。
                     panel = PlayerPanel.None
                     val startMs = chapters.getOrNull(index)?.startMs
-                    scrubbing = false
+                    scrubSource = null
                     if (startMs != null) commitSeek(startMs)
                 },
                 onPickAudio = {

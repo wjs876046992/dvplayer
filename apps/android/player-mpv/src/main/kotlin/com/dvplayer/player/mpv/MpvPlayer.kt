@@ -552,7 +552,7 @@ class MpvPlayer(
         }
     }
 
-    override fun load(url: String) {
+    override fun load(url: String, startPositionMs: Long) {
         if (handle == 0L) return
         // 硬解优先：解码热切切回硬解 / 同一实例重开时，把之前强制设置的 hwdec=no
         // 恢复默认（否则 load 不会改回，界面显示硬解实际仍在软解）。
@@ -599,6 +599,18 @@ class MpvPlayer(
         // 缓存预算精化状态复位：新文件要重新按 file-size / duration 算一次
         // （无限制档 / 没配预算时直接置真，跳过精化）。
         cacheBudgetRefined = cacheWindowMinutes <= 0
+        // 起播位置前置：mpv 的 `start` 选项在文件打开时（首帧渲染前）对续播点
+        // 做绝对定位（loadfile.c 的 queue_seek + execute_queued_seek），续播首帧
+        // 直接落在续播点，不再先渲染 00:00 首帧再跳。必须在 loadfile 之前设；
+        // 属性跨同一实例的 loadfile 持续生效（重试路径复用本实例），从头起播时
+        // 复位成 none，避免上次的值串到下一部片。
+        if (startPositionMs > 0) {
+            // Locale.US 固定小数点：默认 locale 是逗号小数（de_DE 等）时
+            // mpv 解析不了 "45,000"，start 会静默失效。
+            setProperty("start", String.format(java.util.Locale.US, "%.3f", startPositionMs / 1000.0))
+        } else {
+            setProperty("start", "none")
+        }
         MpvNative.play(handle, url)
         startFrameRateProbe()
     }

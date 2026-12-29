@@ -26,6 +26,15 @@ enum PipGlyphs {
         "M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z"
     static let skipBarRoundRect: (x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat, r: CGFloat) =
         (20, 4, 2, 16, 1)
+    // 恢复到大窗：大窗描边 + 右下实心小窗 + 指向左上的箭头。
+    // 与主窗画中画按钮同一「大矩形 + 小矩形」母题（小窗在右下），
+    // 箭头表示把画面放回大窗；Windows 浮层用同一组 path 数据。
+    static let restoreFrame =
+        "M5 4.5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"
+    static let restoreMini =
+        "M13.5 10h4.5a1.5 1.5 0 0 1 1.5 1.5v2.5a1.5 1.5 0 0 1-1.5 1.5h-4.5" +
+        "a1.5 1.5 0 0 1-1.5-1.5v-2.5a1.5 1.5 0 0 1 1.5-1.5z"
+    static let restoreArrow = "M10.5 10.5L7 7M7 10.5V7h3.5"
 }
 
 /// Lucide path 子集解析（M/L/H/V/C/S/A/Z，含小写相对与隐式重复）。

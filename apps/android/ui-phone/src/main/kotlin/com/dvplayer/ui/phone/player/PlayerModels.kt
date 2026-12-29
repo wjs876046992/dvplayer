@@ -326,6 +326,36 @@ object PlayerDemo {
     )
 }
 
+/**
+ * 进度条拖拽的来源，区分两种交互：
+ *
+ * - [GESTURE]：视频区左右横滑快进 / 快退。圆点停在真实播放位置不动，
+ *   seek 目标只通过气泡提示，避免圆点跟着手指乱跳或「闪回」。
+ * - [BAR]：拖动进度条本身。圆点跟手（[scrubShownPositionMs] 返回预览值）。
+ *
+ * null 表示没有拖拽。
+ */
+enum class ScrubSource { GESTURE, BAR }
+
+/**
+ * 进度条圆点应显示的位置（纯函数，便于单测）。
+ *
+ * - 拖进度条（[ScrubSource.BAR]）：跟手，显示拖拽预览 [seekPreviewMs]。
+ * - 视频区横滑（[ScrubSource.GESTURE]）或未拖拽：停在真实播放位置——引擎位置
+ *   [enginePositionMs] 优先，其次 seek 乐观值 [pendingSeekMs]，最后 demo 位置。
+ *   横滑时圆点不切到 [seekPreviewMs]，目标只进气泡。
+ */
+fun scrubShownPositionMs(
+    scrubSource: ScrubSource?,
+    seekPreviewMs: Long,
+    pendingSeekMs: Long?,
+    enginePositionMs: Long?,
+    demoPositionMs: Long,
+): Long = when (scrubSource) {
+    ScrubSource.BAR -> seekPreviewMs
+    else -> pendingSeekMs ?: enginePositionMs ?: demoPositionMs
+}
+
 /** 编码名压短：hevc → HEVC，avc1 → H.264（规格行放得下）。 */
 fun shortCodecName(raw: String): String {
     val v = raw.trim().lowercase()

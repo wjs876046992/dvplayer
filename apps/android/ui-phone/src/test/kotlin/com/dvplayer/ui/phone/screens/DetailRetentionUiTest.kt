@@ -211,7 +211,7 @@ class DetailRetentionUiTest {
                         repo = repo,
                         itemId = id,
                         onBack = {},
-                        onPlay = { _, _, _, _ -> },
+                        onPlay = { _, _, _, _, _ -> },
                         onOpenDetail = {},
                     )
                 }

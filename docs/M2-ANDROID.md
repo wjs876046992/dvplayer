@@ -2014,6 +2014,64 @@ UPnP 错误、SSDP 头）、`DlnaClientTest`（SOAPAction、状态 / 进度、�
 做端到端，公网 HTTPS 源走过而且只验了普通证书）；电视自己停播 / 断网后的回收
 只由 `STOPPED` 三轮与轮询失败的逻辑覆盖，没有真实电视可复现。
 
+### 7.13 Trakt（观看记录整合，2026-12-28）
+
+连接自己的 Trakt 账号，详情页的续播进度会和 Trakt 上的进度合并：一台设备看到
+一半，另一台接着看。裁决逻辑与 macOS / Windows 端同口径；数据只写到用户的
+Trakt，不经过自己的服务器。
+
+**数据层**（`data/.../trakt/`，6 个文件）：
+
+| 文件 | 职责 |
+| --- | --- |
+| `TraktClient` | 设备码登录（发码 → 展示 8 位码与激活地址 → 轮询到授权）；token 刷新（refresh token 单次有效，必须串行；401 强刷后重试一次）；应用凭据（内置注入 + 设置页覆盖） |
+| `TraktTokenStore` | token 落 Android Keystore（AES-256-GCM，同网盘凭据 `CredentialStore` 的安全口径） |
+| `TraktAccess` | 单例入口；`initBuiltIn` 由两个 MainActivity 在启动时调用 |
+| 匹配规则 | TMDB / IMDb id 优先 → 片名 + 年份；裁决「宁可没有也不挂错」；匹配结果落盘缓存 `trakt-matches.json` |
+| `ResumeMerge` | 纯函数：电影 best = max(其它源进度, Trakt 进度)；≥99.5% 视为看完从头播；Trakt 超过本地 1% 以上才覆盖；片长未知不合并；Trakt 进度仅电影 |
+
+API 面已备齐（scrobble start / pause / stop、评分、watchlist、collection），
+播放上报的接线还没做（见下方遗留）。
+
+**凭据注入**：`app-phone` / `app-tv` 的 `build.gradle.kts` 打包时读
+`~/.config/dvplayer/trakt.env`（或 `DVPLAYER_TRAKT_CLIENT_ID` 等环境变量）写成
+`BuildConfig.TRAKT_CLIENT_ID / TRAKT_CLIENT_SECRET`，运行时
+`TraktAccess.initBuiltIn` 交给数据层（见 [SECRETS.md](SECRETS.md)）。没配就是
+空值，设置页的 Trakt 区块出 Client ID / Secret 输入框。
+
+**设置入口**（手机 / TV 形态同 macOS 的 Trakt 设置卡）：
+
+- 手机：设置主页「内容与源」组的入口行（Trakt / 未连接摘要）→
+  `TraktSettingsPage`（设备码轮询、已连接状态、断开、无凭据时的输入框、
+  应用管理页链接）。
+- TV：设置页「Trakt」组：账号行点按发起设备码登录（`TvTraktDeviceDialog`
+  弹层：大字号码 + 激活地址 + 轮询状态，取消即停轮询）；凭据行走「发现」组
+  同一套 `TvInputDialog` 键盘弹层惯例。
+
+**续播合并接线**（详情页 → 播放页）：
+
+- 详情页仅电影且已登录时拉 Trakt 进度，纯函数算合并起点；TV 的剧集守卫用
+  `episodes.isNotEmpty()`（TV 详情对电影也会兜底出选中集 id，手机用
+  `selectedEpisodeId != null`）。
+- 合并意见经 onPlay 末参传出：手机 `(String, String?, Boolean, String?, Long?)`、
+  TV `(String, Long?)`；null = 无意见，0 = 看完从头播，>0 = 起播候选秒。
+- Activity 把非 null 的意见写进 `resume_ms` extra；播放页应用规则：
+  `fromStart` 优先；0 → 0；>0 → `max(自然续播点, extra×1000)`，不回退到
+  本地 / 服务端进度。
+- 裁决不限 Trakt：跨源进度（`ItemSource.progress`）本身也参与 best。Android
+  此前没有续播合并，这一并补上（没连 Trakt 也能生效）。
+
+**单测**：`ResumeMergeTest` / `TraktMatchRulesTest` / `TraktParsingTest`（data）；
+既有详情页 / 设置页 UI 测试按新签名适配。
+
+**遗留**（本轮未做）：
+
+- 播放中的 scrobble 接线：需要把 kind / tmdb / imdb / season / episode 经
+  PlaySource / intent 传给播放状态机（`PlaybackSession` / `TvPlaybackSession`）；
+- 详情页的 Trakt 按钮（评分 / 收藏 / 待看）；
+- 剧集的跨源同集合并（本轮只做电影）；
+- 设置页的自动同步开关（随 scrobble 一起做）。
+
 ## 9. 风险与未决
 
 ### 9.1 未完成项（2026-11-28 盘点）

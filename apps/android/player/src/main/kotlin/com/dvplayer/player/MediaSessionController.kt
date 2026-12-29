@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -48,6 +49,11 @@ class MediaSessionController(
     private val session = MediaSession(context, "DVPlayer")
     private var lastTitle: String = title
     private var lastPaused: Boolean? = null
+    /**
+     * 系统组件封面（锁屏 / 通知栏 / 蓝牙面板左侧的图）：由调用方异步取到后
+     * 交给 [setArtwork]；没取到就保持无封面，系统回退默认图标。
+     */
+    private var lastArtwork: Bitmap? = null
     @Volatile
     private var cachedNotification: Notification? = null
 
@@ -107,6 +113,14 @@ class MediaSessionController(
             MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, lastTitle)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, state.durationMs)
+                .apply {
+                    // 封面同时挂 ALBUM_ART / ART 两个键：系统各处（锁屏、通知、
+                    // 蓝牙面板）读的键不完全一致，都给上覆盖面最广。
+                    lastArtwork?.let {
+                        putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, it)
+                        putBitmap(MediaMetadata.METADATA_KEY_ART, it)
+                    }
+                }
                 .build(),
         )
         if (lastPaused != state.paused) {
@@ -117,6 +131,18 @@ class MediaSessionController(
 
     fun setTitle(title: String) {
         lastTitle = title
+    }
+
+    /**
+     * 设置系统组件封面。传 null 表示回到无封面（系统默认图标）。
+     *
+     * 元数据在下一个 [update] tick 带上；通知若已经挂出，这里重建一次——
+     * 锁屏通知的大图标取自通知本身，不等 tick。
+     */
+    fun setArtwork(artwork: Bitmap?) {
+        if (artwork === lastArtwork) return
+        lastArtwork = artwork
+        lastPaused?.let { notify(it) }
     }
 
     override fun toString(): String = "MediaSessionController($title)"
@@ -175,6 +201,7 @@ class MediaSessionController(
             .setContentIntent(contentIntent)
             .setOngoing(!paused)
             .setOnlyAlertOnce(true)
+            .apply { lastArtwork?.let { setLargeIcon(it) } }
             .addAction(action)
             .setStyle(
                 Notification.MediaStyle()
@@ -198,6 +225,7 @@ class MediaSessionController(
         runCatching { context.unregisterReceiver(receiver) }
         session.isActive = false
         session.release()
+        lastArtwork = null
         context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
     }
 

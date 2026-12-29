@@ -12,7 +12,7 @@
         Topmost="True">
   <!--
     画中画悬浮窗的浮层：逐像素透明，跟着视频层的矩形走。
-    右上角两个小按钮（置顶 / 关闭），其余地方按下把拖动交给窗口服务器。
+    右上角三个小按钮（置顶 / 恢复到大窗 / 关闭），其余地方按下把拖动交给窗口服务器。
 
     为什么要单独一个窗口：视频层的内容是原生子窗口（MpvHost），WPF 内容
     画不到它上面（airspace），按钮只能放另一个置顶窗口里。浮层是视频层的
@@ -41,9 +41,27 @@
         <TextBlock x:Name="PinGlyph" Text="&#xE718;" FontFamily="{StaticResource IconFont}"
                    FontSize="12" Foreground="#F2FFFFFF" />
       </Button>
-      <!-- 关闭画中画：视频面回主窗继续播，不是停止播放。 -->
+      <!-- 恢复到大窗：收起悬浮窗、主播放窗回前台（原位原尺寸），播放继续。
+           图标和 macOS 浮层共享同一组 Lucide 24 网格 path：大窗描边 +
+           右下实心小窗 + 左上箭头（和主窗画中画按钮同一母题）。 -->
+      <Button x:Name="RestoreButton" Style="{StaticResource PlayerCircleButton}"
+              Click="OnRestoreClick" ToolTip="恢复到大窗"
+              Width="28" Height="28" Margin="0,0,6,0">
+        <Viewbox Width="16" Height="16">
+          <Grid>
+            <Path Stroke="#F2FFFFFF" StrokeThickness="2" StrokeLineJoin="Round"
+                  Data="M5 4.5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z" />
+            <Path Fill="#F2FFFFFF"
+                  Data="M13.5 10h4.5a1.5 1.5 0 0 1 1.5 1.5v2.5a1.5 1.5 0 0 1-1.5 1.5h-4.5a1.5 1.5 0 0 1-1.5-1.5v-2.5a1.5 1.5 0 0 1 1.5-1.5z" />
+            <Path Stroke="#F2FFFFFF" StrokeThickness="2" StrokeLineJoin="Round"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                  Data="M10.5 10.5L7 7M7 10.5V7h3.5" />
+          </Grid>
+        </Viewbox>
+      </Button>
+      <!-- 关闭：真正停止播放（和主窗关闭按钮同一会话出口），不是只收悬浮窗。 -->
       <Button x:Name="CloseButton" Style="{StaticResource PlayerCircleButton}"
-              Click="OnCloseClick" ToolTip="关闭画中画"
+              Click="OnCloseClick" ToolTip="关闭播放"
               Width="28" Height="28">
         <TextBlock Text="&#xE8BB;" FontFamily="{StaticResource IconFont}" FontSize="10"
                    Foreground="#F2FFFFFF" />

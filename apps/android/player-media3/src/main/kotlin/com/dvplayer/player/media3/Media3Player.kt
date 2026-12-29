@@ -567,7 +567,7 @@ class Media3Player(
         surfaceView = null
     }
 
-    override fun load(url: String) {
+    override fun load(url: String, startPositionMs: Long) {
         currentUrl = url
         subtitles.clear()
         chapters = if (url.contains("://")) emptyList() else Mp4Chapters.parse(File(url))
@@ -576,7 +576,14 @@ class Media3Player(
         lastState = null
         lastTracks = emptyList()
         videoAspect = null
-        player.setMediaItem(buildItem(url))
+        // 起播位置前置：setMediaItem(item, startPositionMs) 让 ExoPlayer 从续播点
+        // 起播（起点随源准备一并解析，首帧不会渲染续播点之前的内容），续播不再
+        // 先闪 00:00 首帧再跳。与 reloadKeepingPosition 同一套机制。
+        if (startPositionMs > 0) {
+            player.setMediaItem(buildItem(url), startPositionMs)
+        } else {
+            player.setMediaItem(buildItem(url))
+        }
         player.prepare()
         player.playWhenReady = true
     }

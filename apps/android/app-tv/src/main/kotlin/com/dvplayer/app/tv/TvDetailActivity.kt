@@ -46,10 +46,13 @@ class TvDetailActivity : ComponentActivity() {
                     CompositionLocalProvider(LocalDvRepo provides repo) {
                         TvDetailScreen(
                             itemId = itemId,
-                            onPlay = { playId ->
+                            onPlay = { playId, resumeMs ->
                                 startActivity(
                                     Intent(this, TvPlaybackActivity::class.java)
-                                        .putExtra("item", playId),
+                                        .putExtra("item", playId)
+                                        // 跨源 / Trakt 续播合并意见（秒）：null = 没有意见，
+                                        // 播放页按自然续播点起；0 = 从头播；>0 = 起播候选。
+                                        .apply { if (resumeMs != null) putExtra("resume_ms", resumeMs) },
                                 )
                                 TvTransitions.openPlayback(this)
                             },

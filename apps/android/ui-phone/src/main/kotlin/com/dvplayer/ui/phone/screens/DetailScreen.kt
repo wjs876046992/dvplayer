@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -89,6 +91,11 @@ import com.dvplayer.design.pressScale
 import com.dvplayer.data.DvRepository
 import com.dvplayer.data.PlaybackEvents
 import com.dvplayer.data.TrackLabels
+import com.dvplayer.data.trakt.ResumeMerge
+import com.dvplayer.data.trakt.TraktClient
+import com.dvplayer.data.trakt.TraktPanelState
+import com.dvplayer.data.trakt.crossEpisodeProgress
+import com.dvplayer.data.trakt.isTraktSeriesKind
 import com.dvplayer.data.TrackPrefs
 import com.dvplayer.data.childrenAll
 import com.dvplayer.ui.phone.ui.DvPill
@@ -135,7 +142,12 @@ fun DetailScreen(
     repo: DvRepository,
     itemId: String,
     onBack: () -> Unit,
-    onPlay: (String, String?, Boolean, String?) -> Unit,
+    /**
+     * 起播回调。第 5 参 = 跨源 / Trakt 续播合并意见（秒）：null = 没有意见
+     * （播放器按自己的续播点起），0 = 别处已看完、从头播，>0 = 从这一秒起播
+     * （不回退本地进度，见 PlaybackActivity 的 resume_ms）。
+     */
+    onPlay: (String, String?, Boolean, String?, Long?) -> Unit,
     /** 「资源」卡点其它源：切到那个源的详情（桌面 SourceCard 同行为）。 */
     onOpenDetail: (String) -> Unit,
     /** 当前内存隐私会话源 id：仅当条目属于该源时放行该源自己的版本行，其余情况为 null。 */
@@ -159,7 +171,7 @@ private fun DetailBody(
     repo: DvRepository,
     itemId: String,
     onBack: () -> Unit,
-    onPlay: (String, String?, Boolean, String?) -> Unit,
+    onPlay: (String, String?, Boolean, String?, Long?) -> Unit,
     onOpenDetail: (String) -> Unit,
     privateSessionSourceId: String?,
 ) {
@@ -211,6 +223,7 @@ private fun DetailBody(
     var subtitleChoice by state.subtitleChoice
     var pickingAudio by state.pickingAudio
     var pickingSubtitle by state.pickingSubtitle
+    var showTraktPanel by state.showTraktPanel
     // 选集：按季动态分出的快捷段要能把这一行滚过去。跟数据一起寄存，返回不丢定位。
     val episodeListState = state.episodeListState
     // 滚动内容高度（px）：手机背景预合成位图按它出图（清晰顶 + 融合带 +
@@ -238,6 +251,10 @@ private fun DetailBody(
     // 派生——单击换集后按钮文案要立刻跟，不能只在加载 effect 里
     // 算一次，否则按钮停在旧集号上。
     var playRecords by state.playRecords
+    // Trakt 整片进度（仅电影）：跟详情一起寄存，返回本页不重拉。
+    var traktProgress by state.traktProgress
+    // 跨源同集进度最大值（仅剧集）：跟详情一起寄存，返回本页不重扫。
+    var crossEpisodeBest by state.crossEpisodeBest
     // 双击判定用：上一击的集与时刻（SystemClock.uptimeMillis）。
     var lastTapEpisodeId by state.lastTapEpisodeId
     var lastTapAt by state.lastTapAt
@@ -286,6 +303,72 @@ private fun DetailBody(
             detail?.playItemId?.takeIf { it == target }
         }
 
+    /** 这页详情是不是电影（单片）：续播合并只管电影；剧集跨源同集合并不做。 */
+    fun isMovieDetail(): Boolean {
+        val kind = detail?.kind?.lowercase() ?: return false
+        return kind == "movie" || kind == "video"
+    }
+
+    /** 电影自己的续播点（秒）：与播放按钮文案（playTargetSeconds）同口径。 */
+    fun movieOwnResumeSeconds(): Long {
+        val rec = playRecords.firstOrNull { it.itemId == resumeEpisodeId }
+            ?: playRecords.firstOrNull { it.itemId == effectiveId }
+            ?: detail?.playItemId?.let { pid -> playRecords.firstOrNull { it.itemId == pid } }
+        return rec?.positionSeconds ?: 0L
+    }
+
+    /**
+     * 电影续播合并意见（跨源 + Trakt，与桌面 ApplyMergedResume 同语义）：
+     * null = 没有意见（非电影 / 选中了具体集 / 没有任何跨源或 Trakt 进度），
+     * 播放器按自己的续播点起；0 = 别处已看完，从头播；>0 = 起播候选秒。
+     */
+    fun mergedMovieStartSeconds(): Long? {
+        if (selectedEpisodeId != null || !isMovieDetail()) return null
+        val d = detail ?: return null
+        val duration = d.runtimeSeconds ?: 0L
+        val own = movieOwnResumeSeconds()
+        // 记录停在片尾 = 已看完：这次从 0 起（与桌面同，先于合并判断）。
+        if (own >= 5 && duration > 0 &&
+            own.toDouble() / duration >= ResumeMerge.FINISHED_PROGRESS
+        ) {
+            return 0L
+        }
+        val best = ResumeMerge.bestProgress(sources.map { it.progress }, traktProgress)
+        if (best <= 0.0) return null
+        return ResumeMerge.resolve(
+            ownSeconds = own,
+            durationSeconds = duration,
+            best = best,
+        ).mergedStartSeconds
+    }
+
+    /**
+     * 剧集续播合并意见（只比跨源同集；Trakt 不参与剧集合并，桌面同语义）：
+     * null = 没有意见（电影 / 选中集不是续播集 / 没有跨源进度），播放器按
+     * 自己的续播点起；0 = 别处已看完，从头播；>0 = 起播候选秒。
+     *
+     * own 与播放按钮文案（playTargetSeconds）同源：那一集的播放记录位置。
+     */
+    fun mergedEpisodeStartSeconds(): Long? {
+        if (isMovieDetail()) return null
+        val sel = selectedEpisodeId ?: return null
+        // 只对续播集合并（选中集 == 续播集），与桌面同条件。
+        if (sel != resumeEpisodeId) return null
+        val best = crossEpisodeBest ?: return null
+        val ep = episodes.firstOrNull { it.id == sel } ?: return null
+        val duration = ep.runtimeSeconds ?: detail?.runtimeSeconds ?: 0L
+        val own = playRecords.firstOrNull { it.itemId == sel }?.positionSeconds ?: 0L
+        return ResumeMerge.resolve(
+            ownSeconds = own,
+            durationSeconds = duration,
+            best = best,
+        ).mergedStartSeconds
+    }
+
+    /** 起播时交给播放器的合并意见：从头播放优先（播放器会忽略续播点）。 */
+    fun resumeOpinion(fromStart: Boolean): Long? =
+        if (fromStart) null else (mergedMovieStartSeconds() ?: mergedEpisodeStartSeconds())
+
     fun startPlay(
         target: String? = null,
         parentId: String? = selectedSeasonId ?: effectiveId,
@@ -311,7 +394,7 @@ private fun DetailBody(
                     .getOrDefault(emptyList())
             }
             if (loaded.isEmpty()) {
-                onPlay(playTargetId, parentId, fromStart, title)
+                onPlay(playTargetId, parentId, fromStart, title, resumeOpinion(fromStart))
                 return@launch
             }
             val picked = pickedVersionId?.let { id ->
@@ -335,6 +418,7 @@ private fun DetailBody(
                     parentId,
                     fromStart,
                     title,
+                    resumeOpinion(fromStart),
                 )
             }
         }
@@ -377,6 +461,107 @@ private fun DetailBody(
             }
             state.versionsLoadedKey = versionsKey
         }
+    }
+
+    // —— Trakt 续播进度（仅电影）——
+    val traktClient = remember(context) { TraktClient.shared(context) }
+    var traktLoggedIn by remember {
+        mutableStateOf(runCatching { traktClient.isLoggedIn() }.getOrDefault(false))
+    }
+    LaunchedEffect(
+        effectiveId, detail?.kind, detail?.title, detail?.tmdbId, detail?.imdbId,
+        playbackRevision, traktLoggedIn,
+    ) {
+        if (!traktLoggedIn || selectedEpisodeId != null || !isMovieDetail()) {
+            traktProgress = null
+            return@LaunchedEffect
+        }
+        val d = detail ?: return@LaunchedEffect
+        val year = d.releaseDate?.take(4)?.toIntOrNull()
+        // 匹配先走 TMDB / IMDb id（刮削记下的 id 不会和别的片子撞名），
+        // 没有才按片名 + 年份；拿不到就当作没有进度、不参与合并。
+        val match = runCatchingNoCancellation {
+            traktClient.match(
+                title = d.title,
+                year = year,
+                series = false,
+                tmdbId = d.tmdbId,
+                imdbId = d.imdbId,
+            )
+        }.getOrNull()
+        traktProgress = if (match == null) {
+            null
+        } else {
+            runCatchingNoCancellation {
+                traktClient.playbackProgress(match, null, null)
+            }.getOrNull()
+        }
+    }
+
+    // —— Trakt 面板（评分 / 待看 / 收藏）——
+    // 状态对象跟页面走（与 DetailState 同寄存约定），但每次打开弹层重新
+    // load（同 macOS popover 的 .task）：匹配走库里的 TMDB / IMDb id 优先，
+    // 剧集按整部剧匹配（detail 已上溯到剧，title 就是剧名）。
+    val traktPanel = remember(traktClient) { TraktPanelState(traktClient) }
+    LaunchedEffect(
+        showTraktPanel, effectiveId, detail?.title, detail?.tmdbId, detail?.imdbId, detail?.kind,
+    ) {
+        if (!showTraktPanel) return@LaunchedEffect
+        val d = detail ?: return@LaunchedEffect
+        traktPanel.load(
+            title = d.title,
+            year = d.releaseDate?.take(4)?.toIntOrNull(),
+            series = isTraktSeriesKind(d.kind),
+            tmdbId = d.tmdbId,
+            imdbId = d.imdbId,
+        )
+    }
+
+    // —— 跨源同集合并（仅剧集）——
+    // 选中集是续播集且多源时，去其它源找同季同集号的那一集，取最大进度
+    // （桌面 loadCrossSourceEpisodeProgress 同口径；Trakt 不参与剧集合并）。
+    // 列表必须用剧级行（itemSources(整部剧 id)，桌面 loadSources 同口径）：
+    // sources 状态按 versionTargetId 取，选中集时是同集行（itemId 是集），
+    // 而 crossEpisodeProgress 要从剧下钻找季 / 集，不能复用。
+    // 条件不满足就清空意见，播放器按自己的续播点起。切季 / 换集时本 effect
+    // 自动取消重跑，在飞的旧扫描不会写回新选中集。
+    LaunchedEffect(
+        selectedEpisodeId, resumeEpisodeId, episodes, detail?.kind,
+        currentOnly, effectiveId,
+    ) {
+        if (isMovieDetail() || episodes.isEmpty() || currentOnly) {
+            crossEpisodeBest = null
+            return@LaunchedEffect
+        }
+        val sel = selectedEpisodeId
+        if (sel == null || sel != resumeEpisodeId) {
+            crossEpisodeBest = null
+            return@LaunchedEffect
+        }
+        val ep = episodes.firstOrNull { it.id == sel }
+        val number = ep?.episodeNumber
+        if (ep == null || number == null) {
+            // 未刮削目录没有集号：按序兜底也要个序号，没有就不合并。
+            crossEpisodeBest = null
+            return@LaunchedEffect
+        }
+        val season = ep.seasonNumber
+            ?: seasons.firstOrNull { it.id == selectedSeasonId }?.seasonNumber
+        // 剧级跨源行：单源不用扫（桌面 sources.count > 1 同条件）。
+        val seriesRows = runCatchingNoCancellation { repo.itemSources(effectiveId) }
+            .getOrDefault(emptyList())
+        if (seriesRows.size <= 1) {
+            crossEpisodeBest = null
+            return@LaunchedEffect
+        }
+        val target = currentPlayableTarget()
+        var best: Double? = null
+        for (src in seriesRows) {
+            if (src.itemId == effectiveId || src.itemId == target) continue
+            val p = crossEpisodeProgress(repo, src.itemId, season, number)
+            if (p != null && (best == null || p > best)) best = p
+        }
+        crossEpisodeBest = best
     }
 
     LaunchedEffect(itemId, playbackRevision, seasonTick) {
@@ -571,7 +756,7 @@ private fun DetailBody(
             parentId = d.id,
             title = d.title,
             onBack = onBack,
-            onOpenDetail = { id -> onPlay(id, d.id, false, d.title) },
+            onOpenDetail = { id -> onPlay(id, d.id, false, d.title, null) },
         )
         return
     }
@@ -597,6 +782,11 @@ private fun DetailBody(
     } else {
         playRecords.firstOrNull { it.itemId == selectedEpisodeId }?.positionSeconds?.toInt() ?: 0
     }
+    // 电影续播合并（跨源 + Trakt，桌面 ApplyMergedResume 同语义）与剧集
+    // 跨源同集合并：有意见时播放按钮的时间跟着合并结果走；
+    // 0 = 别处已看完，不显示时间。
+    val mergedStartSeconds = mergedMovieStartSeconds() ?: mergedEpisodeStartSeconds()
+    val displayResumeSeconds = mergedStartSeconds?.toInt() ?: playTargetSeconds
     // 播放按钮指「要播的那一集」= 选中集（单击选中、双击才播）。
     // 选中集解析出来之前（首帧 / 详情失败）按原优先级兜底：切到 S02 后不能
     // 还去播入口记录那一集（d.playItemId）。
@@ -781,9 +971,9 @@ private fun DetailBody(
                                     val playMeta = buildString {
                                         val seasonNo = seasons.firstOrNull { it.id == selectedSeasonId }?.seasonNumber
                                         playEpisodeNumber?.let { append(if (seasonNo != null) "S$seasonNo E$it" else "E$it") }
-                                        if (playTargetSeconds >= 5) {
+                                        if (displayResumeSeconds >= 5) {
                                             if (isNotEmpty()) append(" · ")
-                                            append(formatDuration(playTargetSeconds))
+                                            append(formatDuration(displayResumeSeconds))
                                         }
                                     }.takeIf { it.isNotEmpty() }
                                     PlayPill(
@@ -823,87 +1013,113 @@ private fun DetailBody(
                                     // 不再拼「字幕：中文 · 简体」这类动态轨名——长尾标签
                                     // 是第四列比前三列宽的根因。当前选轨只体现在 active
                                     // 态与选择弹层里，按钮不再带轨名。
-                                    // 等宽列：收藏 / 从头播放 /
-                                    // 标记已看 / 轨道钮四列同 [ActionColumnWidth] 等宽，
-                                    // 视觉整齐；四字标签「从头播放 / 标记已看」与固定二字
-                                    // 「字幕 / 音轨」在等宽列里都完整放下，整行不换行不截断。
-                                    Row(
+                                    // 等宽列：收藏 / 从头播放 / 标记已看 / Trakt /
+                                    // 轨道钮全列同 [ActionColumnWidth] 等宽，视觉整齐；
+                                    // 四字标签「从头播放 / 标记已看」与固定二字「字幕 /
+                                    // 音轨」在等宽列里都完整放下。Trakt 钮只在登录时
+                                    // 入列（未连接账号不显示，见 [actionColumnCount]）。
+                                    // 窄屏（360dp 小屏）六钮态（登录 + 双轨道钮）总宽
+                                    // 超出可用宽时退横向滚动，宽屏保持居中。
+                                    BoxWithConstraints(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(top = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(ActionGap, Alignment.CenterHorizontally),
-                                        verticalAlignment = Alignment.Top,
                                     ) {
-                                        RoundAction(
-                                            glyph = if (favorite) DvGlyph.HeartFilled else DvGlyph.Heart,
-                                            label = if (favorite) "已收藏" else "收藏",
-                                            active = favorite,
-                                            onClick = {
-                                                val next = !favorite
-                                                favorite = next
-                                                scope.launch {
-                                                    runCatchingNoCancellation { repo.setFavorite(effectiveId, next) }.onFailure { err ->
-                                                        favorite = !next
-                                                        DvToasts.show(err.message ?: "收藏失败")
+                                        val columnCount = actionColumnCount(
+                                            traktLoggedIn = traktLoggedIn,
+                                            showAudio = showAudio,
+                                            showSubtitle = showSubtitle,
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .then(
+                                                    if (actionRowWidth(columnCount) > maxWidth) {
+                                                        Modifier.horizontalScroll(rememberScrollState())
+                                                    } else {
+                                                        Modifier.fillMaxWidth()
+                                                    },
+                                                ),
+                                            horizontalArrangement = Arrangement.spacedBy(ActionGap, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.Top,
+                                        ) {
+                                            RoundAction(
+                                                glyph = if (favorite) DvGlyph.HeartFilled else DvGlyph.Heart,
+                                                label = if (favorite) "已收藏" else "收藏",
+                                                active = favorite,
+                                                onClick = {
+                                                    val next = !favorite
+                                                    favorite = next
+                                                    scope.launch {
+                                                        runCatchingNoCancellation { repo.setFavorite(effectiveId, next) }.onFailure { err ->
+                                                            favorite = !next
+                                                            DvToasts.show(err.message ?: "收藏失败")
+                                                        }
                                                     }
-                                                }
-                                            },
-                                            modifier = Modifier,
-                                        )
-                                        // 从头播放：忽略续播点从头起播。
-                                        RoundAction(
-                                            glyph = DvGlyph.Restart,
-                                            label = "从头播放",
-                                            onClick = {
-                                                startPlay(
-                                                    fromStart = true,
-                                                    title = selectedEpisode?.title?.takeIf { it.isNotBlank() } ?: d.title,
+                                                },
+                                                modifier = Modifier,
+                                            )
+                                            // 从头播放：忽略续播点从头起播。
+                                            RoundAction(
+                                                glyph = DvGlyph.Restart,
+                                                label = "从头播放",
+                                                onClick = {
+                                                    startPlay(
+                                                        fromStart = true,
+                                                        title = selectedEpisode?.title?.takeIf { it.isNotBlank() } ?: d.title,
+                                                    )
+                                                },
+                                                modifier = Modifier,
+                                            )
+                                            RoundAction(
+                                                glyph = DvGlyph.CheckCircle,
+                                                label = if (watched) "已观看" else "标记已看",
+                                                active = watched,
+                                                onClick = {
+                                                    val next = !watched
+                                                    watched = next
+                                                    scope.launch {
+                                                        runCatchingNoCancellation { repo.setWatched(effectiveId, next) }
+                                                            .onSuccess {
+                                                                // 标记已看后源卡口径要跟上：
+                                                                // core 的 item_sources 按 is_watched 兜底成
+                                                                // 看完，但本页 sources 是进页时的快照，不
+                                                                // 重取源卡会停在旧进度，和动作行钮打架。
+                                                                // 失败就留旧列表。
+                                                                versionTick++
+                                                            }
+                                                            .onFailure { err ->
+                                                                watched = !next
+                                                                DvToasts.show(err.message ?: "操作失败")
+                                                            }
+                                                    }
+                                                },
+                                                modifier = Modifier,
+                                            )
+                                            // Trakt：评分 / 待看 / 收藏（与桌面端同一入口语义；
+                                            // 未登录不显示该钮——账号没连接时不出这个入口，
+                                            // 登录后没匹配到不挂载）。
+                                            DetailTraktAction(
+                                                loggedIn = traktLoggedIn,
+                                                onClick = { showTraktPanel = true },
+                                            )
+                                            if (showAudio) {
+                                                RoundAction(
+                                                    glyph = DvGlyph.Audio,
+                                                    label = "音轨",
+                                                    active = audioActive,
+                                                    onClick = { pickingAudio = true },
+                                                    modifier = Modifier,
                                                 )
-                                            },
-                                            modifier = Modifier,
-                                        )
-                                        RoundAction(
-                                            glyph = DvGlyph.CheckCircle,
-                                            label = if (watched) "已观看" else "标记已看",
-                                            active = watched,
-                                            onClick = {
-                                                val next = !watched
-                                                watched = next
-                                                scope.launch {
-                                                    runCatchingNoCancellation { repo.setWatched(effectiveId, next) }
-                                                        .onSuccess {
-                                                            // 标记已看后源卡口径要跟上：
-                                                            // core 的 item_sources 按 is_watched 兜底成
-                                                            // 看完，但本页 sources 是进页时的快照，不
-                                                            // 重取源卡会停在旧进度，和动作行钮打架。
-                                                            // 失败就留旧列表。
-                                                            versionTick++
-                                                        }
-                                                        .onFailure { err ->
-                                                            watched = !next
-                                                            DvToasts.show(err.message ?: "操作失败")
-                                                        }
-                                                }
-                                            },
-                                            modifier = Modifier,
-                                        )
-                                        if (showAudio) {
-                                            RoundAction(
-                                                glyph = DvGlyph.Audio,
-                                                label = "音轨",
-                                                active = audioActive,
-                                                onClick = { pickingAudio = true },
-                                                modifier = Modifier,
-                                            )
-                                        }
-                                        if (showSubtitle) {
-                                            RoundAction(
-                                                glyph = DvGlyph.Subtitle,
-                                                label = "字幕",
-                                                active = subtitleActive,
-                                                onClick = { pickingSubtitle = true },
-                                                modifier = Modifier,
-                                            )
+                                            }
+                                            if (showSubtitle) {
+                                                RoundAction(
+                                                    glyph = DvGlyph.Subtitle,
+                                                    label = "字幕",
+                                                    active = subtitleActive,
+                                                    onClick = { pickingSubtitle = true },
+                                                    modifier = Modifier,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1234,6 +1450,7 @@ private fun DetailBody(
                             episodes.firstOrNull { it.id == versionTargetId }?.title?.takeIf { it.isNotBlank() }
                                 ?: detail?.title
                                 ?: "",
+                            resumeOpinion(fromStart),
                         )
                     }
                 },
@@ -1305,6 +1522,14 @@ private fun DetailBody(
                     pickingSubtitle = false
                 },
                 onDismiss = { pickingSubtitle = false },
+            )
+        }
+
+        if (showTraktPanel) {
+            TraktPanelSheet(
+                panel = traktPanel,
+                title = cleanTitle(d?.title),
+                onDismiss = { showTraktPanel = false },
             )
         }
 
@@ -1415,6 +1640,19 @@ internal fun actionRowWidth(
 }
 
 /**
+ * 动作行列数（纯逻辑，便于单测）：收藏 / 从头播放 / 标记已看恒在；
+ * Trakt 只在登录时入列（账号没连接不显示该钮）；轨道钮只在有得选时摆。
+ */
+internal fun actionColumnCount(
+    traktLoggedIn: Boolean,
+    showAudio: Boolean,
+    showSubtitle: Boolean,
+): Int = 3 +
+    (if (traktLoggedIn) 1 else 0) +
+    (if (showAudio) 1 else 0) +
+    (if (showSubtitle) 1 else 0)
+
+/**
  * 圆形底 + 图标 + 小字（恢复旧版带标签）：半透深灰底
  *  + 白色图标，钮**下方带文字标签**；坐在恒暗背景场上，两主题可读。
  *  列宽全列等宽 [ActionColumnWidth]，视觉整齐。
@@ -1463,6 +1701,23 @@ private fun RoundAction(
             modifier = Modifier.padding(top = 6.dp),
         )
     }
+}
+
+/**
+ * Trakt 动作钮：只在登录时渲染——账号没连接时不出这个入口（不是点了
+ * 再提示），登录后点击开评分 / 待看 / 收藏弹层（见 [TraktPanelSheet]）。
+ */
+@Composable
+internal fun DetailTraktAction(
+    loggedIn: Boolean,
+    onClick: () -> Unit,
+) {
+    if (!loggedIn) return
+    RoundAction(
+        glyph = DvGlyph.Trakt,
+        label = "Trakt",
+        onClick = onClick,
+    )
 }
 
 /**
@@ -2414,6 +2669,8 @@ internal class DetailState {
     val subtitleChoice = mutableIntStateOf(-1)
     val pickingAudio = mutableStateOf(false)
     val pickingSubtitle = mutableStateOf(false)
+    /** Trakt 面板（评分 / 待看 / 收藏）底部弹层是否打开。 */
+    val showTraktPanel = mutableStateOf(false)
     val contentHeight = mutableIntStateOf(0)
     val selectedRangeFrom = mutableIntStateOf(0)
     val resumeEpisode = mutableStateOf<Int?>(null)
@@ -2422,6 +2679,11 @@ internal class DetailState {
     val lastPlaybackRevision = mutableIntStateOf(0)
     val selectedEpisodeId = mutableStateOf<String?>(null)
     val playRecords = mutableStateOf<List<PlayRecord>>(emptyList())
+    /** Trakt 整片进度（0–1，仅电影）：续播合并用；没登录 / 没匹配到保持 null。 */
+    val traktProgress = mutableStateOf<Double?>(null)
+    /** 跨源同集进度的最大值（0–1，仅剧集）：续播合并用；非续播集 / 单源 /
+     * 没找到保持 null（Trakt 不参与剧集合并）。 */
+    val crossEpisodeBest = mutableStateOf<Double?>(null)
     val lastTapEpisodeId = mutableStateOf<String?>(null)
     val lastTapAt = mutableStateOf(0L)
 

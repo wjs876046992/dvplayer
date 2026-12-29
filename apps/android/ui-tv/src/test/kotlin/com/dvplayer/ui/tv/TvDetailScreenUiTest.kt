@@ -39,7 +39,8 @@ import org.robolectric.annotation.GraphicsMode
  * 调用契约）、播放按钮的 playItemId 路由、播放源行渲染与起播、演职人员行
  * 开作品浮层（取作品 / 空提示不进页 / 点作品跳详情 / BACK 先收浮层）、
  * 信息区缺省位与 genre 行、加载 / 失败态、剧集列表（季胶囊与选集行渲染、
- * 换季重取、点集起播、播放按钮跟续播集、电影 / 单季不渲染季行）。
+ * 换季重取、点集起播、播放按钮跟续播集、电影 / 单季不渲染季行）、
+ * Trakt 入口两态（未连接账号不渲染 Trakt 钮、登录入参直证显示）。
  *
  * 取数全部走 [FakeDvRepo]（detail / itemSources / people / personWorks /
  * setFavorite / setWatched 都是替身），不碰核心 JNI、不出网络。
@@ -71,7 +72,8 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
             CompositionLocalProvider(LocalDvRepo provides repo) {
                 DvTheme(darkTheme = true) {
                     Box {
-                        TvDetailScreen(itemId, onPlay, onOpenDetail)
+                        // 测试只关心播哪一集：合并意见（第二参）忽略。
+                        TvDetailScreen(itemId, { id, _ -> onPlay(id) }, onOpenDetail)
                         // 应用内通知宿主：生产里在 TvRoot 根部，这里直组详情页，
                         // 宿主随组合补上（替代系统 Toast 的暗色通知在此落屏）。
                         DvToastHost(Modifier.align(Alignment.BottomCenter).padding(bottom = 56.dp))
@@ -652,6 +654,51 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
         compose.onNodeWithText("季").assertDoesNotExist()
     }
 
+    // ------------------------------------------------------------ Trakt 入口
+
+    @Test
+    fun `trakt entry hidden when not logged in`() {
+        // Trakt 账号没连接（Robolectric 缺省：token 存储为空）：控制行
+        // 不渲染 Trakt 钮，播放 / 收藏 / 标记已看三钮照常。
+        val repo = repoWithDetail()
+        renderDetail(repo)
+        awaitText("某片")
+        compose.onNodeWithText("播放").assertExists()
+        compose.onNodeWithText("收藏").assertExists()
+        compose.onNodeWithText("标记已看").assertExists()
+        compose.onNodeWithText("Trakt").assertDoesNotExist()
+    }
+
+    @Test
+    fun `trakt entry shows when logged in`() {
+        // 登录态整页依赖设备上的真实 token（JVM 种不进 Keystore），
+        // 用 [DetailInfo] 的 traktLoggedIn 入参直证：登录时控制行
+        // 渲染 Trakt 钮，切回未登录即撤下。
+        val loggedIn = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent {
+            DvTheme(darkTheme = true) {
+                DetailInfo(
+                    modifier = Modifier,
+                    d = detail(),
+                    favorite = false,
+                    onToggleFavorite = {},
+                    watched = false,
+                    onToggleWatched = {},
+                    playDefaultId = itemId,
+                    onPlay = {},
+                    onOpenTrakt = {},
+                    traktLoggedIn = loggedIn.value,
+                )
+            }
+        }
+        compose.onNodeWithText("Trakt").assertExists()
+        compose.onNodeWithText("收藏").assertExists()
+        loggedIn.value = false
+        compose.waitForIdle()
+        compose.onNodeWithText("Trakt").assertDoesNotExist()
+        compose.onNodeWithText("收藏").assertExists()
+    }
+
     /**
      * 观感证据：整页渲染进位图落盘（与手机侧布局测试同一落盘模式），设
      * `DV_EVIDENCE_DIR` 才导出，常规测试静默跳过——TV 盒子/模拟器不可用
@@ -686,7 +733,7 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
             CompositionLocalProvider(LocalDvRepo provides repo) {
                 DvTheme(darkTheme = true) {
                     Box {
-                        TvDetailScreen(itemId, {}, {})
+                        TvDetailScreen(itemId, { _, _ -> }, {})
                         DvToastHost(
                             Modifier.align(Alignment.BottomCenter)
                                 .padding(bottom = 56.dp),

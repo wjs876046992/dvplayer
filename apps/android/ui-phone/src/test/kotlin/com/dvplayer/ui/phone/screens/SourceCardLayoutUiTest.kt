@@ -81,7 +81,7 @@ class SourceCardLayoutUiTest {
                         repo = repo,
                         itemId = itemId,
                         onBack = {},
-                        onPlay = { _, _, _, _ -> },
+                        onPlay = { _, _, _, _, _ -> },
                         onOpenDetail = {},
                     )
                 }
@@ -218,7 +218,7 @@ class SourceCardLayoutUiTest {
                         repo = repo,
                         itemId = "item-1",
                         onBack = {},
-                        onPlay = { _, _, _, _ -> },
+                        onPlay = { _, _, _, _, _ -> },
                         onOpenDetail = {},
                     )
                 }

@@ -11,6 +11,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.dvplayer.core.DvClientInfo
+import com.dvplayer.data.trakt.TraktAccess
 import com.dvplayer.ui.phone.PhoneApp
 
 class MainActivity : ComponentActivity() {
@@ -18,6 +19,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Emby / Jellyfin 认证头要带设备名和应用版本：建源之前注入。
         DvClientInfo.init(this, "Android")
+        // Trakt 应用凭据（打包注入的内置值）：数据层解析凭据前先交给它。
+        TraktAccess.initBuiltIn(BuildConfig.TRAKT_CLIENT_ID, BuildConfig.TRAKT_CLIENT_SECRET)
         // 手机竖屏布局固定竖屏；大屏放开方向锁（见 [applyOrientation]）。
         applyOrientation()
         // 内容页是 edge-to-edge：背景自己铺满，系统栏透明，键盘 insets 才拿得到。
@@ -33,13 +36,16 @@ class MainActivity : ComponentActivity() {
         applySystemBars()
         setContent {
             PhoneApp(
-                onPlay = { itemId, seriesId, fromStart, title ->
+                onPlay = { itemId, seriesId, fromStart, title, resumeMs ->
                     startActivity(
                         Intent(this, PlaybackActivity::class.java)
                             .putExtra("item", itemId)
                             .putExtra("series", seriesId)
                             .putExtra("from_start", fromStart)
-                            .putExtra("title", title),
+                            .putExtra("title", title)
+                            // 跨源 / Trakt 续播合并意见（秒）：null = 没有意见，
+                            // 播放器按自己的续播点起；0 = 从头播；>0 = 起播候选。
+                            .apply { if (resumeMs != null) putExtra("resume_ms", resumeMs) },
                     )
                     // 播放页窗口淡入接管；起播不等动画。
                     PlaybackTransitions.open(this)
