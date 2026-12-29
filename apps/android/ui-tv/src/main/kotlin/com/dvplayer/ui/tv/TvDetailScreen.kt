@@ -604,6 +604,7 @@ fun TvDetailScreen(
                                 d,
                                 playDefaultId = selectedEpisodeId ?: d.playItemId ?: d.id,
                                 onOpenTrakt = { showTraktPanel = true },
+                                traktLoggedIn = traktLoggedIn,
                                 favorite = favorite,
                                 onToggleFavorite = {
                                     // 乐观更新 + 失败回滚（与手机侧详情收藏钮同管线同口径）。
@@ -825,7 +826,7 @@ private fun CenterHint(text: String, color: Color, hint: String? = null) {
 }
 
 @Composable
-private fun DetailInfo(
+internal fun DetailInfo(
     modifier: Modifier,
     d: MediaDetail,
     favorite: Boolean,
@@ -837,6 +838,8 @@ private fun DetailInfo(
     onPlay: (String) -> Unit,
     /** 打开 Trakt 面板（评分 / 待看 / 收藏）：控制行 Trakt 钮点击。 */
     onOpenTrakt: () -> Unit,
+    /** Trakt 是否已连接账号：没连接时控制行不渲染 Trakt 钮（不是点了提示）。 */
+    traktLoggedIn: Boolean,
     /** 顶部控制行（播放 / 收藏 / 标记已看 / Trakt）焦点态变化：落到其上时上层复位滚动回顶。 */
     onControlsFocusChange: (Boolean) -> Unit = {},
 ) {
@@ -947,14 +950,16 @@ private fun DetailInfo(
                 onClick = onToggleWatched,
                 onFocusChange = onControlsFocusChange,
             )
-            Spacer(Modifier.width(12.dp))
-            // Trakt 钮：评分 / 待看 / 收藏（与桌面端同一入口语义；未登录在
-            // 弹层里提示去设置，没匹配到不挂载）。焦点序排在最后，不打乱
-            // 原有播放 / 收藏 / 已看的焦点环。
-            TvTraktButton(
-                onClick = onOpenTrakt,
-                onFocusChange = onControlsFocusChange,
-            )
+            // Trakt 钮：评分 / 待看 / 收藏（与桌面端同一入口语义；未登录
+            // 不显示该钮——账号没连接时不出这个入口，登录后没匹配到不挂载）。
+            // 焦点序排在最后，不打乱原有播放 / 收藏 / 已看的焦点环。
+            if (traktLoggedIn) {
+                Spacer(Modifier.width(12.dp))
+                TvTraktButton(
+                    onClick = onOpenTrakt,
+                    onFocusChange = onControlsFocusChange,
+                )
+            }
         }
     }
 }
@@ -1048,6 +1053,7 @@ internal fun detailWatchedLabel(watched: Boolean): String =
 
 /**
  * Trakt 钮：控制行最右（播放 / 收藏 / 已看之后），DPAD 右移即达；
+ * 只在 Trakt 已连接账号时渲染（见 [DetailInfo] 的 traktLoggedIn 口径）。
  * 玻璃胶囊底 + Trakt 字形 + 文字，焦点环 2dp 主色，同其余三钮语言。
  * 点击开 Trakt 面板弹层（评分 / 待看 / 收藏，见 [TvTraktDialog]）。
  */

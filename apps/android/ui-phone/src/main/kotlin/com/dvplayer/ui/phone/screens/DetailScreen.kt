@@ -1008,20 +1008,24 @@ private fun DetailBody(
                                     // 等宽列：收藏 / 从头播放 / 标记已看 / Trakt /
                                     // 轨道钮全列同 [ActionColumnWidth] 等宽，视觉整齐；
                                     // 四字标签「从头播放 / 标记已看」与固定二字「字幕 /
-                                    // 音轨」在等宽列里都完整放下。窄屏（360dp 小屏）
-                                    // 六钮态总宽超出可用宽时退横向滚动，宽屏保持居中。
+                                    // 音轨」在等宽列里都完整放下。Trakt 钮只在登录时
+                                    // 入列（未连接账号不显示，见 [actionColumnCount]）。
+                                    // 窄屏（360dp 小屏）六钮态（登录 + 双轨道钮）总宽
+                                    // 超出可用宽时退横向滚动，宽屏保持居中。
                                     BoxWithConstraints(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(top = 16.dp),
                                     ) {
-                                        val actionColumnCount = 4 +
-                                            (if (showAudio) 1 else 0) +
-                                            (if (showSubtitle) 1 else 0)
+                                        val columnCount = actionColumnCount(
+                                            traktLoggedIn = traktLoggedIn,
+                                            showAudio = showAudio,
+                                            showSubtitle = showSubtitle,
+                                        )
                                         Row(
                                             modifier = Modifier
                                                 .then(
-                                                    if (actionRowWidth(actionColumnCount) > maxWidth) {
+                                                    if (actionRowWidth(columnCount) > maxWidth) {
                                                         Modifier.horizontalScroll(rememberScrollState())
                                                     } else {
                                                         Modifier.fillMaxWidth()
@@ -1084,12 +1088,11 @@ private fun DetailBody(
                                                 modifier = Modifier,
                                             )
                                             // Trakt：评分 / 待看 / 收藏（与桌面端同一入口语义；
-                                            // 未登录在弹层里提示去设置，没匹配到不挂载）。
-                                            RoundAction(
-                                                glyph = DvGlyph.Trakt,
-                                                label = "Trakt",
+                                            // 未登录不显示该钮——账号没连接时不出这个入口，
+                                            // 登录后没匹配到不挂载）。
+                                            DetailTraktAction(
+                                                loggedIn = traktLoggedIn,
                                                 onClick = { showTraktPanel = true },
-                                                modifier = Modifier,
                                             )
                                             if (showAudio) {
                                                 RoundAction(
@@ -1629,6 +1632,19 @@ internal fun actionRowWidth(
 }
 
 /**
+ * 动作行列数（纯逻辑，便于单测）：收藏 / 从头播放 / 标记已看恒在；
+ * Trakt 只在登录时入列（账号没连接不显示该钮）；轨道钮只在有得选时摆。
+ */
+internal fun actionColumnCount(
+    traktLoggedIn: Boolean,
+    showAudio: Boolean,
+    showSubtitle: Boolean,
+): Int = 3 +
+    (if (traktLoggedIn) 1 else 0) +
+    (if (showAudio) 1 else 0) +
+    (if (showSubtitle) 1 else 0)
+
+/**
  * 圆形底 + 图标 + 小字（恢复旧版带标签）：半透深灰底
  *  + 白色图标，钮**下方带文字标签**；坐在恒暗背景场上，两主题可读。
  *  列宽全列等宽 [ActionColumnWidth]，视觉整齐。
@@ -1677,6 +1693,23 @@ private fun RoundAction(
             modifier = Modifier.padding(top = 6.dp),
         )
     }
+}
+
+/**
+ * Trakt 动作钮：只在登录时渲染——账号没连接时不出这个入口（不是点了
+ * 再提示），登录后点击开评分 / 待看 / 收藏弹层（见 [TraktPanelSheet]）。
+ */
+@Composable
+internal fun DetailTraktAction(
+    loggedIn: Boolean,
+    onClick: () -> Unit,
+) {
+    if (!loggedIn) return
+    RoundAction(
+        glyph = DvGlyph.Trakt,
+        label = "Trakt",
+        onClick = onClick,
+    )
 }
 
 /**
