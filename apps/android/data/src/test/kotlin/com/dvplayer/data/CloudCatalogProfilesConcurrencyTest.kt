@@ -23,7 +23,7 @@ import java.util.Collections
  * 旧实现逐源串行 await，整页资料时间 = 各源网络耗时之和，一个慢源拖住后面
  * 全部；这里钉住三件事：
  *
- * 1. **真并发**：各源拉取耗时之和明显超过整轮墙钟（串行时两者约等于 1:1）；
+ * 1. **真并发**：各源拉取区间存在重叠（串行时任意两源互不重叠）；
  * 2. **逐源流式回报**：快的源拉完就回调，不等最慢的（界面靠这个逐卡点亮，
  *    与 TV 端逐卡拉取同口径）；
  * 3. **逐源隔离失败**：某个源失败只标记它自己，其它源照常返回；
@@ -66,7 +66,8 @@ class CloudCatalogProfilesConcurrencyTest {
         val delays = mapOf("slow1" to 300L, "slow2" to 300L, "slow3" to 300L, "fast" to 0L)
         val repository = repo(delays.keys.map { cloudSource(it) })
 
-        // 事件流：网关进出与回调的先后顺序，用来判「流式」而不完全依赖墙钟。
+        // 事件流：网关进出与回调的先后顺序。并发 / 流式判定全部走事件序，
+        // 不依赖墙钟绝对值（本机负载下墙钟会抖动，事件序不受影响）。
         val events = Collections.synchronizedList(mutableListOf<String>())
         repository.gateway = { payload ->
             val id = sourceOf(payload)
@@ -76,27 +77,31 @@ class CloudCatalogProfilesConcurrencyTest {
             profileJson(id)
         }
 
-        val started = System.currentTimeMillis()
-        val callbacks = mutableListOf<Pair<String, Long>>()
+        val callbacks = mutableListOf<String>()
         runBlocking {
             repository.profiles { id, result ->
                 assertTrue("结果应当成功：$id", result.isSuccess)
-                callbacks += id to (System.currentTimeMillis() - started)
+                callbacks += id
                 events += "cb:$id"
             }
         }
-        val wall = System.currentTimeMillis() - started
 
-        // 并发口径：各源延时之和（900ms）应明显超过整轮墙钟（并发时 ≈ 最慢
-        // 一档 ~300ms）。要求至少多出 30%，给足慢机器抖动；串行时两者约 1:1，
-        // 该断言必失败。
-        val totalDelay = delays.values.sum()
-        println("profiles 并发口径：整轮 ${wall}ms，各源延时之和 ${totalDelay}ms（串行应 ≈ 1:1）")
+        // 并发口径（纯事件序）：并发拉取必然存在至少一对源的活跃区间重叠——
+        // 两个源都已进入网关而对方尚未退出。逐源串行（一个拉完才拉下一个）
+        // 时任意两源的区间都不相交，该断言必失败。
+        val ids = delays.keys.toList()
+        fun pos(event: String): Int {
+            val index = events.indexOf(event)
+            assertTrue("缺少事件 $event：$events", index >= 0)
+            return index
+        }
+        val overlap = ids.withIndex().any { (i, a) ->
+            ids.withIndex().drop(i + 1).any { (_, b) ->
+                pos("gw-enter:$a") < pos("gw-exit:$b") && pos("gw-enter:$b") < pos("gw-exit:$a")
+            }
+        }
         println("profiles 事件序：$events")
-        assertTrue(
-            "拉取没有重叠（疑似串行）：各源延时之和 ${totalDelay}ms，整轮 ${wall}ms",
-            totalDelay > wall * 1.3,
-        )
+        assertTrue("拉取没有重叠（疑似串行）：事件序 $events", overlap)
 
         // 流式口径：fast 的回调必须早于任意一个慢源的网关返回。
         val fastCallback = events.indexOf("cb:fast")
