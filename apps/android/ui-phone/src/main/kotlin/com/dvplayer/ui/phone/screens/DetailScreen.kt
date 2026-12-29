@@ -95,6 +95,7 @@ import com.dvplayer.data.download.DownloadIndex
 import com.dvplayer.data.download.DownloadStatus
 import com.dvplayer.data.download.MediaDownloadManager
 import com.dvplayer.data.download.MediaDownloadPolicy
+import com.dvplayer.data.episodeSectionTrailing
 import com.dvplayer.data.trakt.ResumeMerge
 import com.dvplayer.data.trakt.TraktClient
 import com.dvplayer.data.trakt.TraktPanelState
@@ -1261,11 +1262,9 @@ private fun DetailBody(
                             if (episodes.isNotEmpty()) {
                                 SectionTitle(
                                     "选集",
-                                    trailing = if (selectedSeasonId != null) {
-                                        "${seasons.size} 季 · ${episodes.size} 集"
-                                    } else {
-                                        "${episodes.size} 集"
-                                    },
+                                    // 季号与播放胶囊 S 同源（选中季的服务器 seasonNumber），
+                                    // 不再报季容器数；派生口径钉在 :data 的纯函数里。
+                                    trailing = episodeSectionTrailing(seasons, selectedSeasonId, episodes.size),
                                     modifier = Modifier.padding(top = 18.dp),
                                 )
 

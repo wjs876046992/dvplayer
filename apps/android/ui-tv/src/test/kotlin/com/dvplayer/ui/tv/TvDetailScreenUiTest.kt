@@ -551,8 +551,9 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
         val repo = twoSeasonRepo()
         renderDetail(repo)
         awaitText("选集")
-        // 尾标带季数与集数；季胶囊按季号补零。
-        compose.onNodeWithText("2 季 · 2 集").assertExists()
+        // 尾标季号取选中季的服务器季号（与播放胶囊 S 同源，不再报容器数）；
+        // 季胶囊按季号补零。
+        compose.onNodeWithText("S1 · 2 集").assertExists()
         compose.onNodeWithText("S01").assertExists()
         compose.onNodeWithText("S02").assertExists()
         // 默认停在第 1 季：本季集摆出来，别季的集不混进来。
@@ -571,6 +572,8 @@ class TvDetailScreenUiTest : TvScreenTestBase() {
         clickBelowTheFold("S02")
         awaitText("重逢")
         compose.onNodeWithText("雨滴").assertDoesNotExist()
+        // 切季后尾标季号跟着选中季走：S2 · 1 集。
+        compose.onNodeWithText("S2 · 1 集").assertExists()
         assertTrue(repo.childrenCalls.contains("sea-2"))
     }
 

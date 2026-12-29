@@ -60,6 +60,7 @@ import com.dvplayer.design.DvGlyph
 import com.dvplayer.design.DvPalette
 import com.dvplayer.design.DvTheme
 import com.dvplayer.design.DvToasts
+import com.dvplayer.data.episodeSectionTrailing
 import com.dvplayer.data.runCatchingNoCancellation
 import com.dvplayer.data.trakt.ResumeMerge
 import com.dvplayer.data.trakt.TraktClient
@@ -706,11 +707,9 @@ fun TvDetailScreen(
                         Spacer(Modifier.height(16.dp))
                         TvEpisodeStrip(
                             episodes = episodes,
-                            trailing = if (selectedSeasonId != null) {
-                                "${seasons.size} 季 · ${episodes.size} 集"
-                            } else {
-                                "${episodes.size} 集"
-                            },
+                            // 季号与手机详情页 / 播放胶囊 S 同源（选中季的服务器
+                            // seasonNumber）；派生口径钉在 :data 的纯函数里。
+                            trailing = episodeSectionTrailing(seasons, selectedSeasonId, episodes.size),
                             selectedEpisodeId = selectedEpisodeId,
                             listState = episodeListState,
                             onPlayEpisode = ::playEpisode,
