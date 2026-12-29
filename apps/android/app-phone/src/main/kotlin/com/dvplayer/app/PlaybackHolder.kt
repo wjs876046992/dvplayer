@@ -480,14 +480,18 @@ object PlaybackHolder {
         ticker = null
         scope?.cancel()
         scope = null
-        // 先释放媒体会话：不 release 的话通知栏 / 锁屏那条会一直残留，
-        // MediaSession 也还挂着「正在播放」，系统面板会显示过期状态。
-        mediaSession?.release()
-        mediaSession = null
-        // 封面供给随会话取消：退出后不再往已释放的会话塞图。
+        // 先取消封面供给、再释放媒体会话：封面下载跑在 IO 线程，若先 release
+        // 后 cancel，在途取图仍可能在释放之后回调、把通知重新挂回；取消在前，
+        // 配合释放后的 released 守卫双保险。
         artworkFeed?.cancel()
         artworkFeed = null
         currentArtworkPath = null
+        // 释放媒体会话：停掉系统会话回调与广播接收器。通知不在这里 cancel，
+        // 由前台服务 onDestroy 的 stopForeground(STOP_FOREGROUND_REMOVE) 移除
+        // （服务仍在前台时先 cancel 会触发系统重发、留下孤儿通知）。包
+        // runCatching：释放异常不能中断后面的关会话与停服务。
+        runCatching { mediaSession?.release() }
+        mediaSession = null
         // 退出时那次「上报停止」的 Job：要等它落地再通知详情页刷新，否则
         // 「回详情重取」和「写续播点」并发，网络慢时会读回旧的续播点
         // （桌面版 PlayerWindow 关窗时也是先 await 上报再发通知）。

@@ -366,7 +366,15 @@ class PlayerTestActivity : Activity(), SurfaceHolder.Callback {
             session = controller
             runCatching {
                 PlaybackForegroundService.start(this, controller.notification())
-            }.onFailure { e -> Log.w(TAG, "前台服务启动失败", e) }
+            }.onFailure { e ->
+                // 服务启动失败则没人调 stopForeground(REMOVE) 移除通知，而 refresh
+                // 循环每秒仍调 session?.update：释放会话并置守卫后 update 变 no-op、
+                // 通知不挂出，与 PlaybackHolder「start 失败不启动 ticker」同构。
+                // 不在 onDestroy 恢复 cancel，避免给前台正常路径重新引入重发窗口。
+                Log.w(TAG, "前台服务启动失败", e)
+                session?.release()
+                session = null
+            }
             Log.i(TAG, "媒体会话就绪")
         }
 

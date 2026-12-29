@@ -57,6 +57,14 @@ class MediaSessionController(
     @Volatile
     private var cachedNotification: Notification? = null
 
+    /**
+     * 是否已 [release]。释放后 [update] / [setArtwork] / [notify] 一律 no-op：
+     * 封面下载在 IO 线程、ticker 协程取消是协作式的，二者都可能在释放之后才
+     * 回调进来；不加守卫就会在会话已释放、通知已移除后又把通知重新挂回，
+     * 留下「界面关了媒体栏还在」的残留。
+     */
+    private var released = false
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
@@ -93,6 +101,7 @@ class MediaSessionController(
 
     /** 每秒调一次，把位置和播放态同步给系统。 */
     fun update(state: PlaybackStateSnapshot) {
+        if (released) return
         val mediaState = PlaybackState.Builder()
             .setActions(
                 PlaybackState.ACTION_PLAY or
@@ -140,6 +149,7 @@ class MediaSessionController(
      * 锁屏通知的大图标取自通知本身，不等 tick。
      */
     fun setArtwork(artwork: Bitmap?) {
+        if (released) return
         if (artwork === lastArtwork) return
         lastArtwork = artwork
         lastPaused?.let { notify(it) }
@@ -148,6 +158,7 @@ class MediaSessionController(
     override fun toString(): String = "MediaSessionController($title)"
 
     private fun notify(paused: Boolean) {
+        if (released) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val notification = buildNotification(paused)
         cachedNotification = notification
@@ -221,12 +232,23 @@ class MediaSessionController(
         )
     }
 
+    /**
+     * 释放会话。置 [released] 后 [update] / [setArtwork] / [notify] 全部 no-op，
+     * 阻断晚到回调把通知重新挂回。
+     *
+     * 这里**不**主动 [NotificationManager.cancel] 通知：通知由前台服务
+     * [PlaybackForegroundService.onDestroy] 的 `stopForeground(STOP_FOREGROUND_REMOVE)`
+     * 负责移除。在服务仍处前台时先 cancel 会触发 Android 8+ 的前台通知重发保护，
+     * 重发若落在 stopForeground 移除之后就会留下无人清理的孤儿通知；不主动
+     * cancel 即不给重发留窗口。
+     */
     fun release() {
+        if (released) return
+        released = true
         runCatching { context.unregisterReceiver(receiver) }
         session.isActive = false
         session.release()
         lastArtwork = null
-        context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
     }
 
     /** 避免 :player 直接依赖 PlaybackState（名字冲突），单独传快照。 */
