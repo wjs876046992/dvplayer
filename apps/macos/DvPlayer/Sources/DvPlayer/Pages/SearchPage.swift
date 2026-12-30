@@ -1312,7 +1312,7 @@ struct SettingsPage: View {
                     FieldLabel(text: "TMDB 代理（可选）")
                     InputField(placeholder: "http://127.0.0.1:7897",
                                text: textBinding(\.tmdbProxy))
-                    Text("留空跟随系统代理。只影响 TMDB 的 API 和海报，豆瓣 / MoviePilot 不走。")
+                    Text("留空表示直连。只影响 TMDB 的 API 和海报，豆瓣 / MoviePilot 不走。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.faint)
                         .fixedSize(horizontal: false, vertical: true)

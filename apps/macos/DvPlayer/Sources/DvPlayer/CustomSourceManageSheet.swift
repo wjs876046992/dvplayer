@@ -22,6 +22,12 @@ struct CustomSourceManageSheet: View {
     @State private var currentName = ""
     @State private var renaming = false
 
+    /// 源级 HTTP 代理：存在本机源配置里（SourceConfig.proxy），不进实例状态。
+    @State private var proxyInput = ""
+    /// 已落盘的代理值：保存成功后同步，按钮启停跟它比，不拿弹层打开时的旧快照。
+    @State private var savedProxy = ""
+    @State private var savingProxy = false
+
     @State private var settingsValues: [String: CustomJSONValue] = [:]
     @State private var allowHttpConfirmed = false
     @State private var enabledSites: Set<String> = []
@@ -149,6 +155,8 @@ struct CustomSourceManageSheet: View {
 
             privacySection
 
+            proxySection
+
             if let manifest {
                 versionSection(manifest)
                 if !manifest.settingsFields.isEmpty || manifest.permissions.http {
@@ -201,11 +209,6 @@ struct CustomSourceManageSheet: View {
             CustomSectionHeader(
                 title: "隐私服务器",
                 detail: privacyOn ? "已设为隐私服务器，从常规列表隐藏" : "开启后从常规列表隐藏，需长按标题进入")
-            if privacyOn {
-                Text("已设为隐私服务器")
-                    .font(.system(size: Tokens.caption))
-                    .foregroundStyle(Theme.muted)
-            }
             Toggle("隐私服务器", isOn: Binding(
                 get: { privacyOn },
                 set: { newValue in
@@ -227,6 +230,9 @@ struct CustomSourceManageSheet: View {
                     }
                 }
             ))
+            .font(.system(size: Tokens.card))
+            .foregroundStyle(Theme.text)
+            .toggleStyle(DvSwitchStyle())
             .disabled(busyLabel != nil)
             if privacyOn {
                 VStack(alignment: .leading, spacing: 6) {
@@ -268,6 +274,24 @@ struct CustomSourceManageSheet: View {
         }
         .onAppear {
             privacyOn = state.isPrivateSource(config.id)
+        }
+    }
+
+    private var proxySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CustomSectionHeader(
+                title: "HTTP 代理（可选）",
+                detail: "这个源的接口、海报和播放请求都会走这个代理；留空表示直连。")
+            HStack(spacing: 8) {
+                InputField(placeholder: "http://127.0.0.1:7890", text: $proxyInput)
+                Button(savingProxy ? "保存中…" : "保存代理") {
+                    saveProxy()
+                }
+                .buttonStyle(SecondaryButtonStyle())
+                .disabled(busyLabel != nil || savingProxy
+                          || proxyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                             == savedProxy.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
         }
     }
 
@@ -659,6 +683,8 @@ struct CustomSourceManageSheet: View {
         loading = true
         loadError = nil
         currentName = config.name
+        proxyInput = config.proxy ?? ""
+        savedProxy = config.proxy ?? ""
         let dir = dataDir
 
         // 优先走核心 `instanceInfo`：拿到当前实例合并后的设置值、HTTP 确认与
@@ -781,6 +807,28 @@ struct CustomSourceManageSheet: View {
                 noticeMessage = "已更新显示名称"
             } else {
                 errorMessage = "保存名称失败，请检查本机存储权限"
+            }
+        }
+    }
+
+    /// 代理写进本机源配置（与其他源的代理设置同一存储），保存后整轮重连生效。
+    private func saveProxy() {
+        let trimmed = proxyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != savedProxy.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        var updated = config
+        updated.proxy = trimmed
+        savingProxy = true
+        errorMessage = nil
+        noticeMessage = nil
+        Task { @MainActor in
+            let ok = await state.saveSource(updated)
+            savingProxy = false
+            if ok {
+                proxyInput = trimmed
+                savedProxy = trimmed
+                noticeMessage = trimmed.isEmpty ? "代理已清除，恢复直连" : "代理已保存"
+            } else {
+                errorMessage = "保存代理失败，请检查本机存储权限"
             }
         }
     }

@@ -79,6 +79,7 @@ public partial class CustomSourceDialog : Window
             ImportPanel.Visibility = Visibility.Collapsed;
             ImportManifestPanel.Visibility = Visibility.Collapsed;
             ManagePanel.Visibility = Visibility.Visible;
+            ManageProxyBox.TextChanged += (_, _) => UpdateManageControls();
         }
         else
         {
@@ -1528,6 +1529,10 @@ public partial class CustomSourceDialog : Window
         ManagePrivacyCheck.IsChecked = AppServices.Instance.Settings.PrivacySources.ContainsKey(_editing.Id);
         OnManagePrivacyCheckChanged(this, new RoutedEventArgs());
 
+        // 代理存在本机源配置里（SourceConfig.Proxy），不在实例状态里。
+        ManageProxyBox.Text = AppServices.Instance.Settings.Sources
+            .FirstOrDefault(source => source.Id == _editing.Id)?.Proxy ?? string.Empty;
+
         SetBusy(true);
         SetStatus("正在读取自定义源信息…");
         var info = await CustomSourceClient.InstanceInfoAsync(
@@ -1731,6 +1736,12 @@ public partial class CustomSourceDialog : Window
         DeleteCustomButton.IsEnabled = !_busy && _editing is not null;
         ManageSaveSettingsButton.IsEnabled = !_busy && hasManifest &&
                                              ManageSettingsPanel.Visibility == Visibility.Visible;
+        var savedProxy = _editing is null
+            ? string.Empty
+            : AppServices.Instance.Settings.Sources
+                .FirstOrDefault(source => source.Id == _editing.Id)?.Proxy ?? string.Empty;
+        ManageSaveProxyButton.IsEnabled = !_busy &&
+                                          (ManageProxyBox.Text ?? string.Empty).Trim() != savedProxy.Trim();
     }
 
     private void UpdateManageAfterReconnect()
@@ -1898,6 +1909,48 @@ public partial class CustomSourceDialog : Window
 
         UpdateManageAfterReconnect();
         SetStatus(ok ? "设置已保存并生效。" : "设置已保存，但连接失败：" + (error ?? "未知错误"), error: !ok);
+    }
+
+    /// <summary>代理写进本机源配置（与其他源的代理设置同一存储），保存后重连生效。</summary>
+    private async void OnManageSaveProxyClick(object sender, RoutedEventArgs e)
+    {
+        if (_busy || _editing is null)
+        {
+            return;
+        }
+
+        var trimmed = (ManageProxyBox.Text ?? string.Empty).Trim();
+        var saved = AppServices.Instance.Settings.Sources
+            .FirstOrDefault(source => source.Id == _editing.Id);
+        var current = saved?.Proxy ?? string.Empty;
+        if (trimmed == current.Trim())
+        {
+            return;
+        }
+
+        if (!UpdateStoredSource(source => source with { Proxy = trimmed }))
+        {
+            return;
+        }
+
+        ManageProxyBox.Text = trimmed;
+        UpdateManageControls();
+        SetStatus("代理已保存，正在重新连接…");
+        var (ok, error) = await ReconnectFromDialogAsync();
+        if (_closed)
+        {
+            return;
+        }
+
+        UpdateManageAfterReconnect();
+        if (trimmed.Length == 0)
+        {
+            SetStatus(ok ? "代理已清除，恢复直连。" : "代理已清除，但连接失败：" + (error ?? "未知错误"), error: !ok);
+        }
+        else
+        {
+            SetStatus(ok ? "代理已保存并生效。" : "代理已保存，但连接失败：" + (error ?? "未知错误"), error: !ok);
+        }
     }
 
     private async void OnManageRefreshClick(object sender, RoutedEventArgs e)

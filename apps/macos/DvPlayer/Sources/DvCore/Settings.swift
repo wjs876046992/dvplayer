@@ -137,7 +137,7 @@ public struct AppSettings: Codable, Sendable {
     /// 空字符串 = 直连。缺省给默认代理，老配置也自动用上。
     public var githubProxy: String? = AppSettings.defaultGithubProxy
 
-    /// TMDB 专用代理（如 `http://127.0.0.1:7897`）。留空跟随系统代理；
+    /// TMDB 专用代理（如 `http://127.0.0.1:7897`）。留空表示直连；
     /// 只影响 TMDB 的 API 与海报，豆瓣 / MoviePilot 不走它。
     public var tmdbProxy: String?
 

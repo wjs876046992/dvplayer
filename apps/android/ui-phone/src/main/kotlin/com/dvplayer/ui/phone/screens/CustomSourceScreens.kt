@@ -920,6 +920,8 @@ fun CustomSourceManageSheet(
     var hiddenSites by remember(config.id) { mutableStateOf<List<String>>(emptyList()) }
     var instanceSummary by remember(config.id) { mutableStateOf("") }
     var allowHttp by remember(config.id) { mutableStateOf(false) }
+    /// 源级 HTTP 代理：存在本机源配置里（SourceConfig.proxy），不进实例状态。
+    var proxyDraft by remember(config.id) { mutableStateOf(config.proxy) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -1024,6 +1026,22 @@ fun CustomSourceManageSheet(
                 error = CustomSourceErrors.message(err)
             }
         }
+    }
+
+    /// 代理写进本机源配置（与其他源的代理设置同一存储），保存后重连生效。
+    fun saveProxy() {
+        if (busy) return
+        val trimmed = proxyDraft.trim()
+        busy = true
+        error = null
+        message = null
+        val result = runCatching { repo.addSource(cfg.copy(proxy = trimmed)) }
+        busy = false
+        result.onSuccess {
+            proxyDraft = trimmed
+            message = if (trimmed.isEmpty()) "代理已清除，恢复直连" else "代理已保存"
+            onReconnect(cfg.id)
+        }.onFailure { error = it.message ?: "保存代理失败" }
     }
 
     fun saveSettings(confirm: Boolean = false) {
@@ -1244,6 +1262,20 @@ fun CustomSourceManageSheet(
                 on = allowHttp,
                 onChange = { allowHttp = it },
             )
+            SettingsField(
+                label = "HTTP 代理（可选）",
+                value = proxyDraft,
+                onChange = { proxyDraft = it },
+            )
+            CustomHintText("这个源的接口、海报和播放请求都会走这个代理；留空表示直连。")
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CustomButton(
+                    "保存代理",
+                    { saveProxy() },
+                    Modifier.weight(1f),
+                    enabled = !busy && proxyDraft.trim() != cfg.proxy.trim(),
+                )
+            }
 
             refreshConfirm?.let { pending ->
                 CustomSection("刷新需要确认")

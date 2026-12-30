@@ -473,7 +473,7 @@
               <TextBox x:Name="TmdbProxyBox" Style="{StaticResource Input}"
                        controls:InputHint.Text="http://127.0.0.1:7897"
                        TextChanged="OnSettingTextChanged" />
-              <TextBlock Text="留空跟随系统代理。只影响 TMDB 的 API 和海报，豆瓣 / MoviePilot 不走。"
+              <TextBlock Text="留空表示直连。只影响 TMDB 的 API 和海报，豆瓣 / MoviePilot 不走。"
                          FontSize="12.5" Foreground="{DynamicResource FaintBrush}"
                          Margin="0,6,0,0" TextWrapping="Wrap" />
 

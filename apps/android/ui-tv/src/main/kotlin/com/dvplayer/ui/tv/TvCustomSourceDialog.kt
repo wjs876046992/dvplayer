@@ -961,6 +961,8 @@ private fun TvCustomManageDialog(config: SourceConfig, onDismiss: () -> Unit) {
     var hiddenSites by remember(config.id) { mutableStateOf<List<String>>(emptyList()) }
     var instanceSummary by remember(config.id) { mutableStateOf("") }
     var allowHttp by remember(config.id) { mutableStateOf(false) }
+    /// 源级 HTTP 代理：存在本机源配置里（SourceConfig.proxy），不进实例状态。
+    var proxyDraft by remember(config.id) { mutableStateOf(config.proxy) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -1108,6 +1110,22 @@ private fun TvCustomManageDialog(config: SourceConfig, onDismiss: () -> Unit) {
             .onFailure {
                 error = "无法打开系统文件选择器：${it.message ?: "此设备没有可用的文件提供程序"}；请安装文件管理应用后重试。"
             }
+    }
+
+    /// 代理写进本机源配置（与其他源的代理设置同一存储），保存后重连生效。
+    fun saveProxy() {
+        if (busy) return
+        val trimmed = proxyDraft.trim()
+        busy = true
+        error = null
+        message = null
+        val result = runCatching { repo.addSource(cfg.copy(proxy = trimmed)) }
+        busy = false
+        result.onSuccess {
+            proxyDraft = trimmed
+            message = if (trimmed.isEmpty()) "代理已清除，恢复直连" else "代理已保存"
+            scope.launch { repo.reconnect(cfg.id) }
+        }.onFailure { error = it.message ?: "保存代理失败" }
     }
 
     fun saveSettings(confirmHosts: Boolean = false) {
@@ -1442,6 +1460,25 @@ private fun TvCustomManageDialog(config: SourceConfig, onDismiss: () -> Unit) {
                 hint = "保存设置 / 在线刷新沿用此确认",
                 on = allowHttp,
                 onChange = { allowHttp = it },
+            )
+            TvCustomRow(
+                label = "HTTP 代理",
+                value = proxyDraft,
+                placeholder = "留空表示直连",
+                onClick = {
+                    editing = TvCustomInputRequest(
+                        title = "HTTP 代理（可选）",
+                        initial = proxyDraft,
+                        symbols = true,
+                        onSave = { proxyDraft = it.trim() },
+                    )
+                },
+            )
+            TvFormButton(
+                text = "保存代理",
+                enabled = !busy && proxyDraft.trim() != cfg.proxy.trim(),
+                onClick = { saveProxy() },
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             )
 
             TvCustomError(error, message)

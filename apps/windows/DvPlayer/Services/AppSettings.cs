@@ -260,7 +260,7 @@ public sealed class AppSettings
     [System.Text.Json.Serialization.JsonIgnore]
     public string? LastSaveError { get; private set; }
 
-    /// <summary>TMDB 专用代理（如 http://127.0.0.1:7897）。留空跟随系统代理；
+    /// <summary>TMDB 专用代理（如 http://127.0.0.1:7897）。留空表示直连；
     /// 只影响 TMDB 的 API 与海报，豆瓣 / MoviePilot 不走它。</summary>
     public string? TmdbProxy { get; set; }
 

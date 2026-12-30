@@ -13,6 +13,9 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 # Android 既没有 OpenSSL 也没有 SChannel，native-tls 编不过（openssl-sys 直接报
 # 找不到安装目录）。改用 rustls + ring：纯 Rust，NDK 交叉编译不用额外 C 工具链。
 # 根证书走 webpki-roots（mozilla 打包的），内网自签 https 暂不支持。
+# 不启用 system-proxy：rustc 1.100 windows-gnu 链接管线对 raw-dylib 大小写
+# 冲突有缺陷，启用后 Windows dll 导入表会丢 std 导入、启动即崩。未配代理
+# 一律直连；源级显式代理不受影响。
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "gzip", "brotli", "deflate", "zstd", "rustls-tls-webpki-roots"] }
 # rquickjs-sys 没有 Android 预生成绑定；Android 侧用 bindgen 生成（build-native.sh
 # 会把 NDK 的 libclang / sysroot 传给 bindgen）。桌面/宿主仍走预生成绑定。
@@ -24,6 +27,8 @@ rquickjs = { version = "0.15", default-features = false, features = ["std", "bin
 # 内网 http 照常可用；公网反代（https）现在也能接了。
 # 压缩特性：部分反代可能未按 Accept-Encoding 协商就直接回 br/gzip，
 # reqwest 统一协商并透明解压，否则登录 JSON 会按乱码解析失败。
+# 不启用 system-proxy（原因见上方 Android 表注释）：未配代理一律直连；
+# 源级显式代理不受影响。
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "gzip", "brotli", "deflate", "zstd", "native-tls"] }
 
 [dependencies]

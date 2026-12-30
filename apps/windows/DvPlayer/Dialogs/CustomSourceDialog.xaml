@@ -226,6 +226,25 @@
                         Click="OnManageSaveSettingsClick" />
               </StackPanel>
 
+              <StackPanel x:Name="ManageProxyPanel" Margin="0,16,0,0">
+                <TextBlock Text="HTTP 代理（可选）" FontSize="{StaticResource TokenTypeCard}"
+                           FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
+                <TextBlock Text="这个源的接口、海报和播放请求都会走这个代理；留空表示直连。"
+                           Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                <Grid Margin="0,8,0,0">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                  </Grid.ColumnDefinitions>
+                  <TextBox x:Name="ManageProxyBox" Style="{StaticResource InputForm}"
+                           controls:InputHint.Text="http://127.0.0.1:7890，留空表示直连"
+                           ToolTip="例如 http://127.0.0.1:7890；只写 127.0.0.1:7890 也可以。留空表示直连。" />
+                  <Button Grid.Column="1" x:Name="ManageSaveProxyButton" Content="保存代理"
+                          Style="{StaticResource GhostButton}" Margin="8,0,0,0"
+                          Click="OnManageSaveProxyClick" />
+                </Grid>
+              </StackPanel>
+
               <StackPanel x:Name="ManageActionsPanel" Margin="0,16,0,0">
                 <TextBlock Text="管理" FontSize="{StaticResource TokenTypeCard}"
                            FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" />
