@@ -62,6 +62,16 @@ enum HomeLibraries {
         }
     }
 
+    /// 顶栏范围维度过滤：「全部源」原样返回；单源范围只保留该源的库。
+    /// 调用方的 scopedLibraries 只区分隐私 / 普通会话（普通会话放行全部
+    /// 非隐私源），范围维度在这里补上；隐私会话下传入的 scope 即该源，
+    /// 与 scopedLibraries 的私有分支语义一致。
+    static func scopeFiltered(_ libs: [ResolvedHomeLibrary],
+                              all: Bool,
+                              scope: String) -> [ResolvedHomeLibrary] {
+        all ? libs : libs.filter { $0.library.sourceId == scope }
+    }
+
     /// 当前可见范围里显示名重复的库 id。
     ///
     /// 核心不再把「· 源名」拼进标题，同名库改由 UI 在卡片下方补一行服务器名；

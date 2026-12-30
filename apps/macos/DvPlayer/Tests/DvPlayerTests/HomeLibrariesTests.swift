@@ -146,6 +146,38 @@ final class HomeLibrariesTests: XCTestCase {
         XCTAssertEqual(resolved.last?.title, "A 源库")
     }
 
+    // MARK: - scopeFiltered：顶栏范围维度过滤
+
+    func testScopeFilteredSingleSourceKeepsOnlyThatSource() {
+        let libs = [
+            lib("a1", sourceId: "src-a"), lib("b1", sourceId: "src-b"),
+            lib("a2", sourceId: "src-a"),
+        ]
+        let resolved = HomeLibraries.resolveGrouped(libs, config: [:])
+        // 单源范围：只剩该源的库，其他源的条目不得混入（快照恢复与
+        // 首页第一页取数都基于这份集合，混入会让单源首页显示别的源）。
+        XCTAssertEqual(HomeLibraries.scopeFiltered(resolved, all: false, scope: "src-b").map(\.id),
+                       ["b1"])
+        // 隐私会话下 scope 即该源，语义与上面一致。
+        XCTAssertEqual(HomeLibraries.scopeFiltered(resolved, all: false, scope: "src-a").map(\.id),
+                       ["a1", "a2"])
+    }
+
+    func testScopeFilteredAllKeepsInputAsIs() {
+        let libs = [lib("a1", sourceId: "src-a"), lib("b1", sourceId: "src-b")]
+        let resolved = HomeLibraries.resolveGrouped(libs, config: [:])
+        XCTAssertEqual(HomeLibraries.scopeFiltered(resolved, all: true, scope: "src-a").map(\.id),
+                       ["a1", "b1"])
+    }
+
+    func testScopeFilteredScopeWithoutLibrariesYieldsEmpty() {
+        let libs = [lib("a1", sourceId: "src-a")]
+        let resolved = HomeLibraries.resolveGrouped(libs, config: [:])
+        // 选中源名下没有真实库（例如只有 custom 源）：结果为空，
+        // 首页内容全部来自 custom 栏目，不从快照恢复任何库行。
+        XCTAssertTrue(HomeLibraries.scopeFiltered(resolved, all: false, scope: "src-cs").isEmpty)
+    }
+
     // MARK: - 重名库的来源标注
 
     func testDuplicatedIdsOnlyMarksRepeatedVisibleTitles() {

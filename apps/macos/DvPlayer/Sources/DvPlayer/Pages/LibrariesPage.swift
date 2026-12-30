@@ -2031,6 +2031,9 @@ struct LibrariesPage: View {
             scopedLibraries,
             config: state.settings.homeLibraries
         ).filter { !$0.hidden }
+        // scopedLibraries 只区分隐私 / 普通会话，单源范围还要按顶栏 scope
+        // 过滤：快照恢复、首页第一页取数与 hero 候选池都只应看到当前源的库。
+        let scoped = HomeLibraries.scopeFiltered(resolved, all: all, scope: scope)
         // 首页每行默认按「添加时间」倒序，和点进库里的默认排序一致。
         // 不传排序时各家服务器默认值不一样（飞牛入库倒序、Emby 按名称）。
         let addedQuery = ListQuery(sort: "added", descending: true)
@@ -2043,7 +2046,7 @@ struct LibrariesPage: View {
         // 铺出来——库行、「继续观看」和 hero 文字立刻可见；下面的网络取数
         // 回来会整批替换。一次启动只铺一次，重连 / 切源走正常加载。
         // 已被 custom 首页接管的源的库不从快照恢复：它们的行由栏目渲染，避免重复。
-        let restorable = resolved.filter { !customHomeTakenOver.contains($0.library.sourceId) }
+        let restorable = scoped.filter { !customHomeTakenOver.contains($0.library.sourceId) }
         let restored = sections.isEmpty ? cachedHomeSections(matching: restorable) : []
         if !restored.isEmpty {
             sections = restored
@@ -2062,7 +2065,7 @@ struct LibrariesPage: View {
         // 真实失败 = 保留该源上次栏目并记录错误，不回退。
         // 各库并发取：飞牛单个库 0.8 秒，以前 for 循环串行，4 个库要等 3 秒多。
         // 核心的列表闸门限 2 路，不会把 NAS 打满。
-        let regularLibraries = resolved.filter { !customSourceIdSet.contains($0.library.sourceId) }
+        let regularLibraries = scoped.filter { !customSourceIdSet.contains($0.library.sourceId) }
         async let feedsTask = fetchCustomHomes(core: core, sourceIds: customSourceIds)
         async let pagesTask = fetchFirstPages(core: core,
                                               libraryIds: regularLibraries.map { $0.library.id },
@@ -2092,7 +2095,7 @@ struct LibrariesPage: View {
                 newCustomSections.removeValue(forKey: sourceId)
                 newErrors.removeValue(forKey: sourceId)
                 fallbackLibraries.append(contentsOf:
-                    resolved.filter { $0.library.sourceId == sourceId })
+                    scoped.filter { $0.library.sourceId == sourceId })
             case .failure(let message)?:
                 // 真实失败：保留该源上次的栏目缓存，记录可诊断状态。
                 newTakenOver.insert(sourceId)
@@ -2221,11 +2224,14 @@ struct LibrariesPage: View {
     }
 
     /// 复用判据里「应当已加载的普通库行数」：可见真实库扣掉已被 custom 首页
-    /// 接管的源的库。仍只数真实库 ID——栏目不是库，栏目数不能顶库数。
+    /// 接管的源的库，并按顶栏范围过滤（与 load() 同一口径）。仍只数真实库
+    /// ID——栏目不是库，栏目数不能顶库数。
     private func expectedRegularSectionCount(all: Bool) -> Int {
-        let libs = scopedLibraries
-        return HomeLibraries.resolveGrouped(libs, config: state.settings.homeLibraries)
-            .filter { !$0.hidden && !customHomeTakenOver.contains($0.library.sourceId) }
+        let scoped = HomeLibraries.scopeFiltered(
+            HomeLibraries.resolveGrouped(scopedLibraries,
+                                         config: state.settings.homeLibraries),
+            all: all, scope: state.effectiveScope)
+        return scoped.filter { !$0.hidden && !customHomeTakenOver.contains($0.library.sourceId) }
             .count
     }
 
