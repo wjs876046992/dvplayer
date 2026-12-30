@@ -653,32 +653,38 @@ private fun TvCloudFiles(
             TvDialogButton("刷新", onClick = { refreshTick++ })
         }
         Spacer(Modifier.height(10.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val sortLabel = when (sort) {
-                "size" -> "大小"
-                "modified" -> "修改时间"
-                else -> "名称"
-            }
-            TvDialogButton("排序：$sortLabel", onClick = { sortIndex = (sortIndex + 1) % sortOptions.size })
-            TvDialogButton(if (descending) "倒序：开" else "倒序：关", onClick = { descending = !descending })
-            TvDialogButton(if (selecting) "取消多选" else "多选文件夹", onClick = {
-                selecting = !selecting
-                if (!selecting) selected.clear()
-            })
-            TvDialogButton(if (selecting) "新建媒体库（${selected.size}）" else "用当前目录建库", color = palette.accentInk, onClick = {
-                if (selecting) {
-                    if (selected.isNotEmpty()) onOpenCreate(selected.values.toList())
-                } else {
-                    onOpenCreate(listOf(current))
+        // 整页读取失败、无内容可浏览：排序 / 多选 / 建库 / 目录操作这些对
+        // 空内容起作用的控件收起，保留顶部返回 / 标题 / 刷新与下方错误态
+        // （错误文案 + 重试）。翻页失败但已有内容时控件照常。
+        val contentFailed = error != null && items.isEmpty()
+        if (!contentFailed) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val sortLabel = when (sort) {
+                    "size" -> "大小"
+                    "modified" -> "修改时间"
+                    else -> "名称"
                 }
-            })
-            if (selecting && selected.isNotEmpty()) {
-                TvDialogButton("添加到已有库", onClick = { pickingLibrary = true })
+                TvDialogButton("排序：$sortLabel", onClick = { sortIndex = (sortIndex + 1) % sortOptions.size })
+                TvDialogButton(if (descending) "倒序：开" else "倒序：关", onClick = { descending = !descending })
+                TvDialogButton(if (selecting) "取消多选" else "多选文件夹", onClick = {
+                    selecting = !selecting
+                    if (!selecting) selected.clear()
+                })
+                TvDialogButton(if (selecting) "新建媒体库（${selected.size}）" else "用当前目录建库", color = palette.accentInk, onClick = {
+                    if (selecting) {
+                        if (selected.isNotEmpty()) onOpenCreate(selected.values.toList())
+                    } else {
+                        onOpenCreate(listOf(current))
+                    }
+                })
+                if (selecting && selected.isNotEmpty()) {
+                    TvDialogButton("添加到已有库", onClick = { pickingLibrary = true })
+                }
+                TvDialogButton("操作当前目录", onClick = { actionNode = current })
             }
-            TvDialogButton("操作当前目录", onClick = { actionNode = current })
+            Spacer(Modifier.height(6.dp))
+            Text("进入文件夹只列出目录；不会解析播放直链，也不会自动扫描全盘。", color = palette.faint, fontSize = 12.sp)
         }
-        Spacer(Modifier.height(6.dp))
-        Text("进入文件夹只列出目录；不会解析播放直链，也不会自动扫描全盘。", color = palette.faint, fontSize = 12.sp)
         Spacer(Modifier.height(8.dp))
         if (loading && shown.isEmpty()) {
             Text("正在读取目录…", color = palette.faint, fontSize = 14.sp)

@@ -260,6 +260,11 @@ fun CloudFolderScreen(
         if (state.foldersFirst) list.sortedByDescending { it.isFolder } else list
     }
 
+    // 整页读取失败、无内容可浏览：头部收起对空内容起作用的控件，以错误
+    // 文案 + 重试为主体。追加下一页失败但已有内容（items 非空）不算——
+    // 那只是翻页没成功，当前内容仍可浏览，控件照常。
+    val contentFailed = state.error != null && state.items.isEmpty()
+
     var actionNode by remember { mutableStateOf<CatalogNode?>(null) }
 
     fun showActions(node: CatalogNode) {
@@ -290,6 +295,7 @@ fun CloudFolderScreen(
                         configKind = config?.kind.orEmpty(),
                         loading = state.loading,
                         error = state.error,
+                        errorMode = contentFailed,
                         grid = state.grid,
                         sort = state.sort,
                         descending = state.descending,
@@ -352,9 +358,8 @@ fun CloudFolderScreen(
                 if (state.loading && state.items.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { CloudNotice("正在读取目录…") }
                 }
-                if (state.error != null && state.items.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) { CloudNotice("读取失败：${state.error}", error = true) }
-                }
+                // 整页读取失败的错误态在头部（FolderHeader errorMode）：
+                // 错误文案 + 重试为主体，不再在这里重复一条提示。
                 if (!state.loading && state.error == null && visibleItems.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         CloudNotice(
@@ -403,6 +408,7 @@ fun CloudFolderScreen(
                         configKind = config?.kind.orEmpty(),
                         loading = state.loading,
                         error = state.error,
+                        errorMode = contentFailed,
                         grid = state.grid,
                         sort = state.sort,
                         descending = state.descending,
@@ -458,7 +464,7 @@ fun CloudFolderScreen(
                     )
                 }
                 if (state.loading && state.items.isEmpty()) item { CloudNotice("正在读取目录…") }
-                if (state.error != null && state.items.isEmpty()) item { CloudNotice("读取失败：${state.error}", error = true) }
+                // 整页读取失败的错误态在头部（FolderHeader errorMode）。
                 if (!state.loading && state.error == null && visibleItems.isEmpty()) {
                     item { CloudNotice(if (state.search.isNotBlank() || state.hiddenTypes.isNotEmpty()) "没有找到匹配的文件" else "这个文件夹是空的") }
                 }
@@ -621,6 +627,8 @@ private fun FolderHeader(
     configKind: String,
     loading: Boolean,
     error: String?,
+    /** 整页读取失败、无内容可浏览：收起内容控件，以错误文案 + 重试为主体。 */
+    errorMode: Boolean,
     grid: Boolean,
     sort: String,
     descending: Boolean,
@@ -657,8 +665,11 @@ private fun FolderHeader(
             subtitle = if (loading) "加载中…" else if (error != null) null else status,
             onBack = onBack,
             actions = {
-                CloudButton(if (grid) "列表" else "网格", glyph = if (grid) DvGlyph.ListRows else DvGlyph.Grid, onClick = onToggleGrid)
-                CloudButton("操作", glyph = DvGlyph.More, onClick = onActions)
+                // 错误态下没有可浏览的内容，列表切换与目录操作没有作用对象。
+                if (!errorMode) {
+                    CloudButton(if (grid) "列表" else "网格", glyph = if (grid) DvGlyph.ListRows else DvGlyph.Grid, onClick = onToggleGrid)
+                    CloudButton("操作", glyph = DvGlyph.More, onClick = onActions)
+                }
             },
         )
         Row(
@@ -677,60 +688,103 @@ private fun FolderHeader(
                 }
             }
         }
-        OutlinedTextField(
-            value = search,
-            onValueChange = onSearch,
-            singleLine = true,
-            label = { Text("筛选当前文件夹", style = DvType.Micro) },
-            textStyle = DvType.Caption.copy(color = p.text),
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-        )
-        FlowRow(
-            Modifier.fillMaxWidth().padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            DvPill("名称${if (sort == "name") if (descending) " ↓" else " ↑" else ""}", selected = sort == "name", onClick = { onSort("name") })
-            if (configKind == "p115") {
-                DvPill("大小${if (sort == "size") if (descending) " ↓" else " ↑" else ""}", selected = sort == "size", onClick = { onSort("size") })
+        if (errorMode) {
+            // 错误态为主体：图标 + 标题 + 失败原因 + 重试胶囊按钮，版式与
+            // 首页「加载失败 + 重试」错误态一致；重试走与「刷新」同一入口
+            // （onRefresh：重拉当前目录首页）。面包屑保留作向上导航的出路。
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = DvSpace.Gutter, vertical = 40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                DvGlyph(DvGlyph.Refresh, tint = p.faint, sizeDp = 30)
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "读取失败",
+                    style = DvType.SectionTitle,
+                    color = p.text,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    error.orEmpty(),
+                    style = DvType.Caption,
+                    color = p.danger,
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(DvRadius.Capsule))
+                        .background(p.accent)
+                        .clickableNoRipple(onRefresh)
+                        .padding(horizontal = 18.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DvGlyph(DvGlyph.Refresh, tint = p.onAccent, sizeDp = 13)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        "重试",
+                        style = DvType.Caption,
+                        color = p.onAccent,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
-            DvPill("日期${if (sort == "modified") if (descending) " ↓" else " ↑" else ""}", selected = sort == "modified", onClick = { onSort("modified") })
-            DvPill("文件夹置顶", selected = foldersFirst, onClick = onToggleFoldersFirst)
-        }
-        FlowRow(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf("video" to "视频", "audio" to "音乐", "image" to "图片", "subtitle" to "字幕", "other" to "其他").forEach { (key, label) ->
-                DvPill(label, selected = key !in hiddenTypes, onClick = { onToggleType(key) })
+        } else {
+            OutlinedTextField(
+                value = search,
+                onValueChange = onSearch,
+                singleLine = true,
+                label = { Text("筛选当前文件夹", style = DvType.Micro) },
+                textStyle = DvType.Caption.copy(color = p.text),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            )
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DvPill("名称${if (sort == "name") if (descending) " ↓" else " ↑" else ""}", selected = sort == "name", onClick = { onSort("name") })
+                if (configKind == "p115") {
+                    DvPill("大小${if (sort == "size") if (descending) " ↓" else " ↑" else ""}", selected = sort == "size", onClick = { onSort("size") })
+                }
+                DvPill("日期${if (sort == "modified") if (descending) " ↓" else " ↑" else ""}", selected = sort == "modified", onClick = { onSort("modified") })
+                DvPill("文件夹置顶", selected = foldersFirst, onClick = onToggleFoldersFirst)
             }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (!selecting) {
-                CloudButton("选择", glyph = DvGlyph.CheckCircle, onClick = onToggleSelect)
-                if (pinned) DvPill("已固定", selected = true)
-                Spacer(Modifier.weight(1f))
-                CloudButton("刷新", glyph = DvGlyph.Refresh, onClick = onRefresh)
-            } else {
-                Text("已选 $selectionCount 个文件夹", style = DvType.Micro, color = p.muted, modifier = Modifier.weight(1f))
-                CloudButton("创建媒体库（$selectionCount）", primary = true, enabled = selectionCount > 0, onClick = onCreateSelection)
-                CloudButton("添加到已有库", enabled = selectionCount > 0, onClick = onAddToLibrary)
-                CloudButton("取消", onClick = onCancelSelection)
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("video" to "视频", "audio" to "音乐", "image" to "图片", "subtitle" to "字幕", "other" to "其他").forEach { (key, label) ->
+                    DvPill(label, selected = key !in hiddenTypes, onClick = { onToggleType(key) })
+                }
             }
-        }
-        if (hasPrev || hasNext) {
             Row(
                 Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (hasPrev) CloudButton("上一页", onClick = onPrev)
-                if (hasNext) CloudButton("下一页", onClick = onNext)
+                if (!selecting) {
+                    CloudButton("选择", glyph = DvGlyph.CheckCircle, onClick = onToggleSelect)
+                    if (pinned) DvPill("已固定", selected = true)
+                    Spacer(Modifier.weight(1f))
+                    CloudButton("刷新", glyph = DvGlyph.Refresh, onClick = onRefresh)
+                } else {
+                    Text("已选 $selectionCount 个文件夹", style = DvType.Micro, color = p.muted, modifier = Modifier.weight(1f))
+                    CloudButton("创建媒体库（$selectionCount）", primary = true, enabled = selectionCount > 0, onClick = onCreateSelection)
+                    CloudButton("添加到已有库", enabled = selectionCount > 0, onClick = onAddToLibrary)
+                    CloudButton("取消", onClick = onCancelSelection)
+                }
+            }
+            if (hasPrev || hasNext) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasPrev) CloudButton("上一页", onClick = onPrev)
+                    if (hasNext) CloudButton("下一页", onClick = onNext)
+                }
             }
         }
     }
